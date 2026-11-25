@@ -66,7 +66,9 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const areas = await context.runtime.protectedRegions();
     // What a new house here would leave untracked, said before anything is replaced (the old house's step is read first).
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.templates);
-    const refused = await siteRefusal(context, { template, plan, what, areas, unfinished, untracked, toward, from: snapshot.position });
+    // Others' sign claims are kept clear of too unless the step says otherwise (copied: the agent refreshes its list in place).
+    const claims = step.ignore_claims === true ? [] : [...context.claims ?? []];
+    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, from: snapshot.position });
     if (refused !== null) return refused;
     // Only what the first stage needs, named as the step that fetches it: get_items adds to what she carries, so asking
     // for the whole bill fetched it twice and filled her inventory (live 2026-10-02).

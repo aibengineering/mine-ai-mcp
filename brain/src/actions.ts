@@ -115,6 +115,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     materials: z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1)).optional(),
     /** The house is the bot's own (it was asked to build itself one, or it is for its own goal), not the asker's. */
     own: z.boolean().optional(),
+    ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both"),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
@@ -167,7 +168,7 @@ function buildUsage(family: string, templates: ReadonlyMap<string, Template>): s
   const houses = own.length > 0
     ? `Your ${family} houses: ${own.map((template) => template.id).join(", ")}; ${details}${others.length > 0 ? ` ${lookup("Other")}` : ""}`
     : `You know no ${family} houses${others.length > 0 ? `; ${lookup("other")}` : "."}`;
-  return `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's`;
+  return `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. ${houses} {"skill":"build","size":"<${CLASSIC_SIZES.join("|")}>"} is short for your own ${CLASSIC_SIZES.join(" or ")} house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: ${BUILD_ROLES.join(", ")}) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "ignore_claims":true also builds on claimed places`;
 }
 
 /**

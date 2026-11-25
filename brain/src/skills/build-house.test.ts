@@ -508,6 +508,13 @@ test('{"skill":"build","own":true} parses and is described as for yourself', () 
   assert.doesNotMatch(describeStep(stepSchema.parse({ skill: "build" })), /yourself/u);
 });
 
+// Its usage line: actions.test.ts "the build line lists the own family's house ids...".
+test("build accepts ignore_claims, a boolean, absent by default", () => {
+  assert.equal("ignore_claims" in stepSchema.parse({ skill: "build" }), false);
+  assert.equal((stepSchema.parse({ skill: "build", ignore_claims: true }) as { ignore_claims?: boolean }).ignore_claims, true);
+  assert.equal(stepSchema.safeParse({ skill: "build", ignore_claims: "yes" }).success, false);
+});
+
 test("materials the game refuses are named before anything is protected or sent", async () => {
   const runtime = new FakeRuntime();
   runtime.notBlocks = new Set(["stone_blok"]);

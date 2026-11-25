@@ -1,8 +1,8 @@
-// Where a house goes: the box it protects, the box its site touches, and the nearest clear site when a protected area is in
-// the way (moved out of skills.ts, unchanged; also used by farm plots through `nearestClearSpot`).
+// Where a house goes: the box it protects, the box its site touches, and the nearest clear site when a protected area or
+// another's sign claim is in the way (also used by farm plots through `nearestClearSpot`).
 import { isCanopy } from "../block-kinds.ts";
-import { areaKey, type BotRuntime, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { overlapsOf } from "../protected-areas.ts";
+import { areaKey, type BotRuntime, type Position } from "../runtime-client.ts";
+import { overlapsBox, type Box } from "../protected-areas.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "./plan.ts";
 import { levelBox } from "./terrain.ts";
 import type { Template } from "./templates.ts";
@@ -35,11 +35,12 @@ export function siteBox(plan: HousePlan): { readonly min: Position; readonly max
 }
 
 /**
- * The door of the nearest house site, at the same height, whose house and leveling overlap no protected area, as
- * `build` at those coordinates would plan it (facing whoever it is for); null when none lies within
- * {@link SITE_SEARCH} blocks. Geometry only: the ground there is leveled by the build as usual.
+ * The door of the nearest house site, at the same height, whose house and leveling overlap none of `blockers` (the
+ * protected areas' boxes, and others' sign claims' unless the step ignores them), as `build` at those coordinates would
+ * plan it (facing whoever it is for); null when none lies within {@link SITE_SEARCH} blocks. Geometry only: the ground
+ * there is leveled by the build as usual.
  */
-export function nearestClearSite(areas: readonly ProtectedArea[], template: Template, refused: Site, toward: Position | null): Position | null {
+export function nearestClearSite(blockers: readonly Box[], template: Template, refused: Site, toward: Position | null): Position | null {
   // One plan per facing, then moved: the box of a door elsewhere is the same box shifted.
   const boxes = new Map<string, { readonly min: Position; readonly max: Position }>();
   const boxFor = (door: Position) => {
@@ -52,7 +53,7 @@ export function nearestClearSite(areas: readonly ProtectedArea[], template: Temp
     const [dx, dz] = [door.x - refused.door.x, door.z - refused.door.z];
     return { min: { x: box.min.x + dx, y: box.min.y, z: box.min.z + dz }, max: { x: box.max.x + dx, y: box.max.y, z: box.max.z + dz } };
   };
-  return nearestClearSpot(areas, refused.door, boxFor);
+  return nearestClearSpot(blockers, refused.door, boxFor);
 }
 
 /** How far above and below a suggested site the ground of its column is looked for. */
@@ -77,12 +78,15 @@ export async function groundedDoor(runtime: BotRuntime, door: Position): Promise
 }
 
 /**
- * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps no protected area, within {@link SITE_SEARCH}
- * blocks; null when none. Shared by houses (their door) and farm plots (their middle).
+ * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps none of `blockers`, within
+ * {@link SITE_SEARCH} blocks; null when none. Shared by houses (their door) and farm plots (their middle).
  */
-export function nearestClearSpot(areas: readonly ProtectedArea[], origin: Position, boxAt: (spot: Position) => { readonly min: Position; readonly max: Position }): Position | null {
+export function nearestClearSpot(blockers: readonly Box[], origin: Position, boxAt: (spot: Position) => Box): Position | null {
   for (let ring = 1; ring <= SITE_SEARCH; ring += 1) {
-    const clear = spotsOnRing(origin, ring).find((spot) => overlapsOf(areas, boxAt(spot)).length === 0);
+    const clear = spotsOnRing(origin, ring).find((spot) => {
+      const box = boxAt(spot);
+      return !blockers.some((blocker) => overlapsBox(blocker, box));
+    });
     if (clear !== undefined) return clear;
   }
   return null;

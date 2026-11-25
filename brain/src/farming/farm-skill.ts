@@ -7,7 +7,7 @@ import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts"
 import { nearestClearSpot, SITE_SEARCH } from "../building/house-site.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
-import { describeOverlaps, overlapsOf } from "../protected-areas.ts";
+import { areaBoxes, describeOverlaps, overlapsOf } from "../protected-areas.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { findPlayer } from "../skills/positions.ts";
@@ -126,7 +126,7 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
  */
 function overlapRefusal(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, what: string, areas: readonly ProtectedArea[], blocked: readonly ProtectedArea[]): string {
   const { water } = plot;
-  const clear = nearestClearSpot(areas, water, (spot) => farmBox(farmPlot(spot, plot.size)));
+  const clear = nearestClearSpot(areaBoxes(areas), water, (spot) => farmBox(farmPlot(spot, plot.size)));
   const where = clear === null
     ? `no plot clear of protected areas within ${SITE_SEARCH} blocks: ask whoever asked you, or farm somewhere else`
     : `the nearest plot clear of them has its middle ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y + 1} ${clear.z} (clear of protected areas; its ground is checked when you farm there): farm there with those coordinates, or if that fails for its ground, farm somewhere else`;

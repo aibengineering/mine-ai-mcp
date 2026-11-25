@@ -2,26 +2,44 @@
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import type { KnownPlace } from "./mind.ts";
-import type { Position, ProtectedArea } from "./runtime-client.ts";
+import type { Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
 /** The label of the region a leveling job sets aside while it works (left behind only if the job was killed). */
 export const LEVELING_LABEL = "leveling ";
 
-type Box = { readonly min: Position; readonly max: Position };
+export type Box = { readonly min: Position; readonly max: Position };
 
 /** Who is asking: her own areas are those owned by `self`. */
 interface Owner {
   readonly self?: string;
 }
 
-export function overlapsBox(area: ProtectedArea, { min, max }: Box): boolean {
+export function overlapsBox(area: Box, { min, max }: Box): boolean {
   return area.min.x <= max.x && area.max.x >= min.x && area.min.y <= max.y && area.max.y >= min.y && area.min.z <= max.z && area.max.z >= min.z;
 }
 
 /** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: Box, except: readonly number[] = []): ProtectedArea[] {
   return areas.filter((area) => !except.includes(area.regionId) && !area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+}
+
+/** The boxes a new site keeps clear of: the areas {@link overlapsOf} weighs (her leveling margins left out). */
+export function areaBoxes(areas: readonly ProtectedArea[]): Box[] {
+  return areas.filter((area) => !area.label.startsWith(LEVELING_LABEL)).map(({ min, max }) => ({ min, max }));
+}
+
+/**
+ * Others' sign claims a box overlaps (spec 2026-11-25-sign-claims D6). Apart from {@link overlapsOf}: a claim has no
+ * region id or label, and the bot's own never reach `claims` (left out by the read, `signClaimsQuery`).
+ */
+export function claimsOver(claims: readonly SignClaimFact[], box: Box): SignClaimFact[] {
+  return claims.filter((claim) => overlapsBox(claim, box));
+}
+
+/** `a place claimed by a sign ("Tom", sign at 3 65 -4)`: the owner is player text, so quoted (spec D6, D7). */
+export function describeClaimBlocker(claim: SignClaimFact): string {
+  return `a place claimed by a sign (${JSON.stringify(claim.owner)}, sign at ${coords(claim.sign)})`;
 }
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */
