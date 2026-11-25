@@ -218,6 +218,26 @@ CREATE TABLE IF NOT EXISTS observed_signs (
   observed_at TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- No `own` column: own is computed at read for the reading bot, so two bots sharing this file each see their own.
+CREATE TABLE IF NOT EXISTS observed_claims (
+  sign_key TEXT PRIMARY KEY,
+  dimension TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('structure', 'area')),
+  pending INTEGER NOT NULL CHECK (pending IN (0, 1)),
+  min_x INTEGER NOT NULL,
+  min_y INTEGER NOT NULL,
+  min_z INTEGER NOT NULL,
+  max_x INTEGER NOT NULL,
+  max_y INTEGER NOT NULL,
+  max_z INTEGER NOT NULL,
+  door_x INTEGER,
+  door_y INTEGER,
+  door_z INTEGER,
+  claimed_at TEXT NOT NULL,
+  checked_at TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS observed_containers (
   container_key TEXT PRIMARY KEY,
   dimension TEXT NOT NULL,
@@ -454,6 +474,23 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'observed_signs', 'back_json', 'Four observed back text lines as a JSON array.'),
   ('main', 'observed_signs', 'placed_by_bot_id', 'Bot that placed the sign, null if unknown or the observation changed.'),
   ('main', 'observed_signs', 'observed_at', 'UTC timestamp of the latest observation.'),
+  ('main', 'observed_claims', NULL, 'Who a place belongs to, read from the first line of a sign beside a door: the house behind the door, else an area around the sign. A claim is the bot''s own when its owner is the bot''s username or the sign''s placed_by_bot_id is the bot; any other is someone else''s.'),
+  ('main', 'observed_claims', 'sign_key', 'The claiming sign, the sign_key of its observed_signs row.'),
+  ('main', 'observed_claims', 'dimension', 'Dimension the claimed box lies in.'),
+  ('main', 'observed_claims', 'owner', 'The sign''s first line as written (trimmed, at most 45 characters): untrusted player text.'),
+  ('main', 'observed_claims', 'kind', 'structure: the room behind the door, walls included; area: a box around the sign.'),
+  ('main', 'observed_claims', 'pending', '1 when part of the room was not loaded, so the box is an area until a later sighting.'),
+  ('main', 'observed_claims', 'min_x', 'Smallest block X inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'min_y', 'Smallest block Y inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'min_z', 'Smallest block Z inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'max_x', 'Largest block X inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'max_y', 'Largest block Y inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'max_z', 'Largest block Z inside the claimed box (inclusive).'),
+  ('main', 'observed_claims', 'door_x', 'Lower block X of the door beside the sign, null when none.'),
+  ('main', 'observed_claims', 'door_y', 'Lower block Y of the door beside the sign, null when none.'),
+  ('main', 'observed_claims', 'door_z', 'Lower block Z of the door beside the sign, null when none.'),
+  ('main', 'observed_claims', 'claimed_at', 'UTC timestamp when this owner''s claim was first seen.'),
+  ('main', 'observed_claims', 'checked_at', 'UTC timestamp when the claim was last recomputed.'),
   ('main', 'observed_containers', NULL, 'Last complete occupied-slot layout observed when a bot opened each location-owned storage container.'),
   ('main', 'observed_containers', 'container_key', 'Stable world-relative key formatted as dimension|block_x|block_y|block_z.'),
   ('main', 'observed_containers', 'dimension', 'Mineflayer dimension containing the container.'),
