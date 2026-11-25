@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { outcomes } from "../../../src/actions/collect-block/contract.ts";
+import { viewProtectedRegionsInputSchema } from "../../../src/actions/view-protected-regions/contract.ts";
+import { peerRegionsInput } from "../runtime-regions.ts";
 import { stepSchema } from "../actions.ts";
 import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
@@ -142,6 +144,102 @@ test("a far collect that passed claimed blocks over keeps its words, with its pl
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
   assert.deepEqual(navigateX(runtime), [300, 400]);
   assert.match(result.status === "failed" ? result.detail : "", keptAt(300, 8));
+});
+
+// A place passed over for a claim is not empty: it is not recorded as tried, so a later get_items with ignore_claims
+// goes back there (plan 2026-11-25-sign-claims-a3 T15, T10b review N5).
+const standAt = (runtime: FakeRuntime, x: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } }; };
+
+test("a get_items with ignore_claims goes back to a place a near search passed over for a claim, never to an empty one beside it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  // Both within the near range (never far places from here); x 10 lies more than 8 blocks off the claim's box (x 26-34).
+  oakAt(runtime, 10, 30);
+  const claims = [claimAround(30, 8)];
+  runtime.failNext.collect_block = { error: NEAR_CLAIMED };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { claims }))).status, "failed");
+  // From 200 blocks away both are far places, x 10 the nearer.
+  standAt(runtime, -170);
+  assert.equal((await fetchOak(runtime, claims, true)).status, "done");
+  assert.deepEqual(navigateX(runtime), [30], "the claimed place is walked to with the flag; the empty one is not offered again");
+});
+
+test("a get_items with ignore_claims goes back to a far place whose collect passed claimed blocks over", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.simulateInventory = true;
+  oakAt(runtime, 300);
+  // Near: none; at x 300: claimed blocks passed over, a claim the brain's list does not hold (learnt on the way).
+  runtime.failNext.collect_block = { error: NONE_NEAR, effect: () => { runtime.failNext.collect_block = { error: NEAR_CLAIMED }; } };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime))).status, "failed");
+  assert.deepEqual(navigateX(runtime), [300]);
+  standAt(runtime, 100);
+  assert.equal((await fetchOak(runtime, [], true)).status, "done");
+  assert.deepEqual(navigateX(runtime), [300, 300, 100], "200 blocks away, the place is walked to again with the flag, then back to where the fetch started");
+});
+
+test("a far place inside another bot's area is not offered; the areas are read around her, out to the farthest place", async () => {
+  const runtime = new FakeRuntime();
+  oakAt(runtime, 300, 400);
+  runtime.peers = [{ regionId: -1, holder: "Ayla", label: "small rustic house", owner: "Ayla", min: { x: 296, y: 60, z: 4 }, max: { x: 304, y: 70, z: 12 } }];
+  assert.deepEqual(await placesX(runtime, []), [400]);
+  // The farthest place lies 400.08 blocks off (400 8): plus the keep-off, rounded up to the whole blocks the tool takes.
+  assert.deepEqual(runtime.peerReads.map(({ center, radius }) => [center, radius]), [[HERE, 409]], "the farthest place plus the keep-off");
+  // Past 1024 blocks the read stops at 1024 (A9).
+  oakAt(runtime, 300, 2000);
+  await placesX(runtime, []);
+  assert.equal(runtime.peerReads.at(-1)?.radius, 1024);
+  for (const { center, radius } of runtime.peerReads) assert.ok(viewProtectedRegionsInputSchema.safeParse(peerRegionsInput(center, radius)).success, `the tool takes radius ${radius}`);
+});
+
+// The words of a fetch that ends at a far place keep it from forgetting, around that place, what was passed over for a
+// claim (task review F2: notNear's forget used to mark them tried).
+test("a claimed near place stays offered with the flag after the fetch ends at a far place within 64 blocks of it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.simulateInventory = true;
+  oakAt(runtime, 30, 80);
+  const claims = [claimAround(30, 8)];
+  runtime.failures.collect_block = NONE_NEAR;
+  runtime.failNext.collect_block = { error: NEAR_CLAIMED };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { claims }))).status, "failed");
+  assert.deepEqual(navigateX(runtime), [80]);
+  delete runtime.failures.collect_block;
+  standAt(runtime, -170);
+  assert.equal((await fetchOak(runtime, claims, true)).status, "done");
+  assert.equal(navigateX(runtime)[1], 30);
+});
+
+test("a far place whose collect passed claims over stays offered after the fetch ends at a far place within 64 blocks of it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.simulateInventory = true;
+  oakAt(runtime, 300, 340);
+  runtime.failures.collect_block = NONE_NEAR;
+  // Near: none; at x 300: claimed blocks passed over; at x 340: none.
+  runtime.failNext.collect_block = { error: NONE_NEAR, effect: () => { runtime.failNext.collect_block = { error: NEAR_CLAIMED }; } };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime))).status, "failed");
+  assert.deepEqual(navigateX(runtime), [300, 340]);
+  delete runtime.failures.collect_block;
+  standAt(runtime, 100);
+  assert.equal((await fetchOak(runtime, [], true)).status, "done");
+  assert.equal(navigateX(runtime)[2], 300);
+});
+
+// Guard of the kept places (mutant: forgetEmptyNear skips a kept place whatever the failure says).
+test("a near search with the flag that finds none forgets a place kept for a claim: it is empty", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  oakAt(runtime, 300);
+  // Near: none; at x 300: claimed blocks passed over (kept). Then, standing there with the flag: none at all.
+  runtime.failNext.collect_block = { error: NONE_NEAR, effect: () => { runtime.failNext.collect_block = { error: NEAR_CLAIMED }; } };
+  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  runtime.failures.collect_block = NONE_NEAR;
+  standAt(runtime, 290);
+  await fetchOak(runtime, [], true);
+  standAt(runtime, 100);
+  await fetchOak(runtime, [], true);
+  assert.deepEqual(navigateX(runtime), [300], "never walked to again");
 });
 
 test("a near collect that passed claimed blocks over, with no far place known, keeps its words", async () => {
