@@ -1,0 +1,65 @@
+template: ../../templates/flat-single-action.yaml
+name: claim-of-another
+tags: [acceptance]
+description: >-
+  A bot that walks past another's house learns from the claim sign by its door whose house it is (the sign watch writes
+  the claim with the room's box), then gathers planks without taking the claimed walls and builds its own house at the
+  nearest site clear of the claim, as the brain's site rule picks it (plan 2026-11-25-sign-claims T8).
+
+# Tom's house (floor -61, roof -57) and the actor's house at the clear site behind it (door 0 -60 7) stand on the flat
+# floor's grass layer: the reset clears both and lays the grass again. The actor starts 39 blocks from the sign, past the
+# watch's 32-block scan, so only the walk brings the sign into a scan.
+reset:
+  - "fill -10 -60 -42 10 -45 16 air"
+  - "fill -10 -63 -42 10 -62 16 dirt"
+  - "fill -10 -61 -42 10 -61 16 grass_block"
+
+setup:
+  - "fill -2 -61 0 2 -57 4 oak_planks"
+  - "fill -1 -60 1 1 -58 3 air"
+  - "setblock 0 -60 0 oak_door[facing=north,half=lower]"
+  - "setblock 0 -59 0 oak_door[facing=north,half=upper]"
+  - >-
+    setblock 1 -60 -1 oak_sign[rotation=8]{front_text:{messages:['"Tom"','"keep out"','""','""']}}
+  - "fill -1 -60 14 2 -60 14 oak_planks"
+
+players:
+  - name: Actor
+    pos: [0.5, -60, -39.5]
+    inventory:
+      - { item: iron_axe, count: 1 }
+      - { item: iron_shovel, count: 1 }
+      - { item: spruce_stairs, count: 42 }
+      - { item: oak_planks, count: 36 }
+      - { item: oak_log, count: 24 }
+      - { item: cobblestone, count: 16 }
+      - { item: spruce_slab, count: 7 }
+      - { item: glass_pane, count: 3 }
+      - { item: oak_door, count: 1 }
+      - { item: dirt, count: 32 }
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+
+params:
+  steps:
+    - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
+    - { call: navigate, input: { x: 3, y: -60, z: -3 } }
+    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: structure, min: { x: -2, y: -61, z: 0 }, max: { x: 2, y: -57, z: 4 } }
+    - { call: collect_block, input: { block_name: oak_planks, count: 4 } }
+    - { check: siteKeepsOff, owner: Tom, template: medieval-small, door: { x: 0, y: -60, z: 2 }, facing: north }
+
+goal:
+  kind: all
+  timeout: 900
+  goals:
+    - { kind: completion }
+    # Tom's wall cells nearest the actor: with the keep-off off, collect_block took these four (2 -60 0, 2 -61 0,
+    # 2 -61 1, 2 -60 1) and left the loose planks (red run, 2026-11-25).
+    - { kind: blockAt, block: oak_planks, pos: [2, -60, 0] }
+    - { kind: blockAt, block: oak_planks, pos: [2, -61, 1] }
+    - { kind: blockAt, block: air, pos: [-1, -60, 14] }
+    - { kind: blockAt, block: air, pos: [0, -60, 14] }
+    - { kind: blockAt, block: air, pos: [1, -60, 14] }
+    - { kind: blockAt, block: air, pos: [2, -60, 14] }
+    - { kind: blockAt, block: oak_log, pos: [-2, -60, 7] }
+    - { kind: blockAt, block: oak_door, pos: [0, -60, 7] }

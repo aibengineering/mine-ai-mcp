@@ -1,0 +1,39 @@
+template: ../../templates/flat-single-action.yaml
+name: claim-sign-in-open
+tags: [acceptance]
+description: >-
+  A claim sign by a door that closes no room claims the area around the sign. The bot walks past a lone door on flat
+  ground with Tom's sign beside it and the sign watch writes an area claim, the sign's cell grown by 4 each way (plan
+  2026-11-25-sign-claims T8).
+
+# The door and sign stand on the flat floor's grass layer (-61); the reset clears them. The actor starts 39 blocks from
+# the sign, past the watch's 32-block scan.
+reset:
+  - "fill -10 -60 -42 10 -45 16 air"
+
+setup:
+  - "setblock 0 -60 0 oak_door[facing=north,half=lower]"
+  - "setblock 0 -59 0 oak_door[facing=north,half=upper]"
+  - >-
+    setblock 1 -60 -1 oak_sign[rotation=8]{front_text:{messages:['"Tom"','"keep out"','""','""']}}
+
+players:
+  - name: Actor
+    pos: [0.5, -60, -39.5]
+    inventory:
+      - { item: dirt, count: 16 }
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+
+params:
+  steps:
+    - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
+    - { call: navigate, input: { x: 4, y: -60, z: -4 } }
+    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: area, min: { x: -3, y: -64, z: -5 }, max: { x: 5, y: -56, z: 3 } }
+
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion }
+    - { kind: blockAt, block: oak_sign, pos: [1, -60, -1] }

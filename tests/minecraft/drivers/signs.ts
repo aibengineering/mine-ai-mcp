@@ -1,14 +1,26 @@
 // Execute sign scenario steps and check their observed results.
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
-import { arenaActionInput } from "../arena/frame.ts";
+import { nearestClearSite, siteBox } from "#brain/building/house-site.ts";
+import { FACINGS } from "#brain/building/blueprint.ts";
+import { planTemplate, siteAt } from "#brain/building/plan.ts";
+import { templateFor } from "#brain/building/templates.ts";
+import { claimsOver } from "#brain/protected-areas.ts";
+import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "#brain/runtime-signs.ts";
+import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
+import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioCall } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
+import { buildInput, partInputs } from "./template-build.ts";
 
 const inputSchema = z.record(z.string(), z.unknown());
+/** A block cell in the lane's world coordinates (a claim check's cells are parsed into the lane by `arenaCell`). */
+type Cell = { x: number; y: number; z: number };
 const expectationSchema = z.strictObject({ status: z.enum(["succeeded", "failed", "partial"]), errorContains: z.string().optional() });
 const expectedSchema = z.union([expectationSchema, z.strictObject({ anyOf: z.array(expectationSchema).min(1) })]);
-const stepSchema = z.union([
+/** The steps of the YAML; the claim checks' cells read as lane cells of `frame`. */
+const stepsSchemaFor = (frame: ArenaFrame) => z.strictObject({ steps: z.array(stepSchemaFor(frame)).min(1) });
+const stepSchemaFor = (frame: ArenaFrame) => z.union([
   z.strictObject({ call: z.string(), input: inputSchema, expect: expectedSchema.optional(), save: z.string().optional() }),
   z.strictObject({ cancel: z.string(), input: inputSchema }),
   z.strictObject({ firstReady: z.string(), save: z.string() }),
@@ -18,8 +30,11 @@ const stepSchema = z.union([
   z.strictObject({ check: z.literal("signAbsent") }),
   z.strictObject({ check: z.literal("signState"), frontAny: z.array(z.array(z.string())).min(1) }),
   z.strictObject({ check: z.literal("signLines"), at: inputSchema, front: z.array(z.string()), back: z.array(z.string()).optional() }),
+  z.strictObject({ check: z.literal("claim"), sign: arenaCell(frame), owner: z.string(), kind: z.enum(["structure", "area"]), min: arenaCell(frame), max: arenaCell(frame) }),
+  z.strictObject({ check: z.literal("noClaim"), sign: arenaCell(frame) }),
+  z.strictObject({ check: z.literal("siteKeepsOff"), owner: z.string(), template: z.string().min(1), door: arenaCell(frame), facing: z.enum(FACINGS).default("north") }),
 ]);
-const stepsSchema = z.strictObject({ steps: z.array(stepSchema).min(1) });
+type Step = z.output<ReturnType<typeof stepSchemaFor>>;
 
 /** Resolve saved result paths within an input, preserving literal values. */
 function resolveSavedReferences(value: unknown, saved: Record<string, unknown>): unknown {
@@ -83,9 +98,115 @@ async function firstReady(context: ScenarioContext, members: unknown): Promise<s
   return undefined;
 }
 
+const sameCell = (a: Cell, b: Cell) => a.x === b.x && a.y === b.y && a.z === b.z;
+const cellText = ({ x, y, z }: Cell) => `${x} ${y} ${z}`;
+
+/**
+ * Poll at the sign watch's own cadence (it scans at most every 40 world ticks): a wait of 20 server ticks, which
+ * `waitServerTicks` grows by one time packet's margin, so a poll comes every 40 server ticks on a steady clock.
+ */
+const CLAIM_POLL_TICKS = 20;
+/** Ten scans' cadence: a claim the watch should have written by then is missing (server ticks, so 10 tps gets the same game time). */
+const CLAIM_WITHIN_TICKS = 400;
+
+/** The rows of one `query_bot_data` statement; null when the call did not succeed. */
+async function queryRows(context: ScenarioContext, sql: string): Promise<(string | number | null)[][] | null> {
+  const answer = await context.call("query_bot_data", { sql });
+  const query = (answer.result as unknown as { query?: { rows?: (string | number | null)[][] } }).query;
+  return answer.result.status === "succeeded" ? query?.rows ?? [] : null;
+}
+
+/**
+ * Others' claims as the brain reads them (`signClaimsQuery` for this bot). The nearest-first order is taken from a fixed
+ * origin, so the statement is the same in every lane: this bot's data holds only the few claims of its own arena, all read.
+ */
+async function othersClaims(context: ScenarioContext): Promise<SignClaimFact[] | null> {
+  const rows = await queryRows(context, signClaimsQuery(context.bot.username, { position: { x: 0, y: 0, z: 0 }, dimension: context.bot.game.dimension }));
+  return rows === null ? null : rows.map(signClaimOfRow);
+}
+
+/** Poll `probe` after each wait of {@link CLAIM_POLL_TICKS} server ticks until it gives a value, at most {@link CLAIM_WITHIN_TICKS}; the last miss otherwise. */
+async function pollClaims<T>(context: ScenarioContext, probe: () => Promise<{ value: T } | { miss: string }>): Promise<{ value: T } | { miss: string }> {
+  const startedAge = context.bot.time.age;
+  for (;;) {
+    const outcome = await probe();
+    if ("value" in outcome) return outcome;
+    if (context.bot.time.age - startedAge >= CLAIM_WITHIN_TICKS) return { miss: `${outcome.miss} after ${context.bot.time.age - startedAge} server ticks` };
+    if (await waitServerTicks(context.bot, CLAIM_POLL_TICKS) === "stalled") return { miss: `${outcome.miss}; the server clock stalled` };
+  }
+}
+
+/** The claim of the sign at `sign` as others' claims read it: owner, kind and box as written, not pending. */
+async function checkClaim(context: ScenarioContext, step: { sign: Cell; owner: string; kind: "structure" | "area"; min: Cell; max: Cell }): Promise<string | null> {
+  const { sign, min, max } = step;
+  const found = await pollClaims<SignClaimFact>(context, async () => {
+    const claims = await othersClaims(context);
+    if (claims === null) return { miss: "query_bot_data failed" };
+    const claim = claims.find((entry) => sameCell(entry.sign, sign));
+    return claim === undefined ? { miss: `no claim of the sign at ${cellText(sign)} among ${claims.length} read` } : { value: claim };
+  });
+  if ("miss" in found) return found.miss;
+  const claim = found.value;
+  const wrong = [
+    claim.owner === step.owner ? null : `owner ${JSON.stringify(claim.owner)}, wants ${JSON.stringify(step.owner)}`,
+    claim.kind === step.kind ? null : `kind ${claim.kind}, wants ${step.kind}`,
+    !claim.pending ? null : "pending",
+    sameCell(claim.min, min) && sameCell(claim.max, max) ? null : `box ${cellText(claim.min)} .. ${cellText(claim.max)}, wants ${cellText(min)} .. ${cellText(max)}`,
+  ].filter((problem) => problem !== null);
+  return wrong.length === 0 ? null : `The claim of the sign at ${cellText(sign)} is wrong: ${wrong.join("; ")}`;
+}
+
+/** The sign at `sign` still remembered, its claim row gone (own rows included). */
+async function checkNoClaim(context: ScenarioContext, step: { sign: Cell }): Promise<string | null> {
+  const { sign } = step;
+  const sql = "SELECT s.block_x, s.block_y, s.block_z, c.owner FROM observed_signs s LEFT JOIN observed_claims c USING (sign_key)";
+  const found = await pollClaims(context, async () => {
+    const rows = await queryRows(context, sql);
+    if (rows === null) return { miss: "query_bot_data failed" };
+    const row = rows.find(([x, y, z]) => sameCell({ x: Number(x), y: Number(y), z: Number(z) }, sign));
+    if (row === undefined) return { miss: `the sign at ${cellText(sign)} is not remembered` };
+    return row[3] === null ? { value: true } : { miss: `the sign at ${cellText(sign)} still claims for ${JSON.stringify(row[3])}` };
+  });
+  return "miss" in found ? found.miss : null;
+}
+
+/**
+ * The brain's site rule against a real claim: the actor's house planned at `door` overlaps the claim of `owner`
+ * (`claimsOver`), the nearest clear site (`nearestClearSite`) does not, and the house is built there call by call as
+ * `build` sends it (`partInputs`); the scenario's goals read the claimed walls and the new house on the server.
+ */
+async function checkSiteKeepsOff(context: ScenarioContext, step: { owner: string; template: string; door: Cell; facing: (typeof FACINGS)[number] }): Promise<string | null> {
+  const template = templateFor(step.template);
+  if (template === undefined) return `No template ${step.template}`;
+  const claims = await othersClaims(context);
+  if (claims === null) return "query_bot_data failed";
+  const asked = planTemplate(template, { door: step.door, facing: step.facing });
+  if (!claimsOver(claims, siteBox(asked)).some((claim) => claim.owner === step.owner)) return `The site at ${cellText(asked.site.door)} overlaps no claim of ${JSON.stringify(step.owner)} (${claims.length} claims read)`;
+  const clear = nearestClearSite(claims.map(({ min, max }) => ({ min, max })), template, asked.site, null);
+  if (clear === null) return `No clear site near ${cellText(asked.site.door)}`;
+  const plan = planTemplate(template, siteAt(clear, null));
+  const over = claimsOver(claims, siteBox(plan));
+  if (over.length > 0) return `The clear site at ${cellText(clear)} overlaps the claim of ${JSON.stringify(over[0]!.owner)}`;
+  for (const [index, part] of partInputs(plan, false).entries()) {
+    if (part === null) continue;
+    const call = await context.call("build_structure", buildInput(part, false));
+    if (call.result.status !== "succeeded") return `Build call ${index + 1} at the clear site ${cellText(clear)} read ${call.result.status}: ${call.summary}`;
+  }
+  return null;
+}
+
+/** Run the claim checks; undefined for a step that is not one. */
+async function claimStep(context: ScenarioContext, step: Step): Promise<string | null | undefined> {
+  if (!("check" in step)) return undefined;
+  if (step.check === "claim") return checkClaim(context, step);
+  if (step.check === "noClaim") return checkNoClaim(context, step);
+  if (step.check === "siteKeepsOff") return checkSiteKeepsOff(context, step);
+  return undefined;
+}
+
 /** Run the declared calls and stop on the first unexpected result. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
-  const { steps } = stepsSchema.parse(context.scenario.params);
+  const { steps } = stepsSchemaFor(context.arena).parse(context.scenario.params);
   const saved: Record<string, unknown> = {};
   let last: ScenarioCall | undefined;
   for (const step of steps) {
@@ -97,6 +218,11 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       const input = arenaActionInput(resolveSavedReferences(step.input, saved) as Record<string, unknown>, context.arena);
       const error = await cancelSign(context, step.cancel, input);
       if (error) return { status: "failed", detail: error };
+      continue;
+    }
+    const claimFailure = await claimStep(context, step);
+    if (claimFailure !== undefined) {
+      if (claimFailure !== null) return { status: "failed", detail: claimFailure };
       continue;
     }
     if ("firstReady" in step) {
