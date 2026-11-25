@@ -114,7 +114,7 @@ export class Agent {
     this.facts = new GameFacts(options.runtime, options.log);
     this.memory = new AgentMemory(options, this.body);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -134,6 +134,7 @@ export class Agent {
       history: this.history,
       inbox: this.inbox,
       areas: this.memory.areas,
+      refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
       talks: this.talks,
       relations: this.relations,
       state: this.state,
@@ -427,9 +428,10 @@ export class Agent {
     this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
     const { chances, drawn, time, trading } = drawGoal(this.tradeHost, snapshot);
     const opportunities = await opportunitiesFor({ memory: this.memory, facts: this.facts, runtime, style: persona.style, log }, snapshot, drawn, trading);
+    const claims = await this.memory.refreshClaims(snapshot);
     let chosen;
     try {
-      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances, ...(this.relations !== null && { relations: this.relations.lines(partners(this.tradeHost)) }) }, this.runSignal);
+      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], claims, lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances, ...(this.relations !== null && { relations: this.relations.lines(partners(this.tradeHost)) }) }, this.runSignal);
     } catch (error) {
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.length > 0) return true;

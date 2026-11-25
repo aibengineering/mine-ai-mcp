@@ -1,5 +1,6 @@
 // What the agent knows and keeps across restarts: known places, farms, protected areas, its own outcomes, activity time, the unfinished house.
 import { forgetOldActivityNotes } from "../activity-note-rotation.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { resumeStep } from "../building/templates.ts";
@@ -8,7 +9,7 @@ import type { KnownPlace } from "../mind.ts";
 import { memoryNote, recall, recallQuery, shelterNotesQuery, staleShelterNotes, type KnownFarm, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
 import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
@@ -63,11 +64,18 @@ export class AgentMemory {
   readonly times: ActivityTime[] = [];
   /** The areas it never digs or places blocks in (ADR-012), kept in step with the skills that change them. */
   readonly areas: ProtectedArea[] = [];
+  /**
+   * Others' sign claims around it at its last read, nearest first (spec 2026-11-25-sign-claims D7), replaced in place by
+   * {@link refreshClaims}: a running skill's context holds this list and sees the latest read.
+   */
+  readonly claims: SignClaimFact[] = [];
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
   readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);
   /** When old activity notes were last deleted. */
   private rotatedAt = Number.NEGATIVE_INFINITY;
+  /** The last claim read failed: the next failure is not logged again until a read works. */
+  private claimsReadFailing = false;
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
   private lastPosition: FarmReading | null = null;
 
@@ -173,6 +181,25 @@ export class AgentMemory {
     } catch (error) {
       this.options.log(`could not read its protected areas: ${String(error)}`);
     }
+  }
+
+  /**
+   * Reads others' claims around where `snapshot` stands (one SQL read through the runtime), before each decision that
+   * shows them. A failed read keeps the last list and is logged once until a read works again. Never rejects.
+   */
+  async refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]> {
+    try {
+      const read = await this.options.runtime.signClaims(this.options.persona.username, { position: snapshot.position, dimension: snapshot.dimension });
+      this.claims.splice(0, this.claims.length, ...read);
+      this.claimsReadFailing = false;
+    } catch (error) {
+      // The claims of another dimension (it went through a portal) are no places near it: only this one's are kept.
+      const here = this.claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension));
+      this.claims.splice(0, this.claims.length, ...here);
+      if (!this.claimsReadFailing) this.options.log(`could not read others' sign claims: ${String(error)}; keeps the ${this.claims.length} it knew`);
+      this.claimsReadFailing = true;
+    }
+    return [...this.claims];
   }
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */

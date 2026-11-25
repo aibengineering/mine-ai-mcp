@@ -410,6 +410,14 @@ test("a claim's clauses: a pending area's building not seen yet, its owner onlin
   assert.match(claimsText([signClaim("Tom", 30)], 0, ["tom"]), /"Tom" is online\)/u);
 });
 
+test("a claim of another dimension is not shown, nor counted (a situation after a portal shows the last list read)", () => {
+  const nether = signClaim("Nyx", 10, { dimension: "minecraft:the_nether" });
+  assert.equal(claimsText([nether]), "", "only another dimension's claim: no line");
+  const text = claimsText([nether, ...Array.from({ length: 6 }, (_, index) => signClaim(`Owner${index + 1}`, 20 * (index + 1)))]);
+  assert.doesNotMatch(text, /Nyx|more/u, "the 6 of this dimension are shown whole");
+  assert.match(text, /claimed by "Owner1" 20 blocks east/u);
+});
+
 test("no claims: no line at any level", () => {
   for (const level of [0, 1, 2]) assert.equal(claimsText([], level), "");
   assert.equal(fitPrompt("", workParts({ ...workP50(), claims: [] }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text, golden("work-p50"));

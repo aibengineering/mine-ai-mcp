@@ -1,4 +1,4 @@
-// House claims through the step runner's persona-bound model callback.
+// The step runner: house claims through its persona-bound model callback, and what a skill's context holds.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
@@ -10,6 +10,15 @@ import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
 import { newWork } from "./work.ts";
+
+/** A step runner over `runtime` with its own body and memory; a step's controller is the work's while it runs. */
+function stepRunnerFor(runtime: FakeRuntime, persona = testPersona(), mind = scriptedMind().mind) {
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
+  return { runner, body, memory };
+}
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -35,10 +44,7 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
     if (throws) throw new Error("model unavailable");
     return ["Welcome home"];
   };
-  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
-  const body = new Body(runtime, () => {}, INSTANT_TYPING);
-  const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
+  const { runner, body } = stepRunnerFor(runtime, persona, mind);
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   const run = await clock.settle(runner.runChosenStep(work, { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } }, await runtime.status()), 1_000);
   assert.equal(run.result.status, "done");
@@ -46,4 +52,18 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.deepEqual(runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines, throws ? ["Ayla"] : ["Ayla", "Welcome home"]);
   assert.equal(work.step, null);
   assert.equal(body.onAction, null);
+});
+
+test("a skill's context carries claims", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, memory } = stepRunnerFor(runtime);
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  // No skill reads claims yet (T6a will): the context is read where the runner builds it.
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, []);
+  assert.deepEqual(context.claims, []);
+  // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
+  const { x, y, z } = runtime.snapshot.position;
+  runtime.claims = [{ owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom"] }];
+  await memory.refreshClaims(await runtime.status());
+  assert.deepEqual(context.claims, runtime.claims);
 });

@@ -1,4 +1,5 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
+import { sameDimension } from "./bot-data-sql.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { conditionLine } from "./condition.ts";
@@ -155,7 +156,8 @@ function describeClaim(claim: SignClaimFact, snapshot: BotSnapshot): string {
  */
 export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[]): PromptPart {
   const away = (claim: SignClaimFact) => Math.hypot(claimCentre(claim).x - snapshot.position.x, claimCentre(claim).z - snapshot.position.z);
-  const ordered = [...claims].sort((a, b) => away(a) - away(b));
+  // Only the dimension it stands in: a situation raised after a portal shows the last list read, from the other side.
+  const ordered = claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension)).sort((a, b) => away(a) - away(b));
   const render = (level: number): string => {
     if (ordered.length === 0) return "";
     const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot));

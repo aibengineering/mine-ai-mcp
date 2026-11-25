@@ -12,7 +12,7 @@ import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import type { OwedItem } from "./relations/items.ts";
-import type { BotRuntime, BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { dropItems } from "./skills/drop-items.ts";
@@ -54,6 +54,8 @@ export interface SkillContext {
   readonly ownHouse?: () => KnownPlace | null;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
+  /** Others' sign claims around it, nearest first, as last read before a decision (spec 2026-11-25-sign-claims D7); read-only, kept up to date in place. */
+  readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
   /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}). */

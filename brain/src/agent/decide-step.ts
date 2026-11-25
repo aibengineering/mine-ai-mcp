@@ -35,7 +35,8 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
   const validation = stageWorkValidation(work);
   try {
     const paused = stack.slice(0, -1).map((below) => below.objective);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, places: memory.knownPlaces(), areas: [...memory.areas], steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: host.laterInput(work, snapshot) }, host.runSignal());
+    const claims = await memory.refreshClaims(snapshot);
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, places: memory.knownPlaces(), areas: [...memory.areas], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: host.laterInput(work, snapshot) }, host.runSignal());
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

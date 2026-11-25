@@ -156,6 +156,7 @@ export class StepRunner {
       saveBuilding: () => memory.unfinishedSaver.request(),
       places: () => memory.places,
       areas: memory.areas,
+      claims: memory.claims,
       levelSites: work.levelSites,
       toolsLost: work.toolsLost,
       ...(this.host.relations !== null && { owed: () => this.host.relations!.trades.owed() }),

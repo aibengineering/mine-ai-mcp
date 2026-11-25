@@ -449,7 +449,7 @@ export class FakeRuntime implements BotRuntime {
   /** Others' sign claims `signClaims` answers, as set by a test: the SQL's own and dimension filters and order are not simulated (proved in `runtime-client.test.ts`). */
   claims: SignClaimFact[] = [];
 
-  async signClaims(): Promise<readonly SignClaimFact[]> {
+  async signClaims(_self: string, _at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
     return [...this.claims];
   }
 

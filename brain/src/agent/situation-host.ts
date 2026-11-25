@@ -7,7 +7,7 @@ import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotSnapshot, Position, SignClaimFact } from "../runtime-client.ts";
 import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
@@ -20,6 +20,8 @@ export interface DecisionsHost {
   readonly options: AgentOptions;
   readonly stack: Work[];
   places(): readonly KnownPlace[];
+  /** Others' sign claims at the last read (a situation is raised at once, so it reads none of its own). */
+  claims(): readonly SignClaimFact[];
   runSignal(): AbortSignal;
   wake(): void;
   journal(event: BrainEvent): void;
@@ -128,7 +130,7 @@ export class SituationDecisions implements SituationHost {
     const label = runningStep === null ? null : describeStep(runningStep.step);
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
-      places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective),
+      places: this.host.places(), areas: [], claims: [...this.host.claims()], steps: [], paused: this.host.stack.map((work) => work.objective),
       situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true },
     };
     this.queue.push({ generation: ++this.generation, info, running, runningStep, ordinary, order, input, controller: new AbortController(), told: false });

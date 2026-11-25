@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import type { SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -353,4 +354,69 @@ test("a temporary own house is a home: the goal tier sees what is temporary and 
   assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(the house's own: oak_planks\)/u);
   assert.match(request, /improving your house needs \d+ more oak_planks/u);
   assert.doesNotMatch(request, /no house of your own/u);
+});
+
+/** Another's house 30 blocks east of the fake's default position, as `signClaims` answers it (spec 2026-11-25-sign-claims D7). */
+function tomsHouse(runtime: FakeRuntime): SignClaimFact {
+  const { x, y, z } = runtime.snapshot.position;
+  return { owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom", "keep out"] };
+}
+
+test("a failed claim read keeps the last list and logs once", async () => {
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const read = runtime.signClaims.bind(runtime);
+  const house = tomsHouse(runtime);
+  runtime.claims = [house];
+  const snapshot = await runtime.status();
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house]);
+  let failing = true;
+  runtime.signClaims = async (self, at) => { if (failing) throw new Error("database is locked"); return read(self, at); };
+  const failed = () => logs.filter((line) => line.startsWith("could not read others' sign claims"));
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house], "the first failure keeps the last list");
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house], "a second failure keeps it too");
+  assert.equal(failed().length, 1);
+  assert.deepEqual(memory.claims, [house]);
+  failing = false;
+  runtime.claims = [];
+  assert.deepEqual(await memory.refreshClaims(snapshot), [], "a read that works again replaces the list");
+  failing = true;
+  await memory.refreshClaims(snapshot);
+  assert.equal(failed().length, 2, "a failure after a good read is logged again");
+});
+
+test("a failed claim read after a portal keeps none of the other dimension's claims", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const overworld = await runtime.status();
+  const read = runtime.signClaims.bind(runtime);
+  const house = tomsHouse(runtime);
+  const netherHut = { ...tomsHouse(runtime), owner: "Nyx", dimension: "the_nether" };
+  runtime.claims = [house, netherHut]; // the fake's read keeps both: the SQL's dimension filter is proved in runtime-client.test.ts
+  await memory.refreshClaims(overworld);
+  runtime.signClaims = async () => { throw new Error("database is locked"); };
+  const nether = { ...overworld, dimension: "minecraft:the_nether" };
+  assert.deepEqual(await memory.refreshClaims(nether), [netherHut], "only the claims of where it stands now are kept");
+  assert.deepEqual(memory.claims, [netherHut], "a skill's context holds no other dimension's box");
+  runtime.signClaims = read;
+});
+
+test("chat input carries claims", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.claims = [tomsHouse(runtime)];
+  const { agent, chat } = agentFor(t, runtime);
+  chat.reply({ spoken_to: ["Ayla"], say: "", route: "ignore", request: "" });
+  await agent.handle(say("Steve", "Ayla, whose house is that?"));
+  const prompt = (chat.requests[0] ?? []).map((turn) => turn.content).join("\n");
+  assert.match(prompt, /claimed by "Tom"/u);
+});
+
+test("the goal tier's input carries claims", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.claims = [tomsHouse(runtime)];
+  const { planner } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "rest a while" });
+  await until(() => planner.requests.length === 1);
+  assert.match((planner.requests[0] ?? []).map((turn) => turn.content).join("\n"), /claimed by "Tom"/u);
 });
