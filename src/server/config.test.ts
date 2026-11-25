@@ -3,6 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { DEFAULT_DATA_ROOT, parseHostOptions } from "./config.js";
 import { RUNTIME_RESTART } from "./runtime-liveness.js";
+import { DEFAULT_SIGN_SETTINGS } from "../runtime/sign-watch.js";
 
 test("defaults to persistent personal bot data, and to no unrestricted JavaScript execution", () => {
   const options = parseHostOptions([]);
@@ -88,4 +89,41 @@ test("bad restart flags are refused at start, naming the flag", () => {
   }
   assert.throws(() => parseHostOptions(["--restart-attempts", "0"]), /--restart-attempts must be a positive integer/);
   assert.throws(() => parseHostOptions(["--restart-reset-after-ms=-1"]), /--restart-reset-after-ms must be a positive integer/);
+});
+
+test("no sign flag leaves the sign settings to the runtime's defaults", () => {
+  assert.equal(parseHostOptions([]).signs, undefined);
+});
+
+test("sign flags parse with their bounds and defaults", () => {
+  const signs = parseHostOptions(["--sign-scan-cap", "8", "--claim-radius", "0"]).signs;
+  assert.deepEqual(signs, {
+    ...DEFAULT_SIGN_SETTINGS,
+    scanCap: 8,
+    claim: { ...DEFAULT_SIGN_SETTINGS.claim, radius: 0 },
+  });
+  const bounds: readonly [flag: string, min: number, max: number][] = [
+    ["--sign-scan-distance", 1, 64],
+    ["--sign-scan-cap", 1, 64],
+    ["--sign-scan-move", 1, 32],
+    ["--sign-refresh-minutes", 1, 1440],
+    ["--claim-radius", 0, 16],
+    ["--claim-scan-side", 4, 32],
+    ["--claim-scan-cells", 64, 32768],
+  ];
+  for (const [flag, min, max] of bounds) {
+    const message = new RegExp(`${flag} must be a whole number from ${min} to ${max}`);
+    // `--flag=value`: parseArgs takes `-1` after a space for a flag of its own.
+    assert.doesNotThrow(() => parseHostOptions([`${flag}=${min}`]), `${flag} ${min}`);
+    assert.doesNotThrow(() => parseHostOptions([`${flag}=${max}`]), `${flag} ${max}`);
+    assert.throws(() => parseHostOptions([`${flag}=${min - 1}`]), message);
+    assert.throws(() => parseHostOptions([`${flag}=${max + 1}`]), message);
+    assert.throws(() => parseHostOptions([`${flag}=2.5`]), message);
+    assert.throws(() => parseHostOptions([`${flag}=`]), message);
+  }
+  const all = parseHostOptions([
+    "--sign-scan-distance", "20", "--sign-scan-cap", "4", "--sign-scan-move", "2", "--sign-refresh-minutes", "30",
+    "--claim-radius", "6", "--claim-scan-side", "8", "--claim-scan-cells", "512",
+  ]).signs;
+  assert.deepEqual(all, { scanDistance: 20, scanCap: 4, scanMove: 2, refreshMinutes: 30, claim: { radius: 6, scanSide: 8, scanCells: 512 } });
 });

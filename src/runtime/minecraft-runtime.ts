@@ -1,6 +1,9 @@
 import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
 import { regionProviderFor } from "../bot-data/shared-regions.js";
 import { setProtectedRegionsProvider } from "../world/protected-regions.js";
+import { SignMemory } from "../bot-data/sign-claims.js";
+import { setSignClaimsProvider } from "../world/claim-provider.js";
+import { attachSignWatch, DEFAULT_SIGN_SETTINGS, type SignSettings } from "./sign-watch.js";
 import type { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Action, ActionOutput, ActionResult } from "../actions/index.js";
@@ -82,6 +85,8 @@ export interface MinecraftRuntimeOptions {
   readonly pinned?: { readonly windowMs: number };
   /** Optional field replacement for controlled navigation comparisons. */
   readonly stepFieldProvider?: StepFieldProvider;
+  /** The sign watch's scan and claim settings (host flags `--sign-*`, `--claim-*`); absent: `DEFAULT_SIGN_SETTINGS`. */
+  readonly signs?: SignSettings;
   /** The host supplies process/source identity; scenario callers may select their artifact directory. */
   readonly incidents?: {
     readonly directory?: string;
@@ -393,6 +398,33 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
   return { runner, routes };
 }
 
+/**
+ * The bot's sign memory, handed to keep-off, and the watch that fills it. A stored row the memory cannot read leaves
+ * the bot without sign claims, logged, rather than without a runtime; the watch's own errors are its own (`sign-watch.ts`).
+ */
+function attachSignClaims(bot: Bot, botData: SqlBotData, settings: SignSettings, resources: AsyncDisposableStack): void {
+  let memory: SignMemory;
+  try {
+    memory = new SignMemory(botData, bot.username);
+  } catch (error) {
+    console.warn(`[sign-watch] off: the stored signs could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  setSignClaimsProvider(bot, () => memory);
+  resources.use(attachSignWatch(bot, memory, settings));
+}
+
+/**
+ * What the bot learns of the world passing through it: the explored chunks (the frontier, returned) and the signs. Called
+ * after the body runner: its server tick pace owns the runtime's first physics listener (`server-tick-pace.test.ts`
+ * "failed runtime startup" rolls it back).
+ */
+function observeWorld(bot: Bot, botData: SqlBotData, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack): SessionFrontier {
+  const frontier = resources.use(attachSessionFrontier(bot, botData));
+  attachSignClaims(bot, botData, options.signs ?? DEFAULT_SIGN_SETTINGS, resources);
+  return frontier;
+}
+
 /** Own every long-lived facility attached to one connected Minecraft bot. */
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
   await using resources = new AsyncDisposableStack();
@@ -408,7 +440,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
   installMinecraftKnowledge(botData, bot.registry);
-  const frontier = resources.use(attachSessionFrontier(bot, botData));
+  const frontier = observeWorld(bot, botData, options, resources);
   const perception = resources.use(new CombatPerception(bot));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
   const combat = (options.createCombatController ?? createCombatController)(

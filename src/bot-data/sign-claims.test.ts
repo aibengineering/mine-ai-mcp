@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { persistentBotData, temporaryBotData } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
-import { listClaims, recordSignAndClaim, SignMemory, type SignClaim } from "./sign-claims.js";
+import type { SignClaim } from "../world/sign-claim.js";
+import { listClaims, recordSignAndClaim, SignMemory } from "./sign-claims.js";
 import { forgetSign, observeSign, recordOwnSign, signKey, type SignObservation } from "./sign-observations.js";
 
 const FIRST_SEEN = new Date("2026-11-25T10:00:00.000Z");
@@ -144,6 +145,44 @@ test("forget() drops the sign and its claim from memory", (t) => {
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   memory.forget(tomSign.dimension, tomSign.position);
   assert.deepEqual([memory.claims(), memory.signsNear("overworld", tomSign.position, 4, 4)], [[], []]);
+});
+
+/** How many times the memory loaded its sign rows. */
+function countSignLoads(t: TestContext, data: ReturnType<typeof temporaryBotData>): () => number {
+  let loads = 0;
+  const read = data.read.bind(data);
+  t.mock.method(data, "read", (sql: string, ...parameters: never[]) => {
+    if (/FROM observed_signs ORDER BY/u.test(sql)) loads += 1;
+    return read(sql, ...parameters);
+  });
+  return () => loads;
+}
+
+test("writes in a batch reload the memory once, after the last", (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const memory = new SignMemory(data, "Bot");
+  const loads = countSignLoads(t, data);
+  memory.batch(() => undefined);
+  assert.equal(loads(), 0, "a batch with no write reloads nothing");
+  memory.batch(() => {
+    memory.record(tomSign, tomHouse, FIRST_SEEN);
+    memory.record(aylaSign, aylaHouse, FIRST_SEEN);
+    memory.forget(tomSign.dimension, tomSign.position);
+  });
+  assert.equal(loads(), 1);
+  assert.deepEqual(memory.claims().map((claim) => claim.owner), ["Ayla"]);
+  memory.record(tomSign, tomHouse, FIRST_SEEN);
+  assert.equal(loads(), 2, "outside a batch each write reloads");
+});
+
+test("a batch that throws still reloads what it wrote", (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const memory = new SignMemory(data, "Bot");
+  assert.throws(() => memory.batch(() => {
+    memory.record(tomSign, tomHouse, FIRST_SEEN);
+    throw new Error("scan broke");
+  }), /scan broke/u);
+  assert.deepEqual(memory.claims().map((claim) => claim.owner), ["Tom"]);
 });
 
 test("a forgetSign on the bot's own store (read_signs) reaches its SignMemory at refresh", (t) => {

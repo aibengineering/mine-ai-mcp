@@ -2,19 +2,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { sameOwner } from "../world/protected-regions.js";
+import type { SignClaim } from "../world/sign-claim.js";
 import { forgetSign, guardedSignWrite, signKey, signWriteCount, writeSignRow, type SignObservation, type SignPosition } from "./sign-observations.js";
 import type { SqlBotData } from "./sql-bot-data.js";
-
-/** What a sign claims (`claimOfSign`, `src/world/sign-claim.ts`, plan 2026-11-25-sign-claims T1; copied until T1 lands). */
-export interface SignClaim {
-  readonly owner: string;
-  readonly kind: "structure" | "area";
-  /** Part of the room was unloaded: an area for now, recomputed at the next sighting. */
-  readonly pending: boolean;
-  readonly min: SignPosition;
-  readonly max: SignPosition;
-  readonly door: SignPosition | null;
-}
 
 export interface StoredSign {
   readonly key: string;
@@ -171,6 +161,9 @@ export class SignMemory {
   #others: readonly StoredClaim[] = [];
   /** `#readVersion()` when the rows were loaded. */
   #loadedVersion: string;
+  /** Nested `batch` calls running: their writes wait for one reload at the end. */
+  #batchDepth = 0;
+  #batchWrote = false;
 
   /** `botId`: the reading bot's username, which decides which claims are its own. */
   constructor(data: SqlBotData, botId: string) {
@@ -237,8 +230,30 @@ export class SignMemory {
     this.#reloadAfterOwnWrite();
   }
 
+  /**
+   * Run `writes` with one reload after them instead of one per `record`/`forget` (a scan writes up to its cap: each
+   * reload reads every row, 16 writes over 230 rows took 25 ms, measured 2026-11-25). Inside, the memory still shows
+   * the rows as they were before the batch; the reload runs even when `writes` throws.
+   */
+  batch<T>(writes: () => T): T {
+    this.#batchDepth += 1;
+    try {
+      return writes();
+    } finally {
+      this.#batchDepth -= 1;
+      if (this.#batchDepth === 0 && this.#batchWrote) {
+        this.#batchWrote = false;
+        this.#reloadAfterOwnWrite();
+      }
+    }
+  }
+
   /** A peer's commit before ours is read in the same load. */
   #reloadAfterOwnWrite(): void {
+    if (this.#batchDepth > 0) {
+      this.#batchWrote = true;
+      return;
+    }
     this.#loadedVersion = this.#readVersion();
     this.#load();
   }

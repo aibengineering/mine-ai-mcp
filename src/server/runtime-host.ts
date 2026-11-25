@@ -14,7 +14,7 @@ import {
 } from "../bot-data/index.js";
 import { snapshotInventory } from "../bot-data/bot-status.js";
 import type { SourceIdentity } from "../diagnostics/incident-recorder.js";
-import { createMinecraftRuntime, type MinecraftRuntime } from "../runtime/minecraft-runtime.js";
+import { createMinecraftRuntime, type MinecraftRuntime, type MinecraftRuntimeOptions } from "../runtime/minecraft-runtime.js";
 import { watchHeightHints } from "../world/height-hints.js";
 import { timeoutSignal } from "../utils/wall-timers.js";
 import type { HostOptions } from "./config.js";
@@ -225,6 +225,16 @@ function incidentOptions(source: SourceIdentity, configuration: HostOptions) {
   };
 }
 
+/** The runtime options the host's flags set. */
+function configuredRuntimeOptions(source: SourceIdentity, configuration: HostOptions) {
+  return {
+    debugExecuteJavaScript: configuration.debugExecuteJavaScript,
+    chatCommandPrefix: configuration.chatCommandPrefix,
+    incidents: incidentOptions(source, configuration),
+    signs: configuration.signs,
+  } satisfies Partial<MinecraftRuntimeOptions>;
+}
+
 interface RuntimeHttpParts {
   readonly bot: Bot;
   readonly runtime: MinecraftRuntime;
@@ -321,10 +331,8 @@ export async function startRuntimeHost(source: SourceIdentity, configuration: Ho
     await createMinecraftRuntime(bot, {
       highlighter,
       botData: botDataOptions,
-      debugExecuteJavaScript: configuration.debugExecuteJavaScript,
-      chatCommandPrefix: configuration.chatCommandPrefix,
+      ...configuredRuntimeOptions(source, configuration),
       onDisconnect: (reason) => connectionEnded(new Error(reason)),
-      incidents: incidentOptions(source, configuration),
     }),
   );
   runtime = activeRuntime;

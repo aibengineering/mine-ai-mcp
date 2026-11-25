@@ -15,6 +15,8 @@ import { plugin as toolPlugin } from "mineflayer-tool";
 import { createFakeBot, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
 import { serverTagsOf } from "../world/server-tags.js";
+import { readSignClaims } from "../world/claim-provider.js";
+import { Vec3 } from "vec3";
 import { sleepMs } from "../utils/wall-timers.js";
 import { parseHostOptions } from "./config.js";
 import { kickReason, startRuntimeHost } from "./runtime-host.js";
@@ -221,6 +223,26 @@ test("the host listens for the server's tags packet on the bot it creates", asyn
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
   assert.notEqual(serverTagsOf(bot), null);
+});
+
+test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide area around a sign by a lone door", async (t) => {
+  const options = { ...(await configuration(t)), signs: parseHostOptions(["--claim-radius", "2"]).signs };
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  const { bot, world, clock } = createFakeBot({ position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign" } });
+  const sign = bot.blockAt(new Vec3(1, 1, -1))!;
+  sign.setSignText("Tom\n\n\n", "\n\n\n");
+  world.setCell(new Vec3(1, 1, -1), { name: "oak_sign", properties: {}, entity: sign.entity! });
+  t.mock.method(mineflayer, "createBot", () => {
+    queueMicrotask(() => {
+      bot._client.emit("login", { worldState: { hashedSeed: 1n } });
+      bot.emit("spawn");
+    });
+    return bot;
+  });
+  await using _host = await startRuntimeHost(source, options);
+  await clock.advance(50);
+  const claim = readSignClaims(bot)?.others("overworld")[0];
+  assert.deepEqual([claim?.min, claim?.max], [{ x: -1, y: -1, z: -3 }, { x: 3, y: 3, z: 1 }]);
 });
 
 test("health publishes the bot's own slots and the calls an observer cannot otherwise see", async (t) => {

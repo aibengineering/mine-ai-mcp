@@ -22,7 +22,9 @@ import { monotonicNow } from "../utils/index.js";
 import { createCombatController } from "../survival/index.js";
 import { serverPacedWallMs } from "../world/world-age.js";
 import { readProtectedRegions } from "../world/protected-regions.js";
+import { readSignClaims } from "../world/claim-provider.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
+import { DEFAULT_SIGN_SETTINGS } from "./sign-watch.js";
 
 const { spyOn } = require("bun:test") as {
   spyOn(target: typeof incidentLog, method: "writeIncidentArtifact"): { mockImplementation(implementation: typeof incidentLog.writeIncidentArtifact): { mockRestore(): void } };
@@ -534,6 +536,29 @@ test("an artifact write failure remains evidence and does not turn successful ga
   assert.equal(runtime.status().incidents.writeFailures, 1);
 });
 
+test("the runtime's sign watch reads a claim sign it passes, with the settings it was given, and hands it to keep-off", async () => {
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  // A door in the open with Tom's sign beside it: an area of the claim radius around the sign.
+  const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign" } });
+  const { bot, world, clock } = harness;
+  bot.setMaxListeners(40);
+  const sign = bot.blockAt(new Vec3(1, 1, -1))!;
+  sign.setSignText("Tom\n\n\n", "\n\n\n");
+  world.setCell(new Vec3(1, 1, -1), { name: "oak_sign", properties: {}, entity: sign.entity! });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "runtime-test", scope: { kind: "bot", botId: "runtime-bot" } } },
+    signs: { ...DEFAULT_SIGN_SETTINGS, claim: { ...DEFAULT_SIGN_SETTINGS.claim, radius: 2 } },
+  });
+  try {
+    assert.deepEqual(readSignClaims(bot)?.others("overworld"), [], "nothing read before the first body tick");
+    await clock.advance(50);
+    assert.deepEqual(readSignClaims(bot)?.others("overworld").map(({ owner, kind, min, max }) => ({ owner, kind, min, max })),
+      [{ owner: "Tom", kind: "area", min: { x: -1, y: -1, z: -3 }, max: { x: 3, y: 3, z: 1 } }]);
+  } finally {
+    await runtime[Symbol.asyncDispose]();
+  }
+});
+
 test("the Minecraft runtime owns frontier attachment and its action catalog", async () => {
   const controlStates: boolean[] = [];
   const bot = runtimeBot(controlStates);
@@ -548,7 +573,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     createCombatController: () => combatController,
   });
 
-  assert.equal(added(bot, "chunkColumnLoad"), 2);
+  assert.equal(added(bot, "chunkColumnLoad"), 3, "the frontier owns two, the sign watch one");
   assert.equal(added(bot, "chunkColumnUnload"), 1);
   assert.equal(added(bot, "blockUpdate"), 3, "world observation, fire sensing and the driver's cleanup retry each own one listener");
   assert.equal(
