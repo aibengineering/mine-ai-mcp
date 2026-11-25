@@ -11,7 +11,7 @@ import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { ItemCount } from "./relations/types.ts";
-import type { BotSnapshot, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 
@@ -101,6 +101,8 @@ export interface ChatInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
+  readonly claims?: readonly SignClaimFact[];
   /** Whether a request may wait ("later"): only while it works for someone else. Default true. */
   readonly canWait?: boolean;
   /** People talked to who are not players here (the controller, say), from the brain's `--known-names`; a name called in a message. */
@@ -211,6 +213,8 @@ export interface WorkInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
+  readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */
   readonly steps: readonly StepRecord[];
   /** Objectives set aside for this one, to resume afterwards. */
@@ -256,6 +260,8 @@ export interface GoalInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
+  readonly claims?: readonly SignClaimFact[];
   /** How its last own objectives ended, oldest first. */
   readonly lately: readonly string[];
   /** Its last own objective, when it failed, and why: chosen again word for word, it is sent back once. */

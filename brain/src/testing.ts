@@ -1,6 +1,6 @@
 import { sleepMs } from "./wall-timers.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
-import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
+import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
@@ -444,6 +444,13 @@ export class FakeRuntime implements BotRuntime {
 
   async protectedRegions(): Promise<readonly ProtectedArea[]> {
     return [...this.areas];
+  }
+
+  /** Others' sign claims `signClaims` answers, as set by a test: the SQL's own and dimension filters and order are not simulated (proved in `runtime-client.test.ts`). */
+  claims: SignClaimFact[] = [];
+
+  async signClaims(): Promise<readonly SignClaimFact[]> {
+    return [...this.claims];
   }
 
   async readEvents(): Promise<RuntimeEvents> {

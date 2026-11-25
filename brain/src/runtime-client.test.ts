@@ -545,9 +545,8 @@ test("status carries view_status's lastDeath with its age; null stays null; a ru
 
 test("knownContainers' SQL runs on the real bot-data schema: placed, never opened, another bot's, opened only, in an own region, other dimension", async () => {
   // A stub `call` cannot see a typo in the SQL (review 2026-10-18 #4: a regex typo passed every test and killed the deposit live).
-  const database = new DatabaseSync(":memory:");
-  database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
-  const placed = (dimension: string, x: number, bot: string, block = "chest") => database.prepare("INSERT INTO placed_containers VALUES (?, ?, ?, 64, 0, ?, ?, 'now')").run(`${dimension}|${x}|64|0`, dimension, x, block, bot);
+  const { database, runtime } = botDataClient();
+  const placed =(dimension: string, x: number, bot: string, block = "chest") => database.prepare("INSERT INTO placed_containers VALUES (?, ?, ?, 64, 0, ?, ?, 'now')").run(`${dimension}|${x}|64|0`, dimension, x, block, bot);
   const opened = (dimension: string, x: number, used: number) => database.prepare("INSERT INTO observed_containers VALUES (?, ?, ?, 64, 0, 'chest', 27, ?, 'Tester', 'now')").run(`${dimension}|${x}|64|0`, dimension, x, JSON.stringify(Array.from({ length: used }, () => ({}))));
   placed("minecraft:overworld", 10, "Tester");
   opened("minecraft:overworld", 10, 4);
@@ -560,14 +559,6 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
   for (const [x, y, z] of [[25, 64, 0], [20, 71, 0], [20, 64, 4]]) {
     database.prepare("INSERT INTO observed_containers VALUES (?, 'overworld', ?, ?, ?, 'chest', 27, '[]', 'Tester', 'now')").run(`overworld|${x}|${y}|${z}`, x, y, z);
   }
-  const client: ToolClient = {
-    callTool: async (call) => {
-      const rows = database.prepare(String((call.arguments as { sql: string }).sql)).all().map((row) => Object.values(row));
-      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows } } } } } };
-    },
-    close: async () => {},
-  };
-  const runtime = McpBotRuntime.over(client);
   const near = { x: 8, y: 64, z: 0 };
   const overworld = await runtime.knownContainers("Tester", near, 32, "overworld");
   assert.deepEqual(overworld, [
@@ -579,6 +570,76 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
   assert.deepEqual((await runtime.knownContainers("Tester", near, 32, "the_nether")).map(({ x }) => x), [11]);
   assert.deepEqual((await runtime.knownContainers("Tester", near, 5, "overworld")).map(({ x }) => x), [10, 12], "the reach bounds it, nearest first");
   assert.deepEqual(await runtime.knownContainers("Mira", near, 32, "overworld"), [{ x: 14, y: 64, z: 0, blockName: "chest", slotCount: null, usedSlots: 0 }]);
+});
+
+/** A bot-data file in memory on the real schema, and a client whose `query_bot_data` runs each statement on it. */
+function botDataClient(): { readonly database: DatabaseSync; readonly runtime: McpBotRuntime } {
+  const database = new DatabaseSync(":memory:");
+  database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
+  const client: ToolClient = {
+    callTool: async (call) => {
+      const rows = database.prepare(String((call.arguments as { sql: string }).sql)).all().map((row) => Object.values(row));
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows } } } } } };
+    },
+    close: async () => {},
+  };
+  return { database, runtime: McpBotRuntime.over(client) };
+}
+
+/** A sign at `x 65 0` with its claim, a 5-wide box centred `x 0` (as `recordSignAndClaim` writes them). */
+function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number }): void {
+  const dimension = claim.dimension ?? "overworld";
+  const key = `${dimension}|${claim.x}|65|0`;
+  database.prepare("INSERT INTO observed_signs VALUES (?, ?, ?, 65, 0, 'oak_sign', ?, '[\"\",\"\",\"\",\"\"]', ?, 'now')")
+    .run(key, dimension, claim.x, JSON.stringify(claim.lines ?? [claim.owner, "keep out", "", ""]), claim.placedBy ?? null);
+  database.prepare("INSERT INTO observed_claims VALUES (?, ?, ?, ?, ?, ?, 64, -2, ?, 70, 2, NULL, NULL, NULL, 'now', 'now')")
+    .run(key, dimension, claim.owner, claim.kind ?? "structure", claim.pending ?? 0, claim.x - 2, claim.x + 2);
+}
+
+const OVERWORLD_ORIGIN = { position: { x: 0.5, y: 64, z: 0.5 }, dimension: "overworld" };
+
+test("signClaims: own computed in SQL: the reader's name on line 1 in any case, or a sign it placed, is left out", async () => {
+  const { database, runtime } = botDataClient();
+  storeClaim(database, { owner: "Tom", x: 30 });
+  storeClaim(database, { owner: "tester", x: 10 });
+  storeClaim(database, { owner: "Mira", x: 12, placedBy: "Tester" });
+  storeClaim(database, { owner: "Mira", x: 14, placedBy: "Other", kind: "area", pending: 1 });
+  assert.deepEqual(await runtime.signClaims("Tester", OVERWORLD_ORIGIN), [
+    { owner: "Mira", kind: "area", pending: true, dimension: "overworld", min: { x: 12, y: 64, z: -2 }, max: { x: 16, y: 70, z: 2 }, sign: { x: 14, y: 65, z: 0 }, lines: ["Mira", "keep out", "", ""] },
+    { owner: "Tom", kind: "structure", pending: false, dimension: "overworld", min: { x: 28, y: 64, z: -2 }, max: { x: 32, y: 70, z: 2 }, sign: { x: 30, y: 65, z: 0 }, lines: ["Tom", "keep out", "", ""] },
+  ]);
+  assert.deepEqual((await runtime.signClaims("Tom", OVERWORLD_ORIGIN)).map(({ sign }) => sign.x), [10, 12, 14], "a shared file: each reader sees the other's claims");
+});
+
+test("signClaims: other dimensions left out, either spelling of this one read", async () => {
+  const { database, runtime } = botDataClient();
+  storeClaim(database, { owner: "Tom", x: 30 });
+  storeClaim(database, { owner: "Tom", x: 40, dimension: "minecraft:overworld" });
+  storeClaim(database, { owner: "Tom", x: 20, dimension: "the_nether" });
+  assert.deepEqual((await runtime.signClaims("Tester", OVERWORLD_ORIGIN)).map(({ sign }) => sign.x), [30, 40]);
+  assert.deepEqual((await runtime.signClaims("Tester", { ...OVERWORLD_ORIGIN, dimension: "minecraft:the_nether" })).map(({ sign }) => sign.x), [20]);
+});
+
+test("signClaims: the 200 read are the nearest box centres, nearest first", async () => {
+  const { database, runtime } = botDataClient();
+  // 250 claims 4 apart, stored far first: x 1000, 996, ... 4; the reader stands at x 300.
+  for (let index = 0; index < 250; index += 1) storeClaim(database, { owner: "Tom", x: 1000 - 4 * index });
+  const at = { position: { x: 300, y: 64, z: 0 }, dimension: "overworld" };
+  const read = (await runtime.signClaims("Tester", at)).map(({ sign }) => sign.x);
+  assert.equal(read.length, 200);
+  const distances = read.map((x) => Math.abs(x - 300));
+  assert.deepEqual(distances, [...distances].sort((a, b) => a - b), "nearest first");
+  const all = Array.from({ length: 250 }, (_, index) => Math.abs(1000 - 4 * index - 300)).sort((a, b) => a - b);
+  assert.equal(Math.max(...distances), all[199], "the 200th nearest is the farthest read");
+});
+
+test("signClaims: a name or a dimension with a quote is escaped, never breaks or widens the SQL", async () => {
+  const { database, runtime } = botDataClient();
+  storeClaim(database, { owner: "O'Neil", x: 30 });
+  storeClaim(database, { owner: "Tom", x: 40 });
+  assert.deepEqual((await runtime.signClaims("O'Neil", OVERWORLD_ORIGIN)).map(({ owner }) => owner), ["Tom"]);
+  assert.deepEqual((await runtime.signClaims("x' OR owner = 'Tom", OVERWORLD_ORIGIN)).map(({ owner }) => owner), ["O'Neil", "Tom"]);
+  assert.deepEqual(await runtime.signClaims("Tester", { ...OVERWORLD_ORIGIN, dimension: "over' OR '1'='1" }), []);
 });
 
 /** A client answering `view_status` with a bot in `dimension` and `query_bot_data` with `answer(sql)`, recording the SQL. */

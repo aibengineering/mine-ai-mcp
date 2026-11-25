@@ -12,8 +12,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
   // The work tier: 6400 for the situation event part (plan 2026-11-15-p4-18-night-reflex-l2 T5, master decision 2026-11-16);
   // 6500 for the house-template build line after the phase5-poc merge: own-family template ids only and trimmed prose
-  // still measured 6343 against 6250 at the worst case (owner 2026-11-22).
-  work: 6500,
+  // still measured 6343 against 6250 at the worst case (owner 2026-11-22); 6650 for others' sign claims: one short claim
+  // measured 6391 and one full claim 6469 against 6350 at the worst case (plan 2026-11-25-sign-claims T5a, master decision 2026-11-25).
+  work: 6650,
   goal: 6000,
   narrate: 6000,
   sign: 6000,

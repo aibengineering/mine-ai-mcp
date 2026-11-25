@@ -610,7 +610,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
   const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
   const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, render: () => text });
   return [
-    ...situationParts(input.snapshot, input.activity, input.places, input.areas, namesToKeep(input)),
+    ...situationParts(input.snapshot, input.activity, input.places, input.areas, input.claims ?? [], namesToKeep(input)),
     // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at
     // once. The reply is written from what she knows: that it stops now.
     { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once: you start right away, gladly or not, and never finish it first." },

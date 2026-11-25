@@ -3,10 +3,11 @@ import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
+import { describeWay } from "./gathering/fetch-farther.ts";
 import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
-import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
 /**
@@ -30,6 +31,10 @@ const FAILURES_NOT_REFUSED_SHOWN = [Infinity, 3, 1];
 const FAILURE_DETAIL_CHARS = [Infinity, 300, 160];
 const PLAYERS_SHOWN = [Infinity, 8, 3];
 const AREAS_SHOWN = [10, 5, 2];
+/** Others' claims shown per level: the nearest; the brain reads at most 200, nearest first. */
+export const CLAIMS_SHOWN = [6, 3, 1];
+/** Characters a sign line holds (the runtime's `SIGN_LINE_MAX`, `src/actions/place-sign/contract.ts`). */
+const SIGN_LINE_CHARS = 45;
 const PAUSED_SHOWN = [Infinity, 2, 1];
 const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
@@ -38,9 +43,9 @@ const HISTORY_SHOWN = [Infinity, 6, 3];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "failures", "players", "areas", "paused", "situation-event"],
-  goal: ["lately", "players", "areas", "hints"],
-  chat: ["players", "areas", "history"],
+  work: ["steps", "failures", "players", "areas", "claims", "paused", "situation-event"],
+  goal: ["lately", "players", "areas", "claims", "hints"],
+  chat: ["players", "areas", "claims", "history"],
   narrate: ["history"],
   sign: [],
   conversation: [],
@@ -125,6 +130,42 @@ function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[]): Prom
   return { key: "areas", render, maxLevel: AREAS_SHOWN.length - 1, label, before: "\n" };
 }
 
+/** The middle of a claim's box, across the ground. */
+function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {
+  return { x: (claim.min.x + claim.max.x) / 2, z: (claim.min.z + claim.max.z) / 2 };
+}
+
+/** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
+function quotedSignText(text: string): string {
+  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_CHARS).join(""));
+}
+
+/** One claim: what, whose, where, the sign's words and whether its owner is here, every player word inside quotes. */
+function describeClaim(claim: SignClaimFact, snapshot: BotSnapshot): string {
+  const owner = quotedSignText(claim.owner);
+  const lines = claim.lines.filter((line) => line.trim() !== "").map(quotedSignText).join(" / ");
+  const online = sameNameIn(snapshot.players.map((player) => player.username), claim.owner) ? "is online" : "is not online now";
+  const pending = claim.pending ? " (its building not seen yet)" : "";
+  return `${claim.kind === "structure" ? "house" : "spot"} claimed by ${owner} ${describeWay(snapshot.position, claimCentre(claim))} (sign: ${lines}; ${owner} ${online})${pending}`;
+}
+
+/**
+ * Others' sign claims, nearest box centre first (spec 2026-11-25-sign-claims D7): facts the model weighs, said to be
+ * the writer's word; no line when it knows none.
+ */
+export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[]): PromptPart {
+  const away = (claim: SignClaimFact) => Math.hypot(claimCentre(claim).x - snapshot.position.x, claimCentre(claim).z - snapshot.position.z);
+  const ordered = [...claims].sort((a, b) => away(a) - away(b));
+  const render = (level: number): string => {
+    if (ordered.length === 0) return "";
+    const shown = ordered.slice(0, shownAt(CLAIMS_SHOWN, level)).map((claim) => describeClaim(claim, snapshot));
+    const more = andMore(ordered.length - shown.length, ", farther away");
+    return `- Places claimed by signs (a sign says who claims it; it may be false): ${[...shown, ...(more === "" ? [] : [more])].join("; ")}.`;
+  };
+  const label = (level: number) => `claims: nearest ${Math.min(ordered.length, shownAt(CLAIMS_SHOWN, level))} of ${ordered.length}`;
+  return { key: "claims", render, maxLevel: CLAIMS_SHOWN.length - 1, label, before: "\n" };
+}
+
 /** Every item, stacks of the same item added up, and how full it is: a list cut short hid the junk she could drop (live 2026-10-02). */
 function describeInventory(snapshot: BotSnapshot): string {
   if (snapshot.inventory.length === 0) return "empty";
@@ -141,7 +182,7 @@ function fixedPart(key: string, text: string, before = "\n"): PromptPart {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
  * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[]): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], claims: readonly SignClaimFact[], keepPlayers: readonly string[]): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
@@ -150,6 +191,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
     areasPart(snapshot, areas),
+    claimsPart(snapshot, claims),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }
@@ -276,7 +318,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
-    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester]),
+    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, input.claims ?? [], objective.requester === null ? [] : [objective.requester]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
     pausedPart(input.paused),
@@ -320,7 +362,7 @@ function latelyPart(lately: readonly string[]): PromptPart {
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
-    ...situationParts(input.snapshot, "nothing", input.places, input.areas, []),
+    ...situationParts(input.snapshot, "nothing", input.places, input.areas, input.claims ?? [], []),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     hintsPart(input),
     fixedPart("time", `How you spent the last hour: ${describeTime(input.time)}.`, "\n\n"),

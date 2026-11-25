@@ -11,8 +11,10 @@ import type { LastDeath } from "./last-death.ts";
 import { snapshotOf } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
+import { placeSignSchema, readSignsSchema, signClaimOfRow, signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
+export { signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
 
 export type { HurtBy, RuntimeEvents } from "./runtime-events.ts";
 
@@ -420,6 +422,8 @@ export interface BotRuntime {
   unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }>;
   /** Every protected box in this bot's data, oldest first. */
   protectedRegions(): Promise<readonly ProtectedArea[]>;
+  /** Others' claims in `at.dimension` (never `self`'s own), nearest first, at most 200 (`signClaimsQuery`). */
+  signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]>;
   close(): Promise<void>;
 }
 
@@ -509,14 +513,6 @@ const sayResultSchema = z.object({
 });
 
 const itemFamilySchema = z.object({ result: z.object({ members: z.array(z.string()) }) });
-
-const signLinesSchema = z.tuple([z.string(), z.string(), z.string(), z.string()]);
-const signReadingSchema = z.object({ position: positionSchema, block: z.string(), known: z.boolean(), front: signLinesSchema, back: signLinesSchema });
-export type SignReading = z.output<typeof signReadingSchema>;
-const readSignsSchema = z.object({ result: z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional(), signs: z.array(signReadingSchema) }) });
-const signEvidenceSchema = z.object({ target: positionSchema, block: z.string().nullable(), facing: z.enum(["north", "south", "east", "west"]), attach: z.enum(["ground", "wall"]), lines: signLinesSchema, confirmed: z.boolean(), placed: z.boolean() });
-const placeSignSchema = z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional(), sign: signEvidenceSchema.optional(), members: z.array(z.string()).optional(), existing: z.object({ block: z.string(), front: signLinesSchema.optional(), back: signLinesSchema.optional() }).optional() });
-export type PlaceSignOutcome = Omit<z.output<typeof placeSignSchema>, "error"> & { readonly error: string | null; readonly code: string | null };
 
 /** Decode the action evidence returned through the body. */
 export function parsePlaceSign(result: unknown): PlaceSignOutcome {
@@ -838,6 +834,10 @@ export class McpBotRuntime implements BotRuntime {
       min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
       max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
     }));
+  }
+
+  async signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
+    return (await this.queryBotData(signClaimsQuery(self, at))).map(signClaimOfRow);
   }
 
   async readEvents(): Promise<RuntimeEvents> {

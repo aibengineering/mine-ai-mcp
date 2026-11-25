@@ -6,7 +6,7 @@ import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, Narrat
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
-import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 
 /**
@@ -42,6 +42,16 @@ export function distinctItems(count: number): BotSnapshot["inventory"] {
 /** A protected area, `size` blocks wide, whose corner is `east` blocks east of the origin. */
 export function area(regionId: number, east: number, size = 8): ProtectedArea {
   return { regionId, label: `area ${regionId}`, owner: "Steve", min: { x: east, y: 60, z: 0 }, max: { x: east + size, y: 80, z: size } };
+}
+
+/** The sign-claims worst case (spec 2026-11-25-sign-claims D7): the 200 one read brings, owner and four lines of 45 characters. */
+function fullClaims(): SignClaimFact[] {
+  const text = (seed: string) => seed.repeat(45);
+  return Array.from({ length: 200 }, (_, index) => ({
+    owner: text("W"), kind: "structure", pending: false, dimension: "overworld",
+    min: { x: 8 + index, y: 64, z: -2 }, max: { x: 12 + index, y: 70, z: 2 }, sign: { x: 7 + index, y: 65, z: 0 },
+    lines: [text("W"), text("x"), text("y"), text("z")],
+  }));
 }
 
 export function stepRecords(count: number, detailLength: number): StepRecord[] {
@@ -184,7 +194,7 @@ function crowdedSnapshotAndAreas() {
     respawn: { kind: "world_spawn", position: { x: 912, y: 64, z: 0 }, distance: 912 },
     lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death") },
   };
-  return { snapshot, areas: Array.from({ length: 30 }, (_, index) => area(index + 1, 30 + index * 50)), places: manyPlaces() };
+  return { snapshot, areas: Array.from({ length: 30 }, (_, index) => area(index + 1, 30 + index * 50)), places: manyPlaces(), claims: fullClaims() };
 }
 
 /**
