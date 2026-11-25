@@ -28,7 +28,8 @@
   "block": {
     "container": ["shulker_boxes"],
     "chest": [],
-    "sign": ["signs"]
+    "sign": ["signs"],
+    "door": ["doors"]
   },
   "entity_type": {
     "arrow_entity": ["arrows"],

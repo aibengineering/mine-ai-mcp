@@ -2,7 +2,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { forgetSign, observeSign, type SqlBotData } from "../../bot-data/index.js";
-import { blockFamilyMembers } from "../../world/item-families.js";
+import { blockFamilyMembers, blockFamilyStates } from "../../world/item-families.js";
 import { findLoadedBlockPositions } from "../../world/index.js";
 import { defineAction } from "../action.js";
 import { READ_SIGNS, READ_SIGNS_DESCRIPTION, parseReadSignsRequest, readSignsAnnotations, readSignsInputSchema, readSignsResultSchema, type ReadSignsRequest, type ReadSignsResult, type SignReading } from "./contract.js";
@@ -18,21 +18,11 @@ export function readSignAt(bot: Bot, position: Vec3): SignReading | null {
   return { position: { x: position.x, y: position.y, z: position.z }, block: block.name, known, front: lines(sides[0] ?? ""), back: lines(sides[1] ?? "") };
 }
 
-/** Scan the registry states belonging to the sign family. */
-function signStates(bot: Bot): Set<number> {
-  const states = new Set<number>();
-  for (const name of blockFamilyMembers(bot, "sign")) {
-    const block = bot.registry.blocksByName[name];
-    if (block) for (let id = block.minStateId; id <= block.maxStateId; id++) states.add(id);
-  }
-  return states;
-}
-
 /** Read a cell or nearby signs, updating stored observations only when known. */
 export function readSigns(bot: Bot, data: SqlBotData, request: ReadSignsRequest): ReadSignsResult {
   const cell = request.x !== undefined && request.y !== undefined && request.z !== undefined ? new Vec3(request.x, request.y, request.z) : null;
   if (cell && !bot.blockAt(cell)) return { status: "failed", error: "[READ_SIGNS_UNLOADED] The cell is not loaded; move closer and read again.", signs: [] };
-  const positions = cell ? [cell] : findLoadedBlockPositions(bot, { center: bot.entity.position, radius: request.max_distance, stateIds: signStates(bot), limit: request.limit });
+  const positions = cell ? [cell] : findLoadedBlockPositions(bot, { center: bot.entity.position, radius: request.max_distance, stateIds: blockFamilyStates(bot, "sign"), limit: request.limit });
   const signs: SignReading[] = [];
   for (const position of positions) {
     const sign = readSignAt(bot, position);

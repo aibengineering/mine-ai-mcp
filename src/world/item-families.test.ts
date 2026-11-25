@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakeBot, type FakeHarness } from "../test-support/fake-bot/index.js";
 import { watchServerTags } from "./server-tags.js";
-import { blockFamilyMembers, createFamilyIndex, familyIndexOf, familyMembers, hasItemFamily, loadFamilyOverrides, signBlockFor } from "./item-families.js";
+import { blockFamilyMembers, blockFamilyStates, createFamilyIndex, familyIndexOf, familyMembers, hasItemFamily, loadFamilyOverrides, signBlockFor } from "./item-families.js";
 
 test("sign families and block placement variants follow registry data", () => {
   for (const version of ["1.21.4", "1.19.4"]) {
@@ -232,6 +232,30 @@ test("falling_block: the full blocks that fall when unsupported, from the vanill
   assert.equal(members.length, 21, "5 sands and gravels, 16 concrete powders");
   const [vanilla] = loadFamilyOverrides();
   for (const name of vanilla!.families.falling_block!) assert.ok(bot.registry.itemsByName[name], `${name} is in the 1.21.4 item registry`);
+});
+
+test("the door family is the doors tag", () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  const tags = JSON.parse(readFileSync(fileURLToPath(new URL("./data/block-tags/1.21.4.json", import.meta.url)), "utf8")) as { tags: Record<string, string[]> };
+  const doors = blockFamilyMembers(bot, "door");
+  assert.deepEqual([...doors].sort(), [...tags.tags.doors!].sort());
+  assert.ok(doors.includes("oak_door"));
+  assert.ok(doors.includes("iron_door"));
+  assert.equal(doors.includes("oak_trapdoor"), false);
+});
+
+test("blockFamilyStates covers every state of each member", () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  const states = blockFamilyStates(bot, "door");
+  let expected = 0;
+  for (const name of blockFamilyMembers(bot, "door")) {
+    const block = bot.registry.blocksByName[name]!;
+    expected += block.maxStateId! - block.minStateId! + 1;
+    for (const id of [block.minStateId!, block.maxStateId!]) assert.ok(states.has(id), `${name} ${id}`);
+  }
+  assert.equal(states.size, expected);
+  assert.equal(states.has(bot.registry.blocksByName.oak_trapdoor!.minStateId!), false);
+  assert.equal(blockFamilyStates(bot, "door"), states, "cached per family index");
 });
 
 test("two bots, two indexes: a packet to one is not seen by the other", () => {

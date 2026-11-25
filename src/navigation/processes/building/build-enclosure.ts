@@ -60,24 +60,61 @@ export function enclosesBot(
 ): boolean {
   const min = bounds.min.offset(-ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN);
   const max = bounds.max.offset(ENCLOSURE_MARGIN, ENCLOSURE_MARGIN, ENCLOSURE_MARGIN);
-  const blocked = (position: Vec3) => filled.has(keyOf(position)) || obstructs(bot, bot.blockAt(position));
-  if (blocked(feet)) return true;
-  const seen = new Set<number>([keyOf(feet)]);
-  const queue = [feet];
+  const room = floodRoom(bot, feet, { min, max }, Infinity, (position) => filled.has(keyOf(position)));
+  // An unloaded cell lets the bot's way out run on into the unknown: not sealed, as the fill counted it before floodRoom.
+  return room.kind === "enclosed" || room.kind === "blocked";
+}
+
+/**
+ * What a flood fill from `start` finds: the closed room it fills, a solid start, a way out of `bounds`, an unloaded
+ * cell, or more than `maxCells` cells. Passable cells are the ones `obstructs` lets a bot through; `walls` adds cells
+ * the caller counts as walls (blocks a build will place).
+ */
+export type RoomFill =
+  | { kind: "enclosed"; cells: number; min: Vec3; max: Vec3 }
+  | { kind: "blocked" }
+  | { kind: "open" }
+  | { kind: "unloaded" }
+  | { kind: "too_big" };
+
+/** Fill the room around `start` through its six neighbours (see `RoomFill`). */
+export function floodRoom(
+  bot: Bot,
+  start: Vec3,
+  bounds: { readonly min: Vec3; readonly max: Vec3 },
+  maxCells: number,
+  walls: (position: Vec3) => boolean = () => false,
+): RoomFill {
+  const startBlock = bot.blockAt(start);
+  if (walls(start) || obstructs(bot, startBlock)) return { kind: "blocked" };
+  if (!startBlock) return { kind: "unloaded" };
+  const seen = new Set<number>([keyOf(start)]);
+  const min = start.clone();
+  const max = start.clone();
+  const queue = [start];
   while (queue.length > 0) {
     const current = queue.pop()!;
     for (const step of NEIGHBOURS) {
       const next = current.plus(step);
-      if (next.x < min.x || next.y < min.y || next.z < min.z || next.x > max.x || next.y > max.y || next.z > max.z) {
-        return false;
-      }
+      if (!withinBox(next, bounds)) return { kind: "open" };
       const key = keyOf(next);
-      if (seen.has(key) || blocked(next)) continue;
+      if (seen.has(key) || walls(next)) continue;
+      const block = bot.blockAt(next);
+      if (!block) return { kind: "unloaded" };
+      if (obstructs(bot, block)) continue;
       seen.add(key);
+      if (seen.size > maxCells) return { kind: "too_big" };
+      min.set(Math.min(min.x, next.x), Math.min(min.y, next.y), Math.min(min.z, next.z));
+      max.set(Math.max(max.x, next.x), Math.max(max.y, next.y), Math.max(max.z, next.z));
       queue.push(next);
     }
   }
-  return true;
+  return { kind: "enclosed", cells: seen.size, min, max };
+}
+
+/** Whether the cell is inside the box, its faces included. */
+function withinBox(cell: Vec3, box: { readonly min: Vec3; readonly max: Vec3 }): boolean {
+  return cell.x >= box.min.x && cell.y >= box.min.y && cell.z >= box.min.z && cell.x <= box.max.x && cell.y <= box.max.y && cell.z <= box.max.z;
 }
 
 export function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {

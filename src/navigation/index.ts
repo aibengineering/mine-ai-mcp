@@ -38,6 +38,7 @@ export { SupportedPositionController } from "./execution/supported-position-cont
 export { setSneaking, writeShiftKey } from "./mineflayer/sneak.js";
 export { observeNavigationDigs, reportNavigationDig, type NavigationDig } from "./mineflayer/dig-observer.js";
 export { enterPortal, portalApproachGoal, type PortalBlock } from "./processes/portal-entry.js";
+export { floodRoom, obstructs, type RoomFill } from "./processes/building/build-enclosure.js";
 export { createNavigationRuntime, createMovements } from "./runtime.js";
 export { RouteOutcomes } from "./route-outcomes.js";
 export type { NavigationRuntime } from "./runtime.js";
