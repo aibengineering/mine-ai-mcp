@@ -29,6 +29,7 @@ import {
 import type { z } from "zod";
 import { VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema } from "./view-item-family/contract.js";
 import { READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema } from "./read-signs/contract.js";
+import { VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema } from "./view-protected-regions/contract.js";
 import { PLACE_SIGN, PLACE_SIGN_DESCRIPTION, placeSignInputSchema } from "./place-sign/contract.js";
 import { submissionMetadataSchema, waitForActionInputSchema, cancelActionInputSchema,
   WAIT_FOR_ACTION_DESCRIPTION, CANCEL_ACTION_DESCRIPTION } from "../session/async-actions.js";
@@ -219,6 +220,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     ),
     tool(VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema, { foreground: false }),
     tool(READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema, { foreground: false }),
+    tool(VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema, { foreground: false }),
     tool(VIEW_SMELTING_RECIPES, VIEW_SMELTING_RECIPES_DESCRIPTION, viewSmeltingRecipesInputSchema, { foreground: false }),
     tool(VIEW_BLOCK_DROPS, VIEW_BLOCK_DROPS_DESCRIPTION, viewBlockDropsInputSchema, { foreground: false }),
     tool(VIEW_FRONTIER, VIEW_FRONTIER_DESCRIPTION, viewFrontierInputSchema, { foreground: false }),

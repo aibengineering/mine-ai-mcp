@@ -626,6 +626,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
       "query_bot_data",
       "read_recent_events",
       "read_signs",
+      "view_protected_regions",
       "send_message",
       "sleep",
       "smelt_item",

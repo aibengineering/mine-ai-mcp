@@ -277,6 +277,10 @@ Unloaded targets, missing support and foreign protected regions refuse placement
 
 Read one loaded cell with all of `x`, `y`, and `z`, or scan nearby loaded signs with `max_distance` (1–64, default 16) and `limit` (1–32, default 16). Each reading includes the block, position, four front and back lines, and `known`, which is false when the sign's text has not loaded. An unloaded cell is refused.
 
+### `view_protected_regions`
+
+List the protected regions this bot's digging and building respect, in its current dimension, near a point: all of `x`, `y` and `z`, or none for the bot's block. `radius` (1–1024, default 128) is the horizontal distance from the point to a region's nearest side; `peers_only: true` lists only other bots' regions. Each row gives `regionId`, `dimension`, `min`, `max`, `owner`, `label`, `heldBy` (the bot that stored it) and `peer`. An own region carries the id `unprotect_region` takes; another bot's region of this world has `peer: true` and `regionId: null`, since its id belongs to that bot's data. Rows come nearest first, own before peer at equal distance, at most 200; `truncated` is true when more were near. Read-only; it runs beside the foreground action and always succeeds.
+
 ### `view_item_family`
 
 Use `view_item_family` with `family` (an item family such as `sign`) to list its `members` in registry order. The result includes the requested `family` and does not change the world.

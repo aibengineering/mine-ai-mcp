@@ -52,6 +52,7 @@ import { createQueryBotDataAction } from "./query-bot-data/index.js";
 import { createRawAction } from "./raw-action/index.js";
 import { createReadRecentEventsAction } from "./read-recent-events/index.js";
 import { createReadSignsAction } from "./read-signs/index.js";
+import { createViewProtectedRegionsAction } from "./view-protected-regions/index.js";
 import { createSendMessageAction } from "./send-message/index.js";
 import { createSleepAction } from "./sleep/index.js";
 import { createShootDragonAction } from "./shoot-dragon/index.js";
@@ -144,6 +145,7 @@ export function createActions(
     createQueryBotDataAction(botData, () => updateBotStatus(botData, snapshotBotStatus(bot))),
     createReadRecentEventsAction(botData, bot.username),
     createReadSignsAction(bot, botData),
+    createViewProtectedRegionsAction(bot),
     createSendMessageAction(bot),
     createSleepAction(bot, navigation),
     createSmeltItemAction(bot, navigation),

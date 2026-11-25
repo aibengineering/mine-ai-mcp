@@ -50,6 +50,7 @@ const PUBLISHED: ReadonlyArray<
   ["query_bot_data", "information", true, null],
   ["read_recent_events", "information", true, false],
   ["read_signs", "information", true, false],
+  ["view_protected_regions", "information", true, false],
   ["send_message", "concurrent", false, false],
   ["sleep", "resumable_task", false, null],
   ["smelt_item", "resumable_task", false, true],
