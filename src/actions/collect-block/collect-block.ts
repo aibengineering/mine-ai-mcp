@@ -36,6 +36,7 @@ import { droppedItemName } from "../../world/item-pickup.js";
 import { useItemAt } from "../../world/item-use.js";
 import { observeToolTierLoss, type ToolTierLoss } from "../../world/tool-loss.js";
 import { bucketItems } from "../../world/buckets.js";
+import { readSignClaims } from "../../world/claim-provider.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
@@ -192,6 +193,30 @@ function exactTargetStop(
   return decision.kind === "mineable" ? null : outcomes.unmineable(block.name, block.position, decision.reason);
 }
 
+/**
+ * Keep-off of others' sign claims for one run (spec 2026-11-25-sign-claims D6): a searched block inside one is passed
+ * over with its owner named, and a run that ends unreachable after passing any over says how to take them. An exact
+ * target is the model's choice and `ignore_claims` its override: neither is ever refused for a claim.
+ */
+function claimKeepOff(bot: Bot, request: CollectBlockRequest) {
+  const claims = request.exactTarget !== null || request.ignoreClaims ? null : readSignClaims(bot);
+  let passedOver = false;
+  return {
+    refusal(block: MinecraftBlock): MineTargetDecision | null {
+      const { position } = block;
+      if (claims === null || position == null) return null;
+      const claim = claims.at(bot.game.dimension, position.x, position.y, position.z);
+      if (claim === null) return null;
+      passedOver = true;
+      return { kind: "prohibited", reason: outcomes.insideClaim(claim.owner) };
+    },
+    explain(result: MineResult): MineResult {
+      if (!passedOver || result.status !== "unreachable") return result;
+      return { ...result, reason: `${result.reason ?? "no route was found"}${outcomes.claimsPassedOver}` };
+    },
+  };
+}
+
 // ── Action execution ──────────────────────────────────────────────────────────────────────
 
 export async function collectBlock(
@@ -295,8 +320,9 @@ function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal):
 async function runCollection(attempt: CollectionAttempt, context: ActionContext): Promise<CollectBlockResult> {
   const { bot, navigation, request, target, broken, gained } = attempt;
   const collectable = target.itemNames;
+  const keepOff = claimKeepOff(bot, request);
   const finish = (result: MineResult) =>
-    settle(bot, request, attempt.inventoryBefore, collectable, attempt.start, result, attempt.lostDrops);
+    settle(bot, request, attempt.inventoryBefore, collectable, attempt.start, keepOff.explain(result), attempt.lostDrops);
   context.signal?.throwIfAborted();
   // A name that is no block and no tag has nothing to find: refuse before any walking, digging or exploring.
   if (!selectorKnown(bot, request.selector)) {
@@ -307,7 +333,7 @@ async function runCollection(attempt: CollectionAttempt, context: ActionContext)
   // Preparation and its lava-face budget use the same live material selection.
   // Items counted toward this request are reserved, just as they are for scaffold.
   const buildingBlocks = () => carriedSolidBlocks(bot).filter((item) => !collectable.has(item.name));
-  const canMine = (block: MinecraftBlock) =>
+  const canMine = (block: MinecraftBlock) => keepOff.refusal(block) ??
     evaluateMineTarget(bot, movements, block, navigation.world, buildingBlocks().reduce((count, item) => count + item.count, 0));
   const stop = inventoryStop(bot, request, collectable) ?? exactTargetStop(bot, request, target.blockNames, canMine);
   if (stop) return finish({ status: "stopped", broken, reason: stop });

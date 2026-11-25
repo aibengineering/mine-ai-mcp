@@ -116,6 +116,10 @@ export const outcomes = {
     `[COLLECT_TARGET_MISMATCH] The requested cell at ${cellLabel(position)} is ${observedName}, not ${selector}.`,
   targetsUnreachable: (selector: string, reason: string) =>
     `[NO_REACHABLE_MATCHING_TARGETS] Every loaded ${selector} block was found but none could be reached. Last routing stop: ${reason}`,
+  /** Why a searched block is passed over: an others' claim; the owner stays inside JSON quotes (sign text is untrusted). */
+  insideClaim: (owner: string) => `inside a place claimed by a sign (${JSON.stringify(owner)})`,
+  /** Appended to a failed search that passed claimed blocks over: the model's way past them. */
+  claimsPassedOver: "; set ignore_claims: true to take them anyway, or look elsewhere",
   targetsUnderWater: (selector: string, summary: string) =>
     `[TARGETS_UNDER_WATER] Every ${selector} block found lies in water and none can be drained first from dry ground with the blocks you carry, so none was walked to: ${summary}.`,
   noLoadedTargets: (selector: string) => `[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded ${selector} blocks.`,
@@ -180,6 +184,8 @@ export const collectBlockInputSchema = z
       .describe("Keep the run within this many blocks (horizontal) of where it starts: farther blocks are never targeted and it does not explore. Omit for no bound."),
     max_breaks: z.number().int().min(1).max(MAX_COLLECT_BREAKS).optional()
       .describe("Break at most this many blocks, however rare the drop: the run then stops with what it gained. Omit to let the drop chance set the budget."),
+    ignore_claims: z.boolean().default(false)
+      .describe("Without x/y/z, blocks inside a place claimed by another's sign are passed over; set ignore_claims: true to take them anyway."),
   })
   .superRefine((value, context) => {
     const coordinates = [value.x, value.y, value.z].filter((coordinate) => coordinate !== undefined).length;
@@ -202,6 +208,8 @@ export interface CollectBlockRequest {
   maxDistance: number | null;
   /** Most blocks the run may break, whatever the drop chance would allow; null: the budget of the drop chance. */
   maxBreaks: number | null;
+  /** Take blocks inside others' sign claims too; false: a search passes them over (an exact target never is). */
+  ignoreClaims: boolean;
   /**
    * Internal, never from the tool input: the bot's own protected regions do not refuse this collection. Only for
    * picking a temporary workstation back up, set down a moment ago inside a region of its own (live 2026-10-02: a
@@ -225,6 +233,7 @@ export function parseCollectBlockRequest(input: unknown): CollectBlockRequest {
     onToolLoss: value.on_tool_loss,
     maxDistance: value.max_distance ?? null,
     maxBreaks: value.max_breaks ?? null,
+    ignoreClaims: value.ignore_claims,
   };
 }
 

@@ -3,13 +3,13 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { collectBlockInputSchema, collectBlockResultSchema, formatCollectBlockResult, outcomes, parseCollectBlockRequest } from "./index.js";
 import { beginCollectBlock, breakBudget, collectBlock, collectionChance, inventoryStop, pursuedInventoryStop, reportToolLoss, settle } from "./collect-block.js";
-import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements } from "../../navigation/index.js";
 import type { MineResult } from "../../navigation/processes/mining/mine-process.js";
 import { sourcesOf } from "../../world/block-drops.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { liveBlockReader } from "../../navigation/mineflayer/world.js";
+import { type MineRun, shoreNavigation, untouchedNavigation } from "../../test-support/collection-navigation.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
 import { watch } from "../../test-support/pending.js";
 
@@ -233,6 +233,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
       onToolLoss: "stop",
       maxDistance: null,
       maxBreaks: null,
+      ignoreClaims: false,
     },
   );
   assert.deepEqual(parseCollectBlockRequest({ block_name: "oak_log", x: 8, y: 64, z: -3 }), {
@@ -244,7 +245,10 @@ test("collect_block parses MCP arguments into its normalized action model", () =
     onToolLoss: "stop",
     maxDistance: null,
     maxBreaks: null,
+    ignoreClaims: false,
   });
+  assert.equal(parseCollectBlockRequest({ block_name: "oak_log", ignore_claims: true }).ignoreClaims, true);
+  assert.throws(() => parseCollectBlockRequest({ block_name: "oak_log", ignore_claims: "yes" }));
   assert.throws(() => parseCollectBlockRequest({ block_name: "minecraft:" }), /must identify a block/);
   assert.throws(
     () => parseCollectBlockRequest({ block_name: "minecraft:water" }),
@@ -362,21 +366,6 @@ test("max_breaks caps the break budget whatever the drop chance asks for", () =>
 
 // ── An unknown name is refused before any movement (ACT-02) ────────────────────────────────
 
-/** A navigation runtime that fails the test on any use: an unknown name must never reach it. */
-const untouchedNavigation = new Proxy({}, {
-  get: (_target, property) => { throw new Error(`the refusal reached navigation.${String(property)}`); },
-}) as unknown as NavigationRuntime;
-
-/** Keep the real scan and preparation; navigation is forbidden until the refusal has been decided. */
-function shoreNavigation(harness: FakeHarness): NavigationRuntime {
-  return new Proxy(untouchedNavigation, {
-    get: (navigation, property) => {
-      if (property === "world") return { blockAt: liveBlockReader(harness.bot), revision: 0, subscribe: () => () => {} };
-      return Reflect.get(navigation, property);
-    },
-  });
-}
-
 test("a sea-only area says TARGETS_UNDER_WATER and walks nowhere", async () => {
   const cells: Record<string, string> = {};
   for (let x = 0; x <= 2; x++) for (let y = 64; y <= 66; y++) for (let z = -1; z <= 1; z++) cells[`${x},${y},${z}`] = "water";
@@ -481,8 +470,6 @@ test("a refusal with coordinates names the unknown block, not a cell mismatch", 
 });
 
 // ── Drops that never appeared (P4-01a D8) ──────────────────────────────────────────────────
-
-type MineRun = NonNullable<Parameters<typeof collectBlock>[5]>;
 
 /** A mine process that reports `lost` expected drops never seen, then settles as `status`: no physical work, only the counting. */
 const mineLosing = (lost: number, status: MineResult["status"] = "satisfied"): MineRun => async (_bot, mineRequest) => {

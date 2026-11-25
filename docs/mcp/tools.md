@@ -612,7 +612,11 @@ with none left in range it stops `[NO_TARGET_IN_RANGE]`, naming the nearest
 loaded one beyond the range and its distance. A `block_name` that is no block and no tag (an item such as
 `coal`, a misspelling, the singular `log`) fails at once with `[COLLECT_UNKNOWN_BLOCK]`, before any walking or digging:
 it lists the blocks that drop the item, or says to craft or smelt it, or lists the closest names. `max_breaks` caps the blocks the run may
-break (otherwise the drop chance sets the budget: a rare drop may break hundreds). The best carried tool for each block is
+break (otherwise the drop chance sets the budget: a rare drop may break hundreds). Without coordinates a block inside a
+place claimed by another's sign (a claim sign beside a door, read by the sign watch) is passed over, its owner named in
+the rejection; a run left with only claimed blocks fails `[NO_REACHABLE_MATCHING_TARGETS]` and says to set
+`ignore_claims: true` to take them anyway, or look elsewhere. `ignore_claims` (default `false`) takes them; exact
+coordinates are never refused for a claim, and the bot's own claims are never passed over. The best carried tool for each block is
 equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
 
