@@ -142,6 +142,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     return { status: "failed", unavailable: block, detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and ${farther}${why}` };
   }
   let last = failed;
+  let offer = claimOffer(failed, start, null);
   // The nearest place skipped across the water (places come nearest first): the hint names it.
   let nearestAcross: SeenBlock | undefined;
   let wet = 0;
@@ -173,7 +174,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     context.heading?.(null);
     if (there !== null) {
       // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
-      if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_SLOW") return { ...there, unavailable: block };
+      if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_SLOW") return keepClaimWords({ ...there, unavailable: block }, offer);
       last = there;
       // The same water lies between her and the next far place: not walked to (live 2026-10-10 run 10: ~1500 blocks swum).
       // The place is not marked tried, as the skip above: a boat may come (live T6 re-run 2026-11-16: the fetch with the boat went elsewhere).
@@ -185,12 +186,33 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     const step = await act(context, "collect_block", collectInput(context, block, count, breaksLeft()), `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
     if (step === null) return null;
     last = step;
-    if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;
+    if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? keepClaimWords({ ...step, unavailable: block }, offer) : step;
+    offer = claimOffer(step, seen, offer);
     tried.add(`${seen.x},${seen.z}`);
   }
   if (tries === 0 && wet > 0 && nearestWet !== undefined) return { status: "failed", unavailable: block, detail: wetPlacesHint(block, wet, nearestWet, failed) };
   if (tries === 0 && nearestAcross !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross, failed) };
-  return last.status === "failed" ? { ...last, unavailable: block } : last;
+  return last.status === "failed" ? keepClaimWords({ ...last, unavailable: block }, offer) : last;
+}
+
+/** A collect of this fetch that passed others' claimed blocks over and offered `ignore_claims`, in the runtime's words, and where it searched. */
+interface ClaimOffer { readonly detail: string; readonly x: number; readonly z: number }
+
+/** The offer of `result` collected around `at`, else `earlier` (the latest offer of the fetch is kept). */
+function claimOffer(result: GatherResult, at: { readonly x: number; readonly z: number }, earlier: ClaimOffer | null): ClaimOffer | null {
+  if (result.status !== "failed" || !result.detail.includes("ignore_claims")) return earlier;
+  return { detail: result.detail, x: Math.floor(at.x), z: Math.floor(at.z) };
+}
+
+/**
+ * A far fetch's failure with the latest offer of `ignore_claims` kept (plan 2026-11-25-sign-claims-a2 T10b): a collect
+ * passed others' claimed blocks over and said so; the failures after it would replace its words, and the model would
+ * never read its way past the claim. The place is named: she has walked away from it since. A result that offers the
+ * flag itself, or one with no offer before it, is returned unchanged.
+ */
+function keepClaimWords(result: GatherResult, offer: ClaimOffer | null): GatherResult {
+  if (offer === null || result.status !== "failed" || result.detail.includes("ignore_claims")) return result;
+  return { ...result, detail: `${result.detail}; where you searched around ${offer.x} ${offer.z}: ${offer.detail}` };
 }
 
 /** Wet places remain visible to the model, which can choose to travel there itself. */

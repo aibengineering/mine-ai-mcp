@@ -1,6 +1,7 @@
 // Tests of the far gathering's keep-off: places inside others' sign claims are not offered unless the step asks for them.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { outcomes } from "../../../src/actions/collect-block/contract.ts";
 import { stepSchema } from "../actions.ts";
 import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
@@ -91,4 +92,61 @@ test("a collect_block whose only known place is claimed names that place; the st
   assert.equal((await runStep(stepSchema.parse({ skill: "collect_block", block: "oak_log", ignore_claims: true }), context)).status, "done");
   assert.deepEqual(navigateX(runtime), [300]);
   assert.equal(collectInputs(runtime).at(-1)?.ignore_claims, true);
+});
+
+// A near collect that passed others' claimed blocks over offers ignore_claims in the runtime's words; a far fetch that
+// fails after it keeps them (plan 2026-11-25-sign-claims-a2 T10b: its own failure used to replace them).
+const NEAR_CLAIMED = `${outcomes.targetsUnreachable("oak_log", outcomes.insideClaim("Tom"))}${outcomes.claimsPassedOver}`;
+const SLOW = "[NAVIGATION_SLOW] Got 3 blocks nearer in 120 s (1.5 blocks a minute); 297 blocks left. On the way: no navigation dig attempts recorded. Feet at 3,64,0. The leg needed 12 blocks nearer in 120 s. Try a different route or improve the tools you carry.";
+// The routing stop of a block no carried tool harvests (src/navigation/mineflayer/movement-policy.ts).
+const NO_TOOL = outcomes.targetsUnreachable("oak_log", "no carried tool can harvest this block");
+/** The kept words name where the claimed blocks were passed over: the fetch's start (the fake stands at 0 0) or a far place. */
+const keptAt = (x: number, z: number) => new RegExp(String.raw`where you searched around ${x} ${z}: \[NO_REACHABLE_MATCHING_TARGETS\].*set ignore_claims: true`, "u");
+
+/** A get_items of oak whose near collect fails `near`, with one unclaimed far place known at x 300: the failed detail. */
+async function fetchAfterNear(runtime: FakeRuntime, near: string): Promise<string> {
+  oakAt(runtime, 300);
+  runtime.failNext.collect_block = { error: near };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  return result.status === "failed" ? result.detail : "";
+}
+
+for (const row of [
+  { name: "a near collect that passed claimed blocks over keeps its ignore_claims words when the far place yields none", near: NEAR_CLAIMED, tool: "collect_block", far: NONE_NEAR, kept: true },
+  { name: "a near collect that passed claimed blocks over keeps its ignore_claims words when the walk to the far place is slow", near: NEAR_CLAIMED, tool: "navigate", far: SLOW, kept: true },
+  { name: "a near collect that passed claimed blocks over keeps its ignore_claims words when the far collect fails otherwise", near: NEAR_CLAIMED, tool: "collect_block", far: NO_TOOL, kept: true },
+  { name: "a far failure after a near failure with no claim words adds nothing", near: NONE_NEAR, tool: "collect_block", far: NONE_NEAR, kept: false },
+  { name: "a far failure that offers ignore_claims itself gets no second offer", near: NEAR_CLAIMED, tool: "collect_block", far: NEAR_CLAIMED, kept: false },
+] as const) {
+  test(row.name, async () => {
+    const runtime = new FakeRuntime();
+    runtime.failures[row.tool] = row.far;
+    const detail = await fetchAfterNear(runtime, row.near);
+    assert.deepEqual(navigateX(runtime), [300], "the far place was walked to");
+    // A far "none in range" is told inside notNear's words; any other far failure is told first.
+    assert.ok(row.far === NONE_NEAR ? detail.includes(row.far) : detail.startsWith(row.far), "the far failure is still told");
+    if (row.kept) assert.match(detail, keptAt(0, 0));
+    else assert.doesNotMatch(detail, /where you searched around/u);
+    assert.equal(detail.split("ignore_claims").length - 1, row.near === NEAR_CLAIMED ? 1 : 0, "one offer at most");
+  });
+}
+
+test("a far collect that passed claimed blocks over keeps its words, with its place, when a later far place fails", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  oakAt(runtime, 300, 400);
+  runtime.failures.collect_block = NONE_NEAR;
+  // Near: none; at x 300: claimed blocks passed over; at x 400: none.
+  runtime.failNext.collect_block = { error: NONE_NEAR, effect: () => { runtime.failNext.collect_block = { error: NEAR_CLAIMED }; } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  assert.deepEqual(navigateX(runtime), [300, 400]);
+  assert.match(result.status === "failed" ? result.detail : "", keptAt(300, 8));
+});
+
+test("a near collect that passed claimed blocks over, with no far place known, keeps its words", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.collect_block = { error: NEAR_CLAIMED };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  assert.match(result.status === "failed" ? result.detail : "", /set ignore_claims: true/u);
 });
