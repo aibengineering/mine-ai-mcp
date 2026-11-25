@@ -15,8 +15,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // still measured 6343 against 6250 at the worst case (owner 2026-11-22); 6650 for others' sign claims: one short claim
   // measured 6391 and one full claim 6469 against 6350 at the worst case (plan 2026-11-25-sign-claims T5a, master decision 2026-11-25);
   // 6700 for `ignore_claims` on the collect_block and get_items lines: measured 6508 against 6500 at the worst case
-  // (plan 2026-11-25-sign-claims T6a, worker's safe default for the master to confirm).
-  work: 6700,
+  // (plan 2026-11-25-sign-claims T6a, worker's safe default for the master to confirm); 6750 for `ignore_claims` on the
+  // farm and level_area lines: measured 6553 against 6550 at the worst case (plan 2026-11-25-sign-claims T7b, master's
+  // cap +100).
+  work: 6750,
   goal: 6000,
   narrate: 6000,
   sign: 6000,

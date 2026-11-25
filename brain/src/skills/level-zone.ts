@@ -5,12 +5,12 @@ import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { heldCounts, spareCounter } from "../relations/items.ts";
-import { areaKey, errorCode, type BotRuntime, type ItemCount } from "../runtime-client.ts";
+import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
-import { ownLevelingOver } from "../protected-areas.ts";
+import { claimsOver, describeClaimBlocker, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
 import { auditSuffix, onlyRefused } from "./structure-audit.ts";
 
 /** Tools a leveling job replaces when they wear out before it gives up (in all, and of one class). */
@@ -20,12 +20,19 @@ const FILL_MARGIN = 4;
 const FILL_MARGIN_BELOW = 8;
 
 /**
+ * How a zone is leveled: `fillWith` the block asked for the holes; `claims` others' sign claims the zone keeps off
+ * (spec 2026-11-25-sign-claims D6: only a `level_area` step without `ignore_claims` passes them; a house or a farm
+ * checked its own site already, and their `ignore_claims` must not be undone here).
+ */
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[] };
+
+/**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
  * for every kind of block to dig (owner, 2026-10-02: "ALWAYS use tools, the corresponding best one available"), fills
  * the liquid above the level, digs from the top down, then fills the holes from the bottom up with what the dig
  * brought, fetching only what is still short (`terrain.ts`).
  */
-export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string } = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
+export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
@@ -33,8 +40,11 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
   // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
   for (const stale of ownLevelingOver(context, regions, { min, max })) await releaseArea(context, stale.regionId);
   const overlapping = overlapsOf(regions, { min, max }, ownRegions);
-  if (overlapping.length > 0) {
-    return { status: "failed", detail: `${what} ${describeOverlaps(context, overlapping)}: choose another zone clear of ${overlapping.length === 1 ? "it" : "them"}, or ask whoever asked you` };
+  const claimed = claimsOver(options.claims ?? [], { min, max });
+  if (overlapping.length > 0 || claimed.length > 0) {
+    const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
+    const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
+    return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}, or ask whoever asked you${override}` };
   }
   // Her own region while she works, with a margin: fill is dug a safe distance away, never at the zone's edge or
   // under it (owner, 2026-10-02: she dug right below the zone she was leveling). A house site gets it too.

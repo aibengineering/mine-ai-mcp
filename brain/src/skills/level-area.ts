@@ -1,6 +1,7 @@
 // Leveling a zone on request (level_area): between marker blocks, around a player, or between corners.
 import type { Step } from "../actions.ts";
 import { LEVEL_BLOCK_BUDGET, LEVEL_LIMITS, type Zone } from "../building/terrain.ts";
+import { claimsToKeepOff } from "../protected-areas.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, unseenPlayer, whereIs } from "./positions.ts";
@@ -52,5 +53,7 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   if (width > LEVEL_LIMITS.side || depth > LEVEL_LIMITS.side) return { status: "failed", detail: `the zone is ${width} by ${depth}: at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side} at a time` };
   // One layer under the level: a flat floor, bridged over a pond or a ravine, not columns hanging into it (owner,
   // 2026-10-02: "a flat platform of 1 level").
-  return levelZone(context, zone, level, `${width}x${depth} at y ${level}`, { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, ...(step.fill !== undefined && { fillWith: step.fill }) });
+  // Others' sign claims are kept off unless the step says otherwise (spec 2026-11-25-sign-claims D6).
+  const claims = claimsToKeepOff(context, step.ignore_claims);
+  return levelZone(context, zone, level, `${width}x${depth} at y ${level}`, { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, claims, ...(step.fill !== undefined && { fillWith: step.fill }) });
 }

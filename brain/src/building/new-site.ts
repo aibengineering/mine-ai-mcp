@@ -1,7 +1,7 @@
 // What a new house's site meets before anything is protected or dug: the protected areas and others' sign claims in the
 // way and where the nearest clear site is, and what the new house would do to the unfinished one on record.
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, overlapsOf } from "../protected-areas.ts";
+import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { groundedDoor, nearestClearSite, SITE_SEARCH, siteBox } from "./house-site.ts";
@@ -29,7 +29,7 @@ export async function siteRefusal(context: SkillContext, site: { template: Templ
     : `the nearest site clear of them has its door ${describeWay(from, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
   const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
   const blockers = [...blocked.map((area) => describeSiteBlocker(houses, area)), ...claimed.map(describeClaimBlocker)].join("; ");
-  const override = blocked.length === 0 ? `; or add "ignore_claims":true to the step to build here all the same (a sign is its writer's claim, not a protection)` : "";
+  const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";
   return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) overlaps ${blockers}${ownArea ? "" : untracked}; ${where}${override}` };
 }
 

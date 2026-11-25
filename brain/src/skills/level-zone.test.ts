@@ -79,6 +79,53 @@ test("level_area that fails while filling the holes counts its batches on from t
   assert.deepEqual(result, { status: "failed", detail: "leveling stopped at 3/3: [BUILD_STOPPED] The build stopped: no progress in two passes." });
 });
 
+/** The zone between the markers of the test above (x 2..6, z 2..5 at y 64) and a shovel to level it. */
+function markedZone(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "dirt", count: 4 }] };
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,64,3", "grass_block");
+  return runtime;
+}
+
+/** Tom's sign claim over the zone's east part (spec 2026-11-25-sign-claims D6). */
+const tomsClaim = { owner: "Tom", kind: "structure", pending: false, dimension: "minecraft:overworld", min: { x: 5, y: 60, z: 4 }, max: { x: 9, y: 70, z: 8 }, sign: { x: 4, y: 65, z: 4 }, lines: ["Tom", "keep out", "", ""] } as const;
+
+test("a level zone over a claim is refused with the claim named, before anything is set aside or dug (plan 2026-11-25-sign-claims T7b)", async () => {
+  const runtime = markedZone();
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], claims: [tomsClaim] }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps a place claimed by a sign \("Tom", sign at 4 65 4\)/u);
+  assert.match(detail, /"ignore_claims":true/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), []);
+});
+
+test("a level zone over a protected area and a claim names both and never offers ignore_claims, which would not lift the area", async () => {
+  const runtime = markedZone();
+  runtime.areas = [{ regionId: 5, label: "Steve's garden", owner: "Steve", min: { x: 1, y: 60, z: 1 }, max: { x: 3, y: 72, z: 3 } }];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { claims: [tomsClaim] }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area #5 'Steve's garden' \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 4 65 4\): choose another zone clear of them/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), []);
+});
+
+test("a claim beside the zone, a block past its edge, does not refuse it", async () => {
+  const runtime = markedZone();
+  const beside = { ...tomsClaim, min: { x: 7, y: 60, z: 4 } };
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], claims: [beside] }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+});
+
+test("ignore_claims: true levels a zone over a claim", async () => {
+  const runtime = markedZone();
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block", ignore_claims: true }), contextFor(runtime, { areas: [], claims: [tomsClaim] }));
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 at y 64: dug 1, filled 0" });
+});
+
 test("a tool worn out while leveling is made again and the batch done again, not the end of the job", async () => {
   const runtime = new FakeRuntime();
   runtime.recipes = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };

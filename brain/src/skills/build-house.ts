@@ -12,7 +12,7 @@ import { classicTemplate, familiesOf, templateFor, templateOfKind, TEMPLATES, ty
 import { remadeClause } from "../building/tool-loss.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
-import { earlierProtections, newSiteNote } from "../protected-areas.ts";
+import { claimsToKeepOff, earlierProtections, newSiteNote } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -66,8 +66,8 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const areas = await context.runtime.protectedRegions();
     // What a new house here would leave untracked, said before anything is replaced (the old house's step is read first).
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.templates);
-    // Others' sign claims are kept clear of too unless the step says otherwise (copied: the agent refreshes its list in place).
-    const claims = step.ignore_claims === true ? [] : [...context.claims ?? []];
+    // Others' sign claims are kept clear of too unless the step says otherwise.
+    const claims = claimsToKeepOff(context, step.ignore_claims);
     const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, from: snapshot.position });
     if (refused !== null) return refused;
     // Only what the first stage needs, named as the step that fetches it: get_items adds to what she carries, so asking

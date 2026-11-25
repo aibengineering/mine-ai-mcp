@@ -3,6 +3,7 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
 import type { KnownFarm } from "../memory.ts";
+import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { TillFacts } from "./site.ts";
@@ -494,4 +495,53 @@ test("a farm's walk with no unfinished house keeps nothing", async () => {
   const walk = runtime.submitted.find((call) => call.tool === "navigate")!.input;
   assert.equal(walk.reserve_items, undefined);
   assert.equal(walk.keep_items, undefined);
+});
+
+test("a farm with no plot clear of another's claim nearby names the claim, the nearest clear plot and ignore_claims; with ignore_claims it is made there (plan 2026-11-25-sign-claims T7b)", async () => {
+  // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
+  const claim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 }, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;
+  const inventory = [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }];
+  const kept = farmRuntime(inventory);
+  const refused = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(kept, { claims: [claim] }));
+  const detail = refused.status === "failed" ? refused.detail : "";
+  assert.match(detail, /overlaps a place claimed by a sign \("Tom", sign at 0 65 0\)/u);
+  assert.match(detail, /the nearest plot clear of them has its middle \d+ blocks .*, at -?\d+ 64 -?\d+ \(clear of protected areas and claimed places/u);
+  assert.match(detail, /"ignore_claims":true/u);
+  assert.deepEqual(kept.submitted, [], "nothing protected, nothing dug");
+
+  const ignored = farmRuntime(inventory);
+  const made = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", size: 5, ignore_claims: true }), contextFor(ignored, { claims: [claim] }));
+  assert.equal(made.status, "done", JSON.stringify(made));
+  assert.deepEqual(ignored.areas.map((area) => [area.label, area.min, area.max]), [["farm wheat_seeds", { x: -3, y: 62, z: 1 }, { x: 3, y: 65, z: 7 }]]);
+});
+
+test("a farm site over a protected area and a claim names both and never offers ignore_claims, which would not lift the area", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
+  // Both wider than the site search (16) around the plot, so no plot near is clear of either.
+  runtime.areas = [{ regionId: 4, owner: "Steve", label: "steve's field", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } }];
+  const claim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 }, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { claims: [claim] }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area #4 'steve's field' \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 0 65 0\)/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+});
+
+test("a claim that appears between the site search and the making of the farm is still refused by makeFarm, nothing protected", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  const claims: SignClaimFact[] = [];
+  const protectedRegions = runtime.protectedRegions.bind(runtime);
+  let reads = 0;
+  // The agent refreshes its list in place: Tom's claim is read after the site search (the first read), before the farm is made.
+  runtime.protectedRegions = async () => {
+    const areas = await protectedRegions();
+    reads += 1;
+    if (reads === 2) claims.push({ owner: "Tom", kind: "structure", pending: false, dimension: "minecraft:overworld", min: { x: -3, y: 60, z: 0 }, max: { x: 3, y: 75, z: 8 }, sign: { x: -4, y: 65, z: 0 }, lines: ["Tom", "", "", ""] });
+    return areas;
+  };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { claims }));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /overlaps a place claimed by a sign \("Tom", sign at -4 65 0\); the nearest plot clear of them/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
 });

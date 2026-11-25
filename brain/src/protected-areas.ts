@@ -37,9 +37,25 @@ export function claimsOver(claims: readonly SignClaimFact[], box: Box): SignClai
   return claims.filter((claim) => overlapsBox(claim, box));
 }
 
+/**
+ * The claims a step keeps off: the agent's list as it stands now (copied: the agent refreshes it in place between
+ * reads), none when the step has `ignore_claims` (the model's override, spec 2026-11-25-sign-claims D6).
+ */
+export function claimsToKeepOff(known: { readonly claims?: readonly SignClaimFact[] | undefined }, ignoreClaims: boolean | undefined): SignClaimFact[] {
+  return ignoreClaims === true ? [] : [...known.claims ?? []];
+}
+
 /** `a place claimed by a sign ("Tom", sign at 3 65 -4)`: the owner is player text, so quoted (spec D6, D7). */
 export function describeClaimBlocker(claim: SignClaimFact): string {
   return `a place claimed by a sign (${JSON.stringify(claim.owner)}, sign at ${coords(claim.sign)})`;
+}
+
+/**
+ * `; or add "ignore_claims":true to the step to build here all the same (...)`: the override a refusal names when
+ * claims alone are in the way (`doing`: what the step does there). A claim is a fact and a default, never a protection.
+ */
+export function ignoreClaimsClause(doing: string): string {
+  return `; or add "ignore_claims":true to the step to ${doing} all the same (a sign is its writer's claim, not a protection)`;
 }
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */

@@ -53,9 +53,15 @@ test("improve_house swaps back for the house's own blocks", () => {
   assert.match(skillUsage("improve_house", "europe"), /for the house's own blocks/u);
 });
 
-test("collect_block and get_items accept ignore_claims, a boolean, absent by default; their lines say what it does", () => {
+test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; their lines say what it does", () => {
   const items = [{ item: "oak_log", count: 4 }];
-  for (const [step, flagged] of [[{ skill: "collect_block", block: "oak_log" }, { skill: "collect_block", block: "oak_log", ignore_claims: true }], [{ skill: "get_items", items }, { skill: "get_items", items, ignore_claims: true }]] as const) {
+  const steps = [
+    { skill: "collect_block", block: "oak_log" },
+    { skill: "get_items", items },
+    { skill: "farm", crop: "wheat_seeds" },
+    { skill: "level_area", markers: "gold_block" },
+  ] as const;
+  for (const [step, flagged] of steps.map((step) => [step, { ...step, ignore_claims: true }] as const)) {
     assert.equal("ignore_claims" in stepSchema.parse(step), false, `${step.skill}: absent unless given`);
     assert.equal((stepSchema.parse(flagged) as { ignore_claims?: boolean }).ignore_claims, true);
     assert.equal(stepSchema.safeParse({ ...step, ignore_claims: "yes" }).success, false, `${step.skill}: a boolean only`);
