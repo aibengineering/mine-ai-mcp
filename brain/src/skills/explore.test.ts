@@ -60,6 +60,20 @@ class MobsLoadAt extends FakeRuntime {
   }
 }
 
+test("a refused explore offers get_items only for a known far place outside others' claims", async () => {
+  const runtime = new FakeRuntime();
+  runtime.unseenAlong = async () => null;
+  runtime.seen = { oak_log: { dimension: "overworld", x: 300, z: 8 } };
+  runtime.alsoSeen = { oak_log: [{ dimension: "overworld", x: 400, z: 8 }] };
+  const claim = { owner: "Tom", kind: "structure", pending: false, dimension: "overworld", min: { x: 296, y: 60, z: 4 }, max: { x: 304, y: 70, z: 12 }, sign: { x: 295, y: 65, z: 8 }, lines: ["Tom", "", "", ""] } as const;
+  const explore = stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" });
+  const both = await runStep(explore, contextFor(runtime, { claims: [claim] }));
+  assert.match("detail" in both ? both.detail : "", /you already know of oak_log 400 blocks east, around 400 8: get_items oak_log fetches it/u);
+  runtime.alsoSeen = {};
+  const claimedOnly = await runStep(explore, contextFor(runtime, { claims: [claim] }));
+  assert.doesNotMatch("detail" in claimedOnly ? claimedOnly.detail : "", /get_items oak_log fetches it/u);
+});
+
 test("explore walks on through land she has seen to where unseen land comes into sight, and says how far it is each way", async () => {
   // Owner 2026-10-04: exploring already known areas has no point; live, Vex circled 60 blocks around the same spot.
   const runtime = new FakeRuntime();

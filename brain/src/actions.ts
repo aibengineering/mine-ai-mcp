@@ -7,6 +7,13 @@ import { FAR_TRIES } from "./gathering/limits.ts";
 const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/u, "a Minecraft username");
 const minecraftId = z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log");
 const coordinate = z.number().int().min(-30_000_000).max(30_000_000);
+/** The model's override of the keep-off of others' sign claims (spec 2026-11-25-sign-claims D6): absent, they are passed over. */
+const ignoreClaims = z.boolean().optional();
+/**
+ * The usage lines' words for {@link ignoreClaims} (the runtime's failure names the same field); "claimed places" are the
+ * Situation block's "Places claimed by signs". Short: the work tier's worst case had 31 tokens left for both lines.
+ */
+const IGNORE_CLAIMS_USAGE = `"ignore_claims":true also gathers in claimed places`;
 
 /** The runtime's `collect_block` limit (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
@@ -44,7 +51,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     chunks: z.number().int().min(1).max(MAX_EXPLORE_CHUNKS).default(4),
     for: minecraftId.optional(),
   }),
-  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1) }),
+  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), ignore_claims: ignoreClaims }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
@@ -57,6 +64,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({
     skill: z.literal("get_items"),
     items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(256) })).min(1).max(MAX_GET_ITEMS),
+    ignore_claims: ignoreClaims,
   }),
   z.strictObject({ skill: z.literal("eat"), food: minecraftId }),
   z.strictObject({ skill: z.literal("equip"), item: minecraftId }),
@@ -172,11 +180,11 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "go_to_player": return `{"skill":"go_to_player","player":"<username>"}  walk up to that player once`;
     case "go_to": return `{"skill":"go_to","x":0,"y":64,"z":0}  walk to block coordinates`;
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<block or creature id, optional: leave it out to just explore>"}  walk that way past the edge of the land you know (a chunk is 16 blocks; 4 chunks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; for a block you already know of, get_items goes there by itself; for an animal or monster such as sheep, it stops as soon as one is in sight and says where, and get_items hunts it for its drops); it does not set off toward water you have seen there; you stay where it ends, so fetch or build there, or go back`;
-    case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within 64 blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...)`;
+    case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within 64 blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...); ${IGNORE_CLAIMS_USAGE}`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry (buried in a small hole beside you, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all 36 inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once; what you drop is lost`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory; intermediate items (planks, sticks) are crafted automatically and a carried crafting_table is placed when needed; it never gathers missing materials`;
-    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} kinds of items the way a player would: chop, dig (crafting a wooden pickaxe when stone is needed), craft with a carried crafting table and smelt in a carried furnace (glass, ingots from raw ore, charcoal, stone: it gathers the input and the fuel and crafts the furnace itself), keeping everything you already carry, then come back here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes`;
+    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} kinds of items the way a player would: chop, dig (crafting a wooden pickaxe when stone is needed), craft with a carried crafting table and smelt in a carried furnace (glass, ingots from raw ore, charcoal, stone: it gathers the input and the fuel and crafts the furnace itself), keeping everything you already carry, then come back here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; ${IGNORE_CLAIMS_USAGE}`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
     case "equip": return `{"skill":"equip","item":"<carried item id>"}  hold or wear a carried item (armour goes to its slot)`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed on flat ground nearby and left there (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)`;

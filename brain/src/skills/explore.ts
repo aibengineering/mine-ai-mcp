@@ -314,7 +314,8 @@ interface FreeBlocks {
 async function knownBlocks(context: SkillContext, block: string, from: Position): Promise<FreeBlocks> {
   const loaded = await nearestFree(context, block);
   if (loaded.nearest !== undefined) return loaded;
-  const place = (await knownPlaces(context.runtime, block, from))[0];
+  // The place get_items would go to: others' claimed places are not offered (it keeps off them unless told to).
+  const place = (await knownPlaces(context.runtime, block, from, context.claims ?? []))[0];
   return { nearest: place, open: place?.waterShare !== undefined && place.waterShare > MOSTLY_WATER ? undefined : place };
 }
 

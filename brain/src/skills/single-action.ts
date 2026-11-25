@@ -23,8 +23,10 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {
   // Within the fetch range, like get_items: a trip is a go_to of its own (spec 2026-10-03 fetch-range).
-  const collected = await once(context, "collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE }, why, `collected ${step.count} ${step.block}`);
-  return collected.status === "failed" ? { status: "failed", detail: await notNear(context, step.block, collected.detail) } : collected;
+  // Others' sign claims are passed over by the tool unless the step says otherwise (spec 2026-11-25-sign-claims D6).
+  const ignoreClaims = step.ignore_claims === true;
+  const collected = await once(context, "collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE, ...(ignoreClaims && { ignore_claims: true }) }, why, `collected ${step.count} ${step.block}`);
+  return collected.status === "failed" ? { status: "failed", detail: await notNear({ ...context, ignoreClaims }, step.block, collected.detail) } : collected;
 }
 
 /** Eats the named food, unless an agreed trade owes, or a trade that ended holds, all of what is carried of it. */

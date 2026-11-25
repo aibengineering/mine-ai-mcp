@@ -154,7 +154,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "get_items": {
         // An unfinished house's bill is kept from the crafts as well as from the walks: the logs of its walls are not planks' stock.
         const house = await houseReserve(context);
-        return await getItems(context, step.items, { walkKeep: house.keep, reserve: house.bill });
+        return await getItems(context, step.items, { walkKeep: house.keep, reserve: house.bill, ...(step.ignore_claims === true && { ignoreClaims: true }) });
       }
       case "eat": return await eat(context, step, why);
       case "equip": return await equip(context, step, why);

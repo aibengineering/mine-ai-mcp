@@ -7,7 +7,7 @@ import { ReplacementGuard, type ReplaceFirst } from "../kept-replacement.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { heldKinds, type OwedItem } from "../relations/items.ts";
 import { mergedKeep, NO_KEEP, type WalkKeep } from "../walk-keep.ts";
-import { errorCode, type BotRuntime, type ItemCount, type Position } from "../runtime-client.ts";
+import { errorCode, type BotRuntime, type ItemCount, type Position, type SignClaimFact } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
@@ -58,6 +58,10 @@ export interface GatherContext {
    * replacement is near, and says so, instead of stopping with the replacement guard's sentence (plan 2026-11-14 Task 5).
    */
   readonly means?: true;
+  /** See {@link SkillContext.claims}: the places a far fetch keeps off (live, read-only). */
+  readonly claims?: readonly SignClaimFact[];
+  /** The step asked to gather on others' claimed places too: far places inside them are offered, and each `collect_block` takes their blocks (spec 2026-11-25-sign-claims D6). */
+  readonly ignoreClaims?: boolean;
 }
 
 export type GatherResult =
