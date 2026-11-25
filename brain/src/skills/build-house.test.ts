@@ -583,6 +583,24 @@ test("resuming a house after a restart is not refused over her own earlier box: 
   assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
 });
 
+test("an unfinished house whose site another bot's area now overlaps is given up at leveling (plan 2026-11-25-sign-claims-a3 T14)", async () => {
+  // Live 2026-11-26 (Ayla 127-139, Bruno 380-392): the runtime's leveling refusal kept the house, and it was resumed again and again.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building, self: "Bruno" }));
+  const house = building.unfinished!;
+  runtime.areas = [];
+  runtime.peers = [{ regionId: -1, holder: "Ayla", owner: "Ayla", label: "small rustic house", min: { x: house.site.door.x - 2, y: 60, z: house.site.door.z - 2 }, max: { x: house.site.door.x + 2, y: 80, z: house.site.door.z + 2 } }];
+  const restarted = { unfinished: { ...house, part: 0, prepared: false } };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: restarted, self: "Bruno" }));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /that unfinished house is given up/u);
+  assert.equal(restarted.unfinished, null, "the next build picks a new site (new-site.test.ts: a site inside another bot's area names the nearest clear one)");
+});
+
 test("the house's materials are not scaffolding while it is built, and the list is put back after, also when the build stops", async () => {
   const scaffold = ["dirt", "cobblestone", "oak_planks"];
   const runtime = new FakeRuntime();

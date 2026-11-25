@@ -12,7 +12,7 @@ import { classicTemplate, familiesOf, templateFor, templateOfKind, TEMPLATES, ty
 import { remadeClause } from "../building/tool-loss.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
-import { claimsToKeepOff, earlierProtections, newSiteNote } from "../protected-areas.ts";
+import { claimsToKeepOff, earlierProtections, everyArea, newSiteNote } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -63,7 +63,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
     // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
     // and each refused start left its site protected for good: 16 house boxes, most of them never built).
-    const areas = await context.runtime.protectedRegions();
+    const areas = await everyArea(context.runtime, plan.site.door);
     // What a new house here would leave untracked, said before anything is replaced (the old house's step is read first).
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.templates);
     // Others' sign claims are kept clear of too unless the step says otherwise.

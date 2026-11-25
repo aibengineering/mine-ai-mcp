@@ -5,6 +5,7 @@ import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamable
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import { sameDimensionSql } from "./bot-data-sql.ts";
 import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
 import { DatabaseSync } from "node:sqlite";
@@ -30,6 +31,23 @@ test("readSigns parses four lines a side and preserves unknown text", async () =
     const client: ToolClient = { callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: { status: "succeeded", signs: [reading] } } } } }), close: async () => {} };
     await assert.rejects(McpBotRuntime.over(client).readSigns(position));
   }
+});
+
+test("peerRegions calls view_protected_regions with a floored center, the radius and peers_only, and maps its rows", async () => {
+  const row = { regionId: null, dimension: "minecraft:overworld", min: { x: -26, y: 70, z: 1 }, max: { x: -20, y: 82, z: 8 }, owner: "Tester", label: "small rustic house", heldBy: "Bruno", peer: true };
+  const answer = { status: "succeeded", regions: [row], truncated: false };
+  assert.doesNotThrow(() => viewProtectedRegionsResultSchema.parse(answer), "the fake answer is the tool's own contract");
+  const sent: Record<string, unknown>[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      assert.equal(input.name, "view_protected_regions");
+      sent.push({ ...input.arguments });
+      return { structuredContent: { response: { format: "json", data: { result: answer } } } };
+    }, close: async () => {},
+  };
+  const areas = await McpBotRuntime.over(client).peerRegions({ x: 0.5, y: 64, z: -3.7 }, 96);
+  assert.deepEqual(sent.map(({ x, y, z, radius, peers_only }) => ({ x, y, z, radius, peers_only })), [{ x: 0, y: 64, z: -4, radius: 96, peers_only: true }]);
+  assert.deepEqual(areas, [{ regionId: -1, holder: "Bruno", label: "small rustic house", owner: "Tester", min: row.min, max: row.max }]);
 });
 
 test("parsePlaceSign preserves confirmation, fill evidence and every refusal", () => {

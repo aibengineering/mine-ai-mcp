@@ -2,7 +2,7 @@
 // the claim and the nearest site clear of it, and the steps it names start.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { overlapsBox, type Box } from "../protected-areas.ts";
+import { earlierProtections, overlapsBox, PEER_AREA_RADIUS, type Box } from "../protected-areas.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
@@ -87,4 +87,84 @@ test("a claim with no label or regionId beside a protected area does not throw: 
   assert.match(detail, /protected area #4 'Mira's garden' \(owned by Mira\)/u);
   assert.ok(detail.includes(`a place claimed by a sign (${JSON.stringify(claim.owner)}, sign at`), detail);
   assert.doesNotMatch(detail, /ignore_claims/u, "the area would still refuse the site");
+});
+
+/** Another bot's area over `box`, as `peerRegions` answers it: no id of this bot's file, its holder named (plan 2026-11-25-sign-claims-a3 T14). */
+function peerArea(box: Box, label = "small rustic house", holder = "Ayla", owner = holder): ProtectedArea {
+  return { regionId: -1, holder, owner, label, min: box.min, max: box.max };
+}
+
+test("a house site inside another bot's area and a claim is refused naming both, with no ignore_claims; the nearest site offered is clear of the area", async () => {
+  const box = await defaultHouseBox();
+  const runtime = botAtOrigin();
+  runtime.peers = [peerArea(box)];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claimOver(box, "Ayla")] })));
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /a place claimed by a sign \("Ayla"/u);
+  assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear another bot's area");
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  const named = siteBox(planTemplate(classicTemplate("medieval", "small")!, siteAt({ x: Number(x), y: 64, z: Number(z) }, null)));
+  assert.equal(overlapsBox(named, box), false, "the named site keeps clear of the other bot's area (and of the claim over the same box)");
+});
+
+test("a step with ignore_claims at a site inside another bot's area is still refused for the area", async () => {
+  const box = await defaultHouseBox();
+  const runtime = botAtOrigin();
+  runtime.peers = [peerArea(box)];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", ignore_claims: true }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claimOver(box, "Ayla")] })));
+  assert.match(detail, /^the site of a small medieval house .* overlaps protected area "small rustic house" of another bot/u);
+  assert.doesNotMatch(detail, /claimed by a sign/u, "the claim is not weighed under ignore_claims");
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+});
+
+test("another bot's area made for her is never hers", async () => {
+  const template = classicTemplate("medieval", "small")!;
+  const plan = planTemplate(template, siteAt({ x: 0, y: 64, z: 0 }, null));
+  const area = peerArea(siteBox(plan), template.kind, "Bruno", "Ayla");
+  const house = { size: "small", style: "medieval", door: plan.site.door, facing: plan.site.facing, materials: {} } as const;
+  const runtime = botAtOrigin();
+  runtime.peers = [area];
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", places: () => [{ name: "the house Bruno built for you", detail: "", own: true, house }] });
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 0 }, context));
+  assert.match(detail, /overlaps protected area "small medieval house" of another bot \(held by "Bruno", owner "Ayla"\)/u);
+  assert.doesNotMatch(detail, /an area of yours/u);
+  assert.deepEqual(earlierProtections(context, template.kind, plan.site.door, -1, [area]), []);
+});
+
+test("an area in both lists (shared scope) is named once, as another bot's", async () => {
+  const box = await defaultHouseBox();
+  const runtime = botAtOrigin();
+  runtime.areas = [{ ...box, regionId: 7, label: "small rustic house", owner: "Ayla" }];
+  runtime.peers = [peerArea(box)];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno" })));
+  assert.equal(detail.split("of another bot").length - 1, 1, detail);
+  assert.doesNotMatch(detail, /#7/u);
+});
+
+test("another bot's leveling margin over the site does not refuse it", async () => {
+  // Guard (mutant: the LEVELING_LABEL filter of overlapsOf dropped for areas with a holder).
+  const box = await defaultHouseBox();
+  const runtime = botAtOrigin([]);
+  runtime.peers = [peerArea(box, "leveling 7x7")];
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno" })));
+  assert.doesNotMatch(detail, /^the site of/u, detail);
+  assert.match(detail, /get_items/u, "past the site check, the build stops at the first stage's shortfall");
+});
+
+test("a site given far from the bot reads the other bots' areas around its door, not around the bot", async () => {
+  // A peer read around the bot would miss a house near a site 300 blocks off (radius 96).
+  const runtime = botAtOrigin([]);
+  await runStep({ skill: "build", structure: "house", size: "small", x: 300, y: 64, z: 0 }, contextFor(runtime, { style: "medieval", self: "Bruno" }));
+  assert.deepEqual(runtime.peerReads[0], { center: { x: 300, y: 64, z: 0 }, radius: PEER_AREA_RADIUS });
+});
+
+test("a failed peer read leaves the site check as before", async () => {
+  // Guard (mutant: the .catch of everyArea removed).
+  const claim = claimOver(await defaultHouseBox());
+  const runtime = botAtOrigin();
+  runtime.peerRegions = async () => { throw new Error("[MCP_CALL_FAILED] view_protected_regions: unknown tool"); };
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Bruno", claims: [claim] })));
+  assert.match(detail, /overlaps a place claimed by a sign \("Tom"/u);
+  assert.match(detail, /"ignore_claims":true/u);
 });

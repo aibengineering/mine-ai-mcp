@@ -10,7 +10,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { releaseArea } from "./protect-area.ts";
 import { describeOverlaps, LEVELING_LABEL, noteArea, overlapsOf } from "./protected-areas.ts";
-import { claimsOver, describeClaimBlocker, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
+import { claimsOver, describeClaimBlocker, everyArea, ignoreClaimsClause, ownLevelingOver } from "../protected-areas.ts";
 import { auditSuffix, onlyRefused } from "./structure-audit.ts";
 
 /** Tools a leveling job replaces when they wear out before it gives up (in all, and of one class). */
@@ -36,7 +36,8 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
-  const regions = await context.runtime.protectedRegions();
+  // The other bots' areas too (plan 2026-11-25-sign-claims-a3 T14): the runtime refuses leveling inside them.
+  const regions = await everyArea(context.runtime, { x: Math.floor((min.x + max.x) / 2), y: level, z: Math.floor((min.z + max.z) / 2) });
   // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
   for (const stale of ownLevelingOver(context, regions, { min, max })) await releaseArea(context, stale.regionId);
   const overlapping = overlapsOf(regions, { min, max }, ownRegions);

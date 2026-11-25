@@ -7,7 +7,7 @@ import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../run
 import { nearestClearSpot, SITE_SEARCH } from "../building/house-site.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
-import { areaBoxes, claimsOver, claimsToKeepOff, describeClaimBlocker, describeOverlaps, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
+import { areaBoxes, claimsOver, claimsToKeepOff, describeClaimBlocker, describeOverlaps, everyArea, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { findPlayer } from "../skills/positions.ts";
@@ -111,7 +111,8 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   const toward = context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;
   const plot = at === null ? plotBehind(snapshot.position, toward, step.size) : farmPlot({ x: at.x, y: at.y - 1, z: at.z }, step.size);
   // The ground there must be tillable under the open sky; if not, the nearest plot that is, else a refusal that says why.
-  const areas = await context.runtime.protectedRegions();
+  // Every bot's protected areas are kept clear of, the other bots' too (plan 2026-11-25-sign-claims-a3 T14).
+  const areas = await everyArea(context.runtime, plot.water);
   const claims = claimsToKeepOff(context, step.ignore_claims);
   const site = await chooseSite(context.runtime, plot, context.soil, areas, claims);
   if ("refusal" in site) {
@@ -179,7 +180,7 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
   }
   // A plot clear of every protected area and others' claims before anything is protected or dug, and if not, where the
   // nearest clear one is (live 2026-10-10: a farm protected over her own house, then leveling failed, and the house was undone).
-  const areas = await context.runtime.protectedRegions();
+  const areas = await everyArea(context.runtime, plot.water);
   const claims = claimsToKeepOff(context, ignoreClaims);
   const box = farmBox(plot);
   const keptOff = { areas, claims, blocked: overlapsOf(areas, box), claimed: claimsOver(claims, box) };

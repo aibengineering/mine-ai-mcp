@@ -446,6 +446,16 @@ export class FakeRuntime implements BotRuntime {
     return [...this.areas];
   }
 
+  /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). */
+  peers: ProtectedArea[] = [];
+  /** Where each `peerRegions` read was asked around: the site, never the bot (plan sign-claims-a3 review focus). */
+  readonly peerReads: { readonly center: Position; readonly radius: number }[] = [];
+
+  async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {
+    this.peerReads.push({ center, radius });
+    return [...this.peers];
+  }
+
   /** Others' sign claims `signClaims` answers, as set by a test: the SQL's own and dimension filters and order are not simulated (proved in `runtime-client.test.ts`). */
   claims: SignClaimFact[] = [];
 

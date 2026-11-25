@@ -2,11 +2,14 @@
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import type { KnownPlace } from "./mind.ts";
-import type { Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
 
 /** The label of the region a leveling job sets aside while it works (left behind only if the job was killed). */
 export const LEVELING_LABEL = "leveling ";
+
+/** How far around a site the other bots' areas are read: a site's search (`SITE_SEARCH` 32) plus the largest box around it. */
+export const PEER_AREA_RADIUS = 96;
 
 export type Box = { readonly min: Position; readonly max: Position };
 
@@ -15,13 +18,31 @@ interface Owner {
   readonly self?: string;
 }
 
+/** Another bot's area (read through `view_protected_regions`): never hers, whoever it was made for, and its id is not one of hers. */
+const isPeerArea = (area: ProtectedArea) => area.holder !== undefined;
+
 export function overlapsBox(area: Box, { min, max }: Box): boolean {
   return area.min.x <= max.x && area.max.x >= min.x && area.min.y <= max.y && area.max.y >= min.y && area.min.z <= max.z && area.max.z >= min.z;
 }
 
-/** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
+/**
+ * Every protected area a site, leveling zone or farm keeps clear of: hers, then the other bots' near `center` (plan
+ * 2026-11-25-sign-claims-a3 T14: a site inside another bot's house was refused for its sign alone and offered
+ * `ignore_claims`). A failed peer read leaves the check as it was with her own; an own row equal to a peer row (a shared
+ * bot-data file lists every host's rows) is named once, as the other bot's.
+ */
+export async function everyArea(runtime: Pick<BotRuntime, "protectedRegions" | "peerRegions">, center: Position): Promise<ProtectedArea[]> {
+  const own = await runtime.protectedRegions();
+  const peers = await runtime.peerRegions(center, PEER_AREA_RADIUS).catch((): readonly ProtectedArea[] => []);
+  const samePeer = (area: ProtectedArea) => peers.some((peer) => peer.owner === area.owner && peer.label === area.label && samePosition(peer.min, area.min) && samePosition(peer.max, area.max));
+  return [...own.filter((area) => !samePeer(area)), ...peers];
+}
+
+const samePosition = (a: Position, b: Position) => a.x === b.x && a.y === b.y && a.z === b.z;
+
+/** Protected areas a box overlaps, leveling margins and `except` (her own regions of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: Box, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) => !except.includes(area.regionId) && !area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !(except.includes(area.regionId) && !isPeerArea(area)) && !area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
 }
 
 /** The boxes a new site keeps clear of: the areas {@link overlapsOf} weighs (her leveling margins left out). */
@@ -60,11 +81,16 @@ export function ignoreClaimsClause(doing: string): string {
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */
 export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], box: Box): ProtectedArea[] {
-  return areas.filter((area) => area.owner === owner.self && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !isPeerArea(area) && area.owner === owner.self && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
 }
 
-/** "#4 'small medieval house' (yours: leveling would dig it up)": what an area is, whose, for the model to weigh. */
+/**
+ * "#4 'small medieval house' (yours: leveling would dig it up)": what an area is, whose, for the model to weigh.
+ * Another bot's reads `"small rustic house" of another bot (held by "Ayla", owner "Ayla")`: no id (it is not hers to
+ * release), its words quoted (any MCP client may write a label).
+ */
 function describeArea(owner: Owner, area: ProtectedArea): string {
+  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)})`;
   const whose = area.owner === owner.self ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
   return `#${area.regionId} '${area.label}' (${whose})`;
 }
@@ -86,7 +112,7 @@ export function describeOverlaps(owner: Owner, overlapping: readonly ProtectedAr
  */
 export function earlierProtections(owner: Owner, label: string, door: Position, current: number, areas: readonly ProtectedArea[]): number[] {
   return areas.filter((area) =>
-    area.regionId !== current && area.owner === owner.self && area.label === label &&
+    !isPeerArea(area) && area.regionId !== current && area.owner === owner.self && area.label === label &&
     door.x >= area.min.x - 1 && door.x <= area.max.x + 1 && door.z >= area.min.z - 1 && door.z <= area.max.z + 1,
   ).map((area) => area.regionId);
 }

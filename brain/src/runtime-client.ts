@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
+import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
@@ -12,8 +13,10 @@ import { snapshotOf } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { placeSignSchema, readSignsSchema, signClaimOfRow, signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
+import { OWN_REGIONS_SQL, peerAreasOfReply, peerRegionsInput, protectedAreaOfRow, regionResultSchema, type AreaOutcome, type AreaRequest, type ProtectedArea } from "./runtime-regions.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
+export type { AreaOutcome, AreaRequest, ProtectedArea } from "./runtime-regions.ts";
 export { signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
 
 export type { HurtBy, RuntimeEvents } from "./runtime-events.ts";
@@ -23,28 +26,6 @@ export interface Position {
   readonly y: number;
   readonly z: number;
 }
-
-/** A box this bot never digs or scaffolds in (ADR-012), as the runtime reports it. */
-export interface ProtectedArea {
-  readonly regionId: number;
-  readonly label: string;
-  readonly owner: string;
-  readonly min: Position;
-  readonly max: Position;
-}
-
-export interface AreaRequest {
-  readonly min: Position;
-  readonly max: Position;
-  /** Omitted: the bot's own. */
-  readonly owner?: string;
-  readonly label: string;
-  readonly reason: string;
-}
-
-export type AreaOutcome =
-  | { readonly status: "succeeded"; readonly area: ProtectedArea }
-  | { readonly status: "failed"; readonly error: string };
 
 export interface NearbyPlayer {
   readonly username: string;
@@ -422,6 +403,8 @@ export interface BotRuntime {
   unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }>;
   /** Every protected box in this bot's data, oldest first. */
   protectedRegions(): Promise<readonly ProtectedArea[]>;
+  /** The other bots' protected boxes the runtime's guards read, in this bot's dimension within `radius` horizontal blocks of `center` (`view_protected_regions`, at most 200, nearest first). */
+  peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]>;
   /** Others' claims in `at.dimension` (never `self`'s own), nearest first, at most 200 (`signClaimsQuery`). */
   signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]>;
   close(): Promise<void>;
@@ -502,11 +485,6 @@ const viewBoxSchema = z.object({
 /** `view_blocks` box limits (src/actions/view-blocks/contract.ts): 9 wide, 7 high per read. */
 const BOX_HALF_WIDTH = 4;
 const BOX_HALF_HEIGHT = 3;
-
-const areaSchema = z.object({ regionId: z.number(), label: z.string(), owner: z.string(), min: positionSchema, max: positionSchema });
-const regionResultSchema = z.object({
-  result: z.object({ status: z.string(), error: z.string().optional(), region: areaSchema.nullable().optional() }),
-});
 
 const sayResultSchema = z.object({
   result: z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
@@ -824,16 +802,11 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectedRegions(): Promise<readonly ProtectedArea[]> {
-    const rows = await this.queryBotData(
-      "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions ORDER BY region_id",
-    );
-    return rows.map((row) => ({
-      regionId: Number(row[0]),
-      label: String(row[1]),
-      owner: String(row[2]),
-      min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
-      max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
-    }));
+    return (await this.queryBotData(OWN_REGIONS_SQL)).map(protectedAreaOfRow);
+  }
+
+  async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {
+    return peerAreasOfReply(await this.call(VIEW_PROTECTED_REGIONS, peerRegionsInput(center, radius), "Read the other bots' protected areas near a site."));
   }
 
   async signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {

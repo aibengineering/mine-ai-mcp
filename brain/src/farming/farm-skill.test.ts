@@ -6,6 +6,7 @@ import type { KnownFarm } from "../memory.ts";
 import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { farmBox, farmPlot } from "./plot.ts";
 import { TillFacts } from "./site.ts";
 import { FakeRuntime } from "../testing.ts";
 
@@ -513,6 +514,21 @@ test("a farm with no plot clear of another's claim nearby names the claim, the n
   const made = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", size: 5, ignore_claims: true }), contextFor(ignored, { claims: [claim] }));
   assert.equal(made.status, "done", JSON.stringify(made));
   assert.deepEqual(ignored.areas.map((area) => [area.label, area.min, area.max]), [["farm wheat_seeds", { x: -3, y: 62, z: 1 }, { x: 3, y: 65, z: 7 }]]);
+});
+
+test("a farm plot inside another bot's area is refused naming it, and the plot offered is clear of it (plan 2026-11-25-sign-claims-a3 T14)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
+  // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
+  const area = { regionId: -1, holder: "Ayla", owner: "Ayla", label: "ayla's field", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } };
+  runtime.peers = [area];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { self: "Bruno" }));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area "ayla's field" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+  const [, x, y, z] = /at (-?\d+) (-?\d+) (-?\d+) \(clear of protected areas/u.exec(detail)!;
+  const offered = farmBox(farmPlot({ x: Number(x), y: Number(y) - 1, z: Number(z) }, 5));
+  assert.deepEqual(overlapsOf([area], offered), [], `the plot offered keeps clear of the area: ${detail}`);
 });
 
 test("a farm site over a protected area and a claim names both and never offers ignore_claims, which would not lift the area", async () => {

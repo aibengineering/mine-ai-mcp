@@ -5,6 +5,7 @@ import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { levelZone } from "./level-zone.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
 
 test("level_area explains when the player is online but out of sight", async () => {
@@ -111,6 +112,19 @@ test("a level zone over a protected area and a claim names both and never offers
   assert.match(detail, /overlaps protected area #5 'Steve's garden' \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 4 65 4\): choose another zone clear of them/u);
   assert.doesNotMatch(detail, /ignore_claims/u);
   assert.deepEqual(runtime.submitted.map((call) => call.tool), []);
+});
+
+/** Ayla's house over the zone's west part, as another bot's `peerRegions` answers it (plan 2026-11-25-sign-claims-a3 T14). */
+const aylasHouse: ProtectedArea = { regionId: -1, holder: "Ayla", owner: "Ayla", label: "small rustic house", min: { x: 1, y: 60, z: 1 }, max: { x: 3, y: 72, z: 3 } };
+
+test("a zone overlapping another bot's area is refused naming it, with no ignore_claims, even with its id (-1) passed as ownRegions", async () => {
+  const runtime = markedZone();
+  runtime.peers = [aylasHouse];
+  const result = await levelZone(contextFor(runtime, { self: "Bruno" }), { minX: 2, maxX: 6, minZ: 2, maxZ: 5 }, 64, "the zone", {}, [], [-1]);
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /^the zone overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\): choose another zone clear of it/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), [], "nothing set aside, nothing dug");
 });
 
 test("a claim beside the zone, a block past its edge, does not refuse it", async () => {
