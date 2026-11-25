@@ -63,6 +63,12 @@ test("the worst case of every tier fits its budget with the room still reserved"
   }
 });
 
+test("the work system prompt never names ignore_claims", () => {
+  const work = workWorst();
+  assert.doesNotMatch(workSystemPrompt(work.persona, false), /ignore_claims/u);
+  assert.doesNotMatch(workSystemPrompt(work.persona, true), /ignore_claims/u);
+});
+
 test("the condition line is never shrunk", () => {
   for (const [tier, parts] of [["work", workParts(workWorst())], ["goal", goalParts(goalWorst())], ["chat", chatParts(chatWorst(), true)]] as const) {
     const condition = part(parts, "condition");

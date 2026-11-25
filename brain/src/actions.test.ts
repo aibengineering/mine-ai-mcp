@@ -32,7 +32,7 @@ test("list_houses takes a family, abandon_house nothing", () => {
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {
-  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "ignore_claims":true also builds on claimed places`);
+  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's`);
 });
 
 test("the build line of a family with no other family has no look-up sentence", () => {
@@ -53,7 +53,7 @@ test("improve_house swaps back for the house's own blocks", () => {
   assert.match(skillUsage("improve_house", "europe"), /for the house's own blocks/u);
 });
 
-test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; their lines say what it does", () => {
+test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; no usage line names it", () => {
   const items = [{ item: "oak_log", count: 4 }];
   const steps = [
     { skill: "collect_block", block: "oak_log" },
@@ -65,6 +65,12 @@ test("collect_block, get_items, farm and level_area accept ignore_claims, a bool
     assert.equal("ignore_claims" in stepSchema.parse(step), false, `${step.skill}: absent unless given`);
     assert.equal((stepSchema.parse(flagged) as { ignore_claims?: boolean }).ignore_claims, true);
     assert.equal(stepSchema.safeParse({ ...step, ignore_claims: "yes" }).success, false, `${step.skill}: a boolean only`);
-    assert.match(skillUsage(step.skill, "europe"), /"ignore_claims":true/u);
+    assert.doesNotMatch(skillUsage(step.skill, "europe"), /ignore_claims/u);
   }
+});
+
+test("build accepts ignore_claims and its line does not name it", () => {
+  const step = stepSchema.parse({ skill: "build", size: "small", ignore_claims: true });
+  assert.equal(step.skill === "build" && step.ignore_claims, true);
+  assert.doesNotMatch(skillUsage("build", "europe", fixture), /ignore_claims/u);
 });
