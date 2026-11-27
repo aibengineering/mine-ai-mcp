@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import { z } from "zod";
 import { stackSizeOf } from "../newest-registry.ts";
 import { billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
+import type { Materials } from "./plan.ts";
 import { blockId, DEFAULT_STYLE, findDataDirectory, kebabId, STYLES, variantsSchema } from "./styles.ts";
 import { groupEntryOf, supportGroups, validateBlueprint, type SupportGroup } from "./support.ts";
 
@@ -193,12 +194,23 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * The step that goes on with an unfinished house: its template built again at its door (an old note names no template: the
  * template of its kind). With the door the step resumes the house from wherever it is sent (`build` walks to the site
  * itself); without it a build far from the house would start a new one there. A record with no template known (recall
- * drops those) can only be given up.
+ * drops those) can only be given up. `again`: the choices of a first step the house has no record of yet (`own` when
+ * true, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
+ * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
  */
-export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number } } }, templates: ReadonlyMap<string, Template> = TEMPLATES): string {
+export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number } } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
   const id = house.template ?? templateOfKind(house.kind, templates)?.id;
   const { x, y, z } = house.site.door;
-  return id === undefined ? '{"skill":"abandon_house"}' : `{"skill":"build","template":"${id}","x":${x},"y":${y},"z":${z}}`;
+  if (id === undefined) return '{"skill":"abandon_house"}';
+  const own = again.own === true ? ',"own":true' : "";
+  const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
+  return `{"skill":"build","template":"${id}","x":${x},"y":${y},"z":${z}${own}${materials}}`;
+}
+
+/** What a first build step chose that the step to repeat it must carry while the house has no record. */
+export interface FirstStepChoices {
+  readonly own?: boolean;
+  readonly materials?: Materials;
 }
 
 /** The families of `templates`, sorted. */

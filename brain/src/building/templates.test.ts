@@ -9,7 +9,7 @@ import { recipesFor } from "#src/world/smelting.ts";
 import { billOfMaterials, placeBlueprint, STRUCTURAL_ROLES, type Facing, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
 import { supportGroups, TEMPLATE_REGISTRY_VERSION, validateBlueprint } from "./support.ts";
-import { classicTemplate, familiesOf, loadTemplates, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
+import { classicTemplate, familiesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
 
 const PALETTE = { foundation: "cobblestone", floor: "oak_planks", wall: "oak_planks", pillar: "oak_log", trim: "oak_log", roof: "spruce_planks", window: "glass_pane", door: "oak_door" };
 const KEY = { f: { role: "foundation" }, F: { role: "floor" }, w: { role: "wall" }, p: { role: "pillar", axis: "y" }, r: { role: "roof" }, D: { role: "door" }, _: { role: "air" } };
@@ -147,6 +147,14 @@ test("templateOfHouse maps old houses", () => {
   assert.equal(templateOfHouse({ size: "huge" }), undefined);
   assert.equal(classicTemplate(undefined, "small")?.id, "medieval-small");
 });
+
+test("resumeStep carries a first step's own and materials, own first, and nothing for none (plan sign-claims-a4 T17)", () => {
+  const house = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 1, y: 64, z: 2 } } };
+  const today = '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2}';
+  assert.equal(resumeStep(house), today);
+  assert.equal(resumeStep(house, TEMPLATES, { own: false, materials: {} }), today, "own false and no materials print nothing");
+  assert.equal(resumeStep(house, TEMPLATES, { own: true }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true}');
+  assert.equal(resumeStep(house, TEMPLATES, { own: true, materials: { wall: "dirt" } }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true,"materials":{"wall":"dirt"}}');});
 
 test("a catalogue line of a template on stilts names its built footprint (not the blueprint's empty front row) and floors (the exact line: plan.test.ts)", () => {
   const stilts = withFolder({ "stilts.json": templateFile("stilts", {}, STILT_LAYERS) }, (directory) => loadTemplates(directory)).get("stilts")!;

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "./actions.ts";
 import { Body } from "./body.ts";
+import { buildStepIn } from "./carried-now-note.ts";
 import { billOfMaterials, cellsCountedOnce } from "./building/blueprint.ts";
 import { houseBox } from "./building/house-site.ts";
 import { builderStand, planTemplate, type HousePlan } from "./building/plan.ts";
@@ -74,7 +75,7 @@ test("a build stops between stages for materials and goes on at the next stage w
   const context = contextFor(runtime, { building });
   const first = await runStep(rondavel(), context);
   assert.equal(first.status, "done");
-  assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) needs .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
+  assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) needs .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
   assert.equal(builds(runtime).length, 1, "the floor is one call");
   assert.deepEqual({ template: building.unfinished?.template, family: building.unfinished?.family, stage: building.unfinished?.stage, stages: building.unfinished?.stages, stageName: building.unfinished?.stageName, part: building.unfinished?.part, prepared: building.unfinished?.prepared },
     { template: "rondavel", family: "africa", stage: 1, stages: 4, stageName: "walls", part: 1, prepared: true });
@@ -99,7 +100,7 @@ test("a new house's stage-1 refusal names the other ways (materials, another hou
   assert.match(detailOf(refused), /^missing .* for stage 1 of 4 \(floor\) of a rondavel .*; or build that stage from blocks you carry with "materials", or choose another house$/u);
   assert.deepEqual(builds(runtime), [], "nothing was built");
   // The next action from it: the step the refusal gives, as the model would send it, with the floor's blocks carried.
-  const given = /\{"skill":"build"[^}]*\}/u.exec(detailOf(refused))?.[0] ?? "";
+  const given = buildStepIn(detailOf(refused)) ?? "";
   runtime.snapshot = { ...runtime.snapshot, inventory: FLOOR_BILL };
   const next = await runStep(stepSchema.parse(JSON.parse(given)), context);
   assert.equal(next.status, "done", detailOf(next));
@@ -189,7 +190,7 @@ const JAPANESE = templateFor("japanese-medium")!;
 const FAR_DOOR = { x: -18, y: 76, z: -7 };
 const FAR_AWAY = { x: 251.5, y: 62, z: -274.5 };
 const asInventory = (bill: readonly { item: string; count: number }[]) => bill.map(({ item, count }) => ({ name: item, count }));
-const firstStep = (detail: string) => stepSchema.parse(JSON.parse(/\{"skill":"build"[^}]*\}/u.exec(detail)?.[0] ?? "null"));
+const firstStep = (detail: string) => stepSchema.parse(JSON.parse(buildStepIn(detail) ?? "null"));
 
 /** A medium japanese house whose floor stands at FAR_DOOR (a step that stopped after stage 1: Kenji's), the bot now 380 blocks away carrying `inventory`. */
 async function unfinishedFar(runtime: FakeRuntime, extra: Partial<SkillContext> = {}, inventory: BotSnapshot["inventory"] = []) {
@@ -217,7 +218,7 @@ test("the step a stop gives carries the door: copied 380 blocks away it still re
   const runtime = new FakeRuntime();
   const { context, building, stopped, plan, protections } = await unfinishedFar(runtime);
   const text = detailOf(stopped);
-  assert.match(text, /\{"skill":"build","template":"japanese-medium","x":-18,"y":76,"z":-7\} again to go on/u);
+  assert.match(text, /\{"skill":"build","template":"japanese-medium","x":-18,"y":76,"z":-7,"own":true\} again to go on/u);
   runtime.snapshot = { ...runtime.snapshot, inventory: asInventory(plan.stageBill(plan.stages[1]!)) };
   const before = protections().length;
   const result = await runStep(firstStep(text), context);
@@ -238,7 +239,7 @@ test("a far build without coordinates names the unfinished house and its step be
   const newDoor = { x: 251, y: 62, z: -273 };
   assert.ok(text.includes(`this would be a new house here: your unfinished ${JAPANESE.kind} is ${describeWay(newDoor, FAR_DOOR)} (door -18 76 -7), and {"skill":"build","template":"japanese-medium","x":-18,"y":76,"z":-7} goes on with it; a new house here leaves it untracked`), text);
   assert.ok(text.indexOf('"x":-18') < text.indexOf('"x":251'), "the old house's step comes before the new site's");
-  assert.match(text, /^missing .* \(the rest is carried\); this would be a new house here: .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"japanese-medium","x":251,"y":62,"z":-273\} again/u);
+  assert.match(text, /^missing .* \(the rest is carried\); this would be a new house here: .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"japanese-medium","x":251,"y":62,"z":-273,"own":true\} again/u);
   assert.equal(building.unfinished, record, "the old record is not replaced");
   // The next action from it: the step the note gives resumes the old house (the walls' blocks carried).
   runtime.snapshot = { ...runtime.snapshot, inventory: asInventory(plan.stageBill(plan.stages[1]!)) };
@@ -298,14 +299,14 @@ test("a site that cannot be reached or prepared ends with the step that tries ag
   unreached.failNext.navigate = { error: "no route" };
   const reach = await runStep(stepSchema.parse({ skill: "build", template: "rondavel", x: 5, y: 64, z: 5 }), contextFor(unreached, { building: { unfinished: null } }));
   assert.equal(reach.status, "failed");
-  assert.match(detailOf(reach), /^could not reach the site of a rondavel at 5 64 5: no route; \{"skill":"build","template":"rondavel","x":5,"y":64,"z":5\} tries again$/u);
+  assert.match(detailOf(reach), /^could not reach the site of a rondavel at 5 64 5: no route; \{"skill":"build","template":"rondavel","x":5,"y":64,"z":5,"own":true\} tries again$/u);
   const unprepared = new FakeRuntime();
   standingWith(unprepared, FLOOR_BILL);
   unprepared.world.set("-4,64,0", "grass_block");
   unprepared.failNext.build_structure = { error: "[BUILD_STOPPED] A fight interrupted the build." };
   const prepare = await runStep(rondavel(), contextFor(unprepared, { building: { unfinished: null } }));
   assert.equal(prepare.status, "failed");
-  assert.match(detailOf(prepare), /^could not prepare the site of a rondavel: .*; \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2\} tries again$/u);
+  assert.match(detailOf(prepare), /^could not prepare the site of a rondavel: .*; \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} tries again$/u);
 });
 
 test("an own area of an unfinished house whose template is gone is named, with no step to go on with it", async () => {
@@ -356,7 +357,7 @@ test("a roof with no block to stand on stops before the roof, not halfway, and n
   assert.equal(result.status, "done", detailOf(result));
   assert.match(detailOf(result), /^stages 1-2 of 4 of the small medieval house are built .*: the roof \(stage 3\) needs about 3 blocks to stand on/u);
   assert.match(detailOf(result), PLANTED);
-  assert.match(detailOf(result), /fetch 3 or more blocks to stand on with get_items, then \{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2\} again to go on/u);
+  assert.match(detailOf(result), /fetch 3 or more blocks to stand on with get_items, then \{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2,"own":true\} again to go on/u);
   assert.equal(builds(stopped).length, 4, "the floor and the walls are sent, no call of the roof");
   // An item short as well: both are named, in one list.
   const short = new FakeRuntime();

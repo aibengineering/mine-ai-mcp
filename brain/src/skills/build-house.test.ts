@@ -135,7 +135,7 @@ test("building again resumes an unfinished house at the same site and part, with
   runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
   const context = contextFor(runtime, { style: "medieval", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+: .*; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it$/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+: .*; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   // Back near the site (get_items walks back to where it started), it resumes there.
   // The stage it stopped in is billed again (nothing of it stands in the fake world): the blocks are carried.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
@@ -153,7 +153,7 @@ test("one refused cell keeps the unfinished house and records the cell (run 13 r
   runtime.failNext.build_structure = refusedBuild([{ x: 1, y: 64, z: 1, detail: "route timed out" }]);
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
   const detail = first.status === "failed" ? first.detail : "";
-  assert.match(detail, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it$/u);
+  assert.match(detail, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   assert.doesNotMatch(detail, /build somewhere else/u);
   assert.ok(building.unfinished !== null, "the house is kept");
   assert.deepEqual(building.unfinished.refused, [{ x: 1, y: 64, z: 1 }], "with the cell that was refused");
@@ -202,7 +202,7 @@ test("an entity standing in the cell does not give the house up", async () => {
     result: refusedBuild([{ x: 1, y: 64, z: 1, detail: "cow stands in the cell", cause: "entity" }]).result,
   };
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it$/u);
+  assert.match(first.status === "failed" ? first.detail : "", /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   assert.ok(building.unfinished !== null);
   // The bot itself in the cell is not a refusal at all.
   runtime.failNext.build_structure = {
@@ -219,10 +219,11 @@ test("the same entity in the cell twice keeps the house; the same policy refusal
   const building = { unfinished: null as UnfinishedHouse | null };
   const context = contextFor(runtime, { style: "medieval", building });
   const cow = refusedBuild([{ x: 1, y: 64, z: 1, detail: "cow stands in the cell", cause: "entity" }]);
-  for (const _ of [1, 2]) {
+  // The first step's own house is named in its step (no record yet when it started); the resumed one reads its record.
+  for (const step of [/"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it$/u]) {
     runtime.failNext.build_structure = cow;
     const detail = await runStep({ skill: "build", structure: "house", size: "small" }, context).then((result) => (result.status === "failed" ? result.detail : ""));
-    assert.match(detail, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it$/u);
+    assert.match(detail, step);
     assert.ok(building.unfinished !== null, "kept after the entity refusal");
   }
   for (const cause of ["route", "placement"]) {

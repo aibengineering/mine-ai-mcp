@@ -5,10 +5,10 @@ import { areaKey, BodyDown, type BotRuntime, type ItemCount } from "../runtime-c
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
-import { resumeStep, type Stage } from "./templates.ts";
+import { resumeStep, type FirstStepChoices, type Stage } from "./templates.ts";
 
-/** The step that goes on with the house of `plan` at its door (`resumeStep`'s, given the template's own id, whatever registry it is in). */
-export const buildAgain = (plan: HousePlan): string => resumeStep({ kind: plan.template.kind, template: plan.template.id, site: plan.site });
+/** The step that goes on with the house of `plan` at its door (`resumeStep`'s, given the template's own id, whatever registry it is in), carrying `again`, a first step's choices. */
+export const buildAgain = (plan: HousePlan, again?: FirstStepChoices): string => resumeStep({ kind: plan.template.kind, template: plan.template.id, site: plan.site }, undefined, again);
 
 /** The stage that holds call `part` (the last one when `part` is past the end). */
 export function stageAt(plan: HousePlan, part: number): number {
@@ -178,18 +178,20 @@ const OTHER_BLOCKS = '; or build that stage from blocks you carry with "material
  * not remove a need to stand on). `newSite`, when it is not empty, is the
  * note of an unfinished house this refusal would leave untracked: it goes before the step to fetch and go on, so the old
  * house's step is read first (the model follows the first step it reads) and never inside the list `nowCarried` parses.
+ * `again`: the first step's choices its repeat carries ({@link buildAgain}).
  */
-export function missingForStage(plan: HousePlan, index: number, what: string, shortfall: StageShortfall, how: { readonly fresh: boolean; readonly newSite?: string }): string {
+export function missingForStage(plan: HousePlan, index: number, what: string, shortfall: StageShortfall, how: { readonly fresh: boolean; readonly newSite?: string; readonly again?: FirstStepChoices }): string {
   const { owedNote } = shortfall;
-  return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan)} again${how.fresh && shortfall.scaffold === null ? OTHER_BLOCKS : OTHER_HOUSE}`;
+  return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan, how.again)} again${how.fresh && shortfall.scaffold === null ? OTHER_BLOCKS : OTHER_HOUSE}`;
 }
 
 /**
  * The result of a step that built stages `from`..`index - 1` (0-based) and stops before stage `index`, whose blocks are
- * not carried. It never starts with "built": the run analysis counts `done` + "built…" as a finished house.
+ * not carried. It never starts with "built": the run analysis counts `done` + "built…" as a finished house. `again`: the
+ * first step's choices its repeat carries ({@link buildAgain}).
  */
-export function stagesBuilt(plan: HousePlan, from: number, index: number, shortfall: StageShortfall): string {
+export function stagesBuilt(plan: HousePlan, from: number, index: number, shortfall: StageShortfall, again?: FirstStepChoices): string {
   const { door } = plan.site;
   const { owedNote } = shortfall;
-  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (door at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan)} again to go on${OTHER_HOUSE}`;
+  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (door at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${OTHER_HOUSE}`;
 }

@@ -5,7 +5,7 @@ import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, chatSystemPrompt, describeConversation, LlmMind, personaPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
-import { describeStep, stepKey } from "./actions.ts";
+import { describeStep, stepKey, stepSchema } from "./actions.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona } from "./testing.ts";
 
@@ -539,6 +539,18 @@ test("the nudge of a refused build quotes the step its result gave, and none aft
   // Two items before the phrase: the list parser reads the first, finds it carried and would nudge, were the phrase not checked.
   const scaffold = "missing 7 spruce_slab, 3 oak_log and about 5 blocks to stand on for its cells 8 above the ground (scaffold the build lays and takes back: one of dirt, basalt) for stage 3 of 4 (roof) of a small medieval house (the rest is carried)";
   assert.doesNotMatch(await nudged(`${scaffold}: fetch exactly the missing items and 5 or more blocks to stand on with get_items, then {"skill":"build","template":"medieval-small","x":1,"y":2,"z":3} again`), /is carried now/u, "the blocks to stand on are not in the inventory check");
+});
+
+test("the nudge of a refused first build quotes its whole step, own and materials included", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ done: "ok" });
+  const step = '{"skill":"build","template":"medieval-small","x":1,"y":2,"z":3,"own":true,"materials":{"wall":"dirt"}}';
+  const detail = `missing 3 oak_log for stage 1 of 4 (floor) of a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then ${step} again; or build that stage from blocks you carry with "materials", or choose another house`;
+  const snapshot = { ...new FakeRuntime().snapshot, inventory: [{ name: "oak_log", count: 3 }] };
+  await mind.next(workInput("build a house", { steps: [{ step: "build a small house", outcome: "failed" as const, detail }], snapshot }), signal);
+  const quoted = /is carried now: (\{"skill":"build".*?\})(?:\n|$)/u.exec(action.requests[0]?.at(-1)?.content ?? "")?.[1] ?? "null";
+  assert.equal(quoted, step);
+  assert.deepEqual(stepSchema.parse(JSON.parse(quoted)), { skill: "build", structure: "house", template: "medieval-small", x: 1, y: 2, z: 3, own: true, materials: { wall: "dirt" } });
 });
 
 

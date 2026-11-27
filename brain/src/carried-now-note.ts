@@ -19,6 +19,25 @@ export function nowCarried(input: WorkInput): string {
   // A refusal that offered a new site first names the old house's step: quoting the first step there would push the replacement.
   // One that lacks blocks to stand on lacks what the inventory list above cannot show.
   if (refused.detail.includes(NEW_HOUSE_NOTE) || refused.detail.includes(STAND_ON_WORDS)) return "";
-  const step = /\{"skill":"build"[^}]*\}/u.exec(refused.detail)?.[0];
-  return `Everything ${what} was missing (${list}) is carried now: ${step ?? "build it again."}`;
+  return `Everything ${what} was missing (${list}) is carried now: ${buildStepIn(refused.detail) ?? "build it again."}`;
+}
+
+/**
+ * The first build step a result quotes, whole: from `{"skill":"build"` to its own closing brace, so a step that carries
+ * `materials` (a brace inside) is not cut at the materials' end. Undefined when none is quoted or it never closes.
+ */
+export function buildStepIn(detail: string): string | undefined {
+  const start = detail.indexOf('{"skill":"build"');
+  if (start === -1) return undefined;
+  let depth = 0, inString = false;
+  for (let index = start; index < detail.length; index += 1) {
+    const char = detail[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}" && --depth === 0) return detail.slice(start, index + 1);
+  }
+  return undefined;
 }
