@@ -16,7 +16,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // measured 6391 and one full claim 6469 against 6350 at the worst case (plan 2026-11-25-sign-claims T5a, master decision 2026-11-25);
   // cut back to 6650: the `ignore_claims` clauses left the usage lines, measured 6477 against 6450 at 6600, the first
   // 50-step red (plan 2026-11-25-sign-claims-a2 T10).
-  work: 6650,
+  // 6660 for the build line's door clause: +20 characters measured 6505 against 6500 at 6650 (plan 2026-11-28-sign-claims-a5 T22).
+  work: 6660,
   goal: 6000,
   narrate: 6000,
   sign: 6000,

@@ -81,7 +81,7 @@ templates need; the model fetches it with `get_items` (`src/gathering.ts`: chop 
 carry and a wooden pickaxe when stone is needed, dig the stone, craft planks, fences and doors, smelt in a carried
 furnace what only a furnace makes: glass for the panes, with the sand, the fuel and the furnace gathered or crafted
 first; the runtime's `view_crafting_requirements` and `view_smelting_recipes` pick the recipes from game data; each
-round restarts from the real inventory; crafting and smelting happen back where it started), then builds where it stands, its door facing whoever asked: one `build_structure` call per layer,
+round restarts from the real inventory; crafting and smelting happen back where it started), then builds where it stands, its door facing the player it is for (north for its own house, or with that player out of sight): one `build_structure` call per layer,
 a clearing pass that re-digs the room (navigation scaffolding), and the door last. Before the first block it
 levels its site (`src/building/terrain.ts`: holes under the floor filled from the bottom up, everything above it dug
 from the top down, water displaced first, with the right tool for every block it digs: stone tools when it can spare
