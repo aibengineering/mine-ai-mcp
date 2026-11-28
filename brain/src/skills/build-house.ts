@@ -47,13 +47,17 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const at = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
   const unfinished = context.building?.unfinished;
   const resumed = resumable(unfinished, template, templates, at ?? snapshot.position);
-  // Her own house has no asker to face or to name (an ordered house is the asker's unless the step says `own`).
-  const own = resumed?.owner === undefined ? step.own === true || context.requester === undefined : resumed.owner === context.self;
-  const toward = own || context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;
+  // The player the house is for: the step's `for` (the model named them, over a running order), else whoever asked.
+  const asker = step.for ?? context.requester;
+  // Her own house has no asker to face or to name (an ordered house is the asker's unless the step says `own`; a `for`
+  // naming herself, in any letter case as Minecraft names go, is hers).
+  const own = resumed?.owner === undefined ? step.own === true || asker === undefined || asker.toLowerCase() === context.self?.toLowerCase() : resumed.owner === context.self;
+  const toward = own || asker === undefined ? null : findPlayer(snapshot, asker)?.position ?? null;
   // A resumed house keeps the materials it was started with; the step's are ignored then.
   const materials = resumed === null ? step.materials ?? {} : resumed.materials ?? {};
-  // The step each refusal tells the model to repeat keeps this step's choices while the house has no record to keep them (live 2026-11-27).
-  const again: FirstStepChoices = resumed === null ? { own, materials } : {};
+  // The step each refusal tells the model to repeat keeps this step's choices while the house has no record to keep
+  // them (live 2026-11-27), its player too: repeated with no order running, it stays theirs (plan sign-claims-a5 T21).
+  const again: FirstStepChoices = resumed === null ? { own, materials, ...(!own && asker !== undefined && { for: asker }) } : {};
   if (resumed === null && Object.keys(materials).length > 0) {
     const refusal = checkMaterials(materials, template, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== DIG_CLEAR_BLOCK)));
     if (refusal !== null) return { status: "failed", detail: `cannot build ${what} with those materials: ${refusal}` };
@@ -95,7 +99,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     if (there.status !== "succeeded") return { status: "failed", detail: `could not reach the site of ${what} at ${at.x} ${at.y} ${at.z}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` };
   }
   const identity = resumed === null
-    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
+    ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
   return withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), () => buildOnSite(context, { own, resumed, plan, remaining, replaced, identity, again }));
 }

@@ -21,6 +21,17 @@ test("a build gives a template of any family or a size, never both; with neither
   assert.equal(describeStep(stepSchema.parse({ skill: "build", size: "medium", x: 1, y: 64, z: 2 })), "build a medium house at 1 64 2");
 });
 
+test("a build names the player it is for, a Minecraft username, never with own (plan sign-claims-a5 T21)", () => {
+  const forBob = stepSchema.parse({ skill: "build", for: "Bob" });
+  assert.equal(forBob.skill === "build" && forBob.for, "Bob");
+  const refused = stepSchema.safeParse({ skill: "build", own: true, for: "Bob" });
+  assert.equal(refused.success, false);
+  assert.match(refused.error ? describeStepError({ skill: "build" }, refused.error) : "", /give "own":true or "for", not both/u);
+  assert.equal(stepSchema.safeParse({ skill: "build", own: false, for: "Bob" }).success, true, "own false is no own house");
+  assert.equal(stepSchema.safeParse({ skill: "build", for: "not a name!" }).success, false, "a for is a Minecraft username");
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", structure: "house", template: "medieval-small", for: "Tester" })), "build the medieval-small house for Tester");
+});
+
 test("list_houses takes a family, abandon_house nothing", () => {
   const step = stepSchema.parse({ skill: "list_houses", family: "africa" });
   assert.equal(describeStep(step), 'look up the houses of the family "africa"');
@@ -32,7 +43,7 @@ test("list_houses takes a family, abandon_house nothing", () => {
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {
-  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's`);
+  assert.equal(skillUsage("build", "europe", fixture), `{"skill":"build","template":"<id>"}  build a house where you stand, door facing whoever asked; add "x","y","z" (the door, at walking level) to build it there: it walks there itself; it levels the site first (trees, slopes, holes) and builds in stages (floor, walls, roof...). Send it first, before fetching anything: it starts once you carry the first stage's blocks, else its result names exactly what the next stage lacks (fetch exactly those items, and at least the blocks to stand on); it stops between stages the same way; the step its result gives goes on. Your europe houses: medieval-small, rustic-small; {"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description. Other house families you know: east-asia: {"skill":"list_houses","family":"<family>"} shows their houses. {"skill":"build","size":"<small|medium>"} is short for your own small or medium house (give template or size, not both). Add "materials":{"<role>":"<block id>"} (roles: foundation, floor, wall, pillar, trim, roof, window, door, accent, railing) to build parts with other blocks you carry (a full block for every role but a door, which must be a door block, and window, accent and railing, which may be "air"); the house is then temporary: improve_house later swaps them for the house's own; add "own":true when the house is yours (asked to build yourself one, or for your own goal), not the asker's; "for":"<player>" when it is that player's and they are not the one asking`);
 });
 
 test("the build line of a family with no other family has no look-up sentence", () => {

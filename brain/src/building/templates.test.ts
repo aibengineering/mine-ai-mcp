@@ -148,13 +148,17 @@ test("templateOfHouse maps old houses", () => {
   assert.equal(classicTemplate(undefined, "small")?.id, "medieval-small");
 });
 
-test("resumeStep carries a first step's own and materials, own first, and nothing for none (plan sign-claims-a4 T17)", () => {
+test("resumeStep carries a first step's own or player, then materials, never own with a player, and nothing for none (plans sign-claims-a4 T17, a5 T21)", () => {
   const house = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 1, y: 64, z: 2 } } };
   const today = '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2}';
   assert.equal(resumeStep(house), today);
   assert.equal(resumeStep(house, TEMPLATES, { own: false, materials: {} }), today, "own false and no materials print nothing");
   assert.equal(resumeStep(house, TEMPLATES, { own: true }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true}');
-  assert.equal(resumeStep(house, TEMPLATES, { own: true, materials: { wall: "dirt" } }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true,"materials":{"wall":"dirt"}}');});
+  assert.equal(resumeStep(house, TEMPLATES, { own: true, materials: { wall: "dirt" } }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true,"materials":{"wall":"dirt"}}');
+  assert.equal(resumeStep(house, TEMPLATES, { for: "Tester" }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"for":"Tester"}');
+  assert.equal(resumeStep(house, TEMPLATES, { for: "Tester", materials: { wall: "dirt" } }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"for":"Tester","materials":{"wall":"dirt"}}');
+  assert.equal(resumeStep(house, TEMPLATES, { own: true, for: "Tester" }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"own":true}', "own wins: the schema refuses both");
+});
 
 test("a catalogue line of a template on stilts names its built footprint (not the blueprint's empty front row) and floors (the exact line: plan.test.ts)", () => {
   const stilts = withFolder({ "stilts.json": templateFile("stilts", {}, STILT_LAYERS) }, (directory) => loadTemplates(directory)).get("stilts")!;

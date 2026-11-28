@@ -195,21 +195,24 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * template of its kind). With the door the step resumes the house from wherever it is sent (`build` walks to the site
  * itself); without it a build far from the house would start a new one there. A record with no template known (recall
  * drops those) can only be given up. `again`: the choices of a first step the house has no record of yet (`own` when
- * true, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
+ * true, else `for` when given, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
  * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
  */
 export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number } } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
   const id = house.template ?? templateOfKind(house.kind, templates)?.id;
   const { x, y, z } = house.site.door;
   if (id === undefined) return '{"skill":"abandon_house"}';
-  const own = again.own === true ? ',"own":true' : "";
+  // One owner part: the schema refuses "own":true with "for".
+  const owner = again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
   const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
-  return `{"skill":"build","template":"${id}","x":${x},"y":${y},"z":${z}${own}${materials}}`;
+  return `{"skill":"build","template":"${id}","x":${x},"y":${y},"z":${z}${owner}${materials}}`;
 }
 
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */
 export interface FirstStepChoices {
   readonly own?: boolean;
+  /** The player an ordered house is for, so a repeat with no order running keeps them (plan sign-claims-a5 T21). */
+  readonly for?: string;
   readonly materials?: Materials;
 }
 

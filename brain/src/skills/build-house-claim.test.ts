@@ -206,6 +206,33 @@ test("a fresh house's hint keeps the step's materials (and an ordered house's na
   const repeat = await repeatOfSignless({ ...STEP, materials: { wall: "dirt" } }, { ...context, requester: "Tester" }, runtime);
   assert.deepEqual(repeat.materials, { wall: "dirt" });
   assert.equal("own" in repeat, false, "an ordered house is the asker's: own false is not printed");
+  assert.equal(repeat.for, "Tester", "the asker is named instead");
+});
+
+for (const requester of [undefined, "Tester"]) test(`an ordered house stays its player's when the hint is repeated ${requester === undefined ? "with no order running" : "inside the order"} (plan sign-claims-a5 T21)`, async () => {
+  const { runtime, context, places } = setup();
+  const repeat = await repeatOfSignless(STEP, { ...context, requester: "Tester" }, runtime);
+  assert.deepEqual(await ownerAfterRepeat(repeat, { ...context, requester }, runtime, places), { line1: "Tester", owner: "Tester" });
+});
+
+test("a step's \"for\" names the owner over a running order's requester", async () => {
+  const { runtime, context, places } = setup();
+  const step = stepSchema.parse({ ...STEP, for: "Bob" });
+  assert.deepEqual(await ownerAfterRepeat(step, { ...context, requester: "Alex" }, runtime, places), { line1: "Bob", owner: "Bob" });
+});
+
+test("a \"for\" naming the bot herself, in any letter case, is her own house, and its hint says own, not for", async () => {
+  for (const self of ["Ayla", "ayla"]) {
+    const { runtime, context, places } = setup();
+    const result = await runStep({ ...STEP, for: self }, { ...context, requester: "Tester" });
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal((runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines as string[] | undefined)?.[0], "Ayla", self);
+    assert.deepEqual([places[0]?.own, places[0]?.house?.owner], [true, "Ayla"], self);
+  }
+  const fresh = setup();
+  const repeat = await repeatOfSignless({ ...STEP, for: "Ayla" }, { ...fresh.context, requester: "Tester" }, fresh.runtime);
+  assert.equal(repeat.own, true);
+  assert.equal("for" in repeat, false);
 });
 
 test("a resumed house's hint names neither own nor materials", async () => {
