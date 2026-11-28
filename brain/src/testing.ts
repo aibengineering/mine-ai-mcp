@@ -4,6 +4,8 @@ import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, 
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
+import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
+import { peerRegionsInput } from "./runtime-regions.ts";
 
 export { vanillaItemFamilies };
 export { testPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, testScoring, type ReplyCounts } from "./testing-model.ts";
@@ -446,13 +448,14 @@ export class FakeRuntime implements BotRuntime {
     return [...this.areas];
   }
 
-  /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). */
+  /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
   peers: ProtectedArea[] = [];
   /** Where each `peerRegions` read was asked around: the site, never the bot (plan sign-claims-a3 review focus). */
   readonly peerReads: { readonly center: Position; readonly radius: number }[] = [];
 
   async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {
     this.peerReads.push({ center, radius });
+    parseViewProtectedRegionsRequest(peerRegionsInput(center, radius));
     return [...this.peers];
   }
 
