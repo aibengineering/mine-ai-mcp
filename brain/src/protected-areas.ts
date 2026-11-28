@@ -32,8 +32,16 @@ export function overlapsBox(area: Box, { min, max }: Box): boolean {
  * bot-data file lists every host's rows) is named once, as the other bot's.
  */
 export async function everyArea(runtime: Pick<BotRuntime, "protectedRegions" | "peerRegions">, center: Position): Promise<ProtectedArea[]> {
-  const own = await runtime.protectedRegions();
-  const peers = await runtime.peerRegions(center, PEER_AREA_RADIUS).catch((): readonly ProtectedArea[] => []);
+  return withPeerAreas(await runtime.protectedRegions(), runtime, center);
+}
+
+/**
+ * Her own areas (`own`, as the caller read them) and the other bots' within `radius` of `center` (plan
+ * 2026-11-28-sign-claims-a5 T19: a spot search and explore's nearest block read them too). The peer read is caught to
+ * none; an own row equal to a peer row is left out, the peer's row kept.
+ */
+export async function withPeerAreas(own: readonly ProtectedArea[], runtime: Pick<BotRuntime, "peerRegions">, center: Position, radius = PEER_AREA_RADIUS): Promise<ProtectedArea[]> {
+  const peers = await runtime.peerRegions(center, radius).catch((): readonly ProtectedArea[] => []);
   const samePeer = (area: ProtectedArea) => peers.some((peer) => peer.owner === area.owner && peer.label === area.label && samePosition(peer.min, area.min) && samePosition(peer.max, area.max));
   return [...own.filter((area) => !samePeer(area)), ...peers];
 }

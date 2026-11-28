@@ -7,7 +7,8 @@ import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
 import type { ActOutcome } from "../body.ts";
-import type { BotSnapshot, FoundBlock, Position, SeenBlock } from "../runtime-client.ts";
+import { withPeerAreas } from "../protected-areas.ts";
+import type { BotSnapshot, FoundBlock, Position, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import { houseReserve } from "../walks.ts";
@@ -253,7 +254,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       break;
     }
     if (block !== undefined) {
-      const nearest = await nearestFree(context, block);
+      const nearest = await nearestFree(context, block, here);
       if (nearest.open !== undefined && Math.hypot(nearest.open.x - here.x, nearest.open.z - here.z) <= FETCH_RANGE) {
         found = nearest;
         break;
@@ -274,7 +275,7 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
   if (creature !== undefined) {
     parts.push(sighted === undefined ? `no ${creature} seen on the way` : `found ${creature} ${creatureWhere(sighted.from, sighted.mob)}: ${CREATURE_TAIL}`);
   } else if (block !== undefined) {
-    const nearest = found ?? await nearestFree(context, block);
+    const nearest = found ?? await nearestFree(context, block, here);
     const known = nearest.nearest === undefined ? knownBefore : nearest;
     parts.push(known?.nearest === undefined
       ? `no ${block} seen on the way`
@@ -296,11 +297,18 @@ const FREE_SCAN = 64;
  * The nearest block of this name outside every protected area: one she may take (live 2026-10-04: "the nearest
  * oak_log is 22 blocks" was a wall of her own house; all 48 logs near were, and she walked to them for 40 steps).
  */
-async function nearestFree(context: SkillContext, name: string): Promise<FreeBlocks> {
-  const areas = context.areas ?? [];
-  const inside = (block: FoundBlock) => areas.some((area) =>
+async function nearestFree(context: SkillContext, name: string, from: Position): Promise<FreeBlocks> {
+  const own = context.areas ?? [];
+  const inside = (areas: readonly ProtectedArea[], block: FoundBlock) => areas.some((area) =>
     block.x >= area.min.x && block.x <= area.max.x && block.y >= area.min.y && block.y <= area.max.y && block.z >= area.min.z && block.z <= area.max.z);
-  const found = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(block));
+  // Her own areas first: the other bots' are read only when a block is left to judge, within the distance of the
+  // farthest one (plan 2026-11-28-sign-claims-a5 T19: a log in another bot's house is not "the nearest").
+  const left = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(own, block));
+  if (left.length === 0) return { nearest: undefined, open: undefined };
+  const at = { x: Math.floor(from.x), z: Math.floor(from.z) };
+  const radius = Math.max(1, Math.ceil(Math.max(...left.map((block) => Math.hypot(block.x - at.x, block.z - at.z)))));
+  const areas = await withPeerAreas(own, context.runtime, from, radius);
+  const found = left.filter((block) => !inside(areas, block));
   return { nearest: found[0], open: found.find((block) => block.situation === undefined) };
 }
 
@@ -312,7 +320,7 @@ interface FreeBlocks {
 
 /** Loaded observations first, otherwise a frontier place with no known height or loaded situation. */
 async function knownBlocks(context: SkillContext, block: string, from: Position): Promise<FreeBlocks> {
-  const loaded = await nearestFree(context, block);
+  const loaded = await nearestFree(context, block, from);
   if (loaded.nearest !== undefined) return loaded;
   // The place get_items would go to: others' claimed places are not offered (it keeps off them unless told to).
   const place = (await knownPlaces(context.runtime, block, from, context.claims ?? []))[0];

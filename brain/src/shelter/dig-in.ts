@@ -2,6 +2,7 @@
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome } from "../body.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import { withPeerAreas } from "../protected-areas.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotSearch } from "./spot.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
@@ -168,7 +169,9 @@ async function reachASpot(context: ShelterContext, act: ShelterAct, search: Spot
 async function findShelter(context: ShelterContext, act: ShelterAct): Promise<ShelterSpot | SkillResult> {
   const status = await context.runtime.status();
   const box = shelterBox(status.position);
-  const search = shelterSpots(await context.runtime.blocksIn(box.min, box.max), status.position, context.areas, occupantsOf(status));
+  // The other bots' areas too (one read per search): a hole dug inside one is refused by the runtime (plan 2026-11-28-sign-claims-a5 T19).
+  const areas = await withPeerAreas(context.areas, context.runtime, status.position);
+  const search = shelterSpots(await context.runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status));
   return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
 }
 

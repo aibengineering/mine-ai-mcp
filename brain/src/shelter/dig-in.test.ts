@@ -693,3 +693,33 @@ test("a stop during the climb out is stopped, not a failed climb", async () => {
   const result = await digShelterFlow(context);
   assert.equal(result.status, "stopped");
 });
+
+/** Another bot's area over the same column: the same box, read through `view_protected_regions` (a peer's row has no id of hers). */
+const BRUNO_COLUMN: ProtectedArea = { ...OWN_COLUMN_PROTECTED, regionId: -1, holder: "Bruno", owner: "Bruno" };
+
+test("another bot's area over the bot's column: the hole is dug beside it", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const { runtime, context, dayIn, calls, onPlace } = rig();
+  runtime.peers = [BRUNO_COLUMN];
+  onPlace(() => dayIn(20));
+  const result = await clock.settle(digShelterFlow(context), 100, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  const [first] = calls("dig");
+  assert.ok(first, "the first dig is made");
+  assert.notDeepEqual([Number(first.x), Number(first.z)], [0, 0]);
+  assert.deepEqual(runtime.peerReads, [{ center: SURFACE, radius: 96 }]);
+});
+
+test("no peer area, or a failed peer read: the first hole is dug at the bot's own column", async () => {
+  for (const failing of [false, true]) {
+    const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+    const { runtime, context, dayIn, calls, onPlace } = rig();
+    if (failing) runtime.peerRegions = async () => { throw new Error("[MCP_CALL_FAILED] view_protected_regions: unknown tool"); };
+    onPlace(() => dayIn(20));
+    const result = await clock.settle(digShelterFlow(context), 100, 20);
+    assert.equal(result.status, "done", detailOf(result));
+    const [first] = calls("dig");
+    assert.ok(first, `the first dig is made (failing read: ${failing})`);
+    assert.deepEqual([Number(first.x), Number(first.z)], [0, 0], `failing read: ${failing}`);
+  }
+});

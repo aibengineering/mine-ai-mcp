@@ -5,6 +5,8 @@ import { skillUsage, stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import type { BotSnapshot, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { peerRegionsInput } from "../runtime-regions.ts";
+import { viewProtectedRegionsInputSchema } from "../../../src/actions/view-protected-regions/contract.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** An explore result without its closing list of how far unseen land is each way. */
@@ -352,4 +354,64 @@ test("the get_items line says it walks to the nearest known places, how many, an
   const usage = skillUsage("get_items", "europe");
   assert.ok(usage.includes("it fetches within 64 blocks, else walks to the nearest places where you saw some (up to 5) and gathers there; when it knows of none, it says so (explore for it); takes minutes"), usage);
   assert.ok(!usage.includes("going there is a go_to step of its own"), usage);
+});
+
+/** Bruno's house of the test below, as another bot's area: read through view_protected_regions (no id of hers). */
+const BRUNO_HOUSE: ProtectedArea = { regionId: -1, holder: "Bruno", label: "small medieval house", owner: "Bruno", min: { x: 36, y: 60, z: -4 }, max: { x: 44, y: 70, z: 4 } };
+
+test("explore names only blocks in no other bot's area: a log in Bruno's house is not the nearest", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.world.set("40,64,0", "oak_log");
+  runtime.world.set("150,64,0", "oak_log");
+  runtime.peers = [BRUNO_HOUSE];
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+  assert.equal(withoutWays(result.status === "done" ? result.detail : ""), "explored east: now 64 blocks east from where you started, at 64 64 0; the nearest oak_log you know of is 86 blocks east, around 150 0: get_items oak_log goes there and gathers it");
+});
+
+test("a failed peer read leaves explore to her own areas: the log in Bruno's house is still named", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.world.set("40,64,0", "oak_log");
+  runtime.world.set("150,64,0", "oak_log");
+  runtime.peers = [BRUNO_HOUSE];
+  runtime.peerRegions = async () => { throw new Error("[MCP_CALL_FAILED] view_protected_regions: unknown tool"); };
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+  assert.match(withoutWays(result.status === "done" ? result.detail : ""), /the nearest oak_log you know of is .* around 40 0:/u);
+});
+
+test("explore with no block of the name in the world reads no peer area", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+  assert.deepEqual(runtime.peerReads, []);
+});
+
+test("explore's peer read is centred on the bot's position, its radius reaches the farthest block (at least 1), and a block in a peer's area is not named", async () => {
+  // Rows: the bot's position, the log, Bruno's box, the radius of the one read, and whether the log is named (outside his box).
+  // 40 40 is 56.6 blocks from 0.9 0.9, so the read reaches 57; 0 0 and 1 1 sit at the bot's own block (radius 1) and one out (radius 2).
+  for (const row of [
+    { at: { x: 0.9, y: 64, z: 0.9 }, block: "40,64,40", box: { min: { x: 40, y: 60, z: 40 }, max: { x: 44, y: 70, z: 44 } }, radius: 57, named: false },
+    { at: { x: 0.5, y: 64, z: 0.5 }, block: "0,63,0", box: { min: { x: 0, y: 60, z: 0 }, max: { x: 0, y: 70, z: 0 } }, radius: 1, named: false },
+    { at: { x: 0.5, y: 64, z: 0.5 }, block: "1,63,1", box: { min: { x: 0, y: 60, z: 0 }, max: { x: 0, y: 70, z: 0 } }, radius: 2, named: true },
+  ]) {
+    const runtime = new FakeRuntime();
+    runtime.walkOnNavigate = true;
+    runtime.snapshot = { ...runtime.snapshot, position: row.at };
+    runtime.world.set(row.block, "oak_log");
+    runtime.peers = [{ regionId: -1, holder: "Bruno", label: "house", owner: "Bruno", ...row.box }];
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const [x, , z] = row.block.split(",");
+    const named = new RegExp(`oak_log you know of is .* around ${x} ${z}:`, "u");
+    if (row.named) assert.match(withoutWays(result.detail ?? ""), named);
+    else assert.doesNotMatch(withoutWays(result.detail ?? ""), named);
+    assert.ok(runtime.peerReads.length >= 1, "the walk reads the peer areas");
+    assert.equal(runtime.peerReads[0]?.radius, row.radius);
+    assert.deepEqual(runtime.peerReads[0]?.center, row.at);
+    for (const { center, radius } of runtime.peerReads) assert.ok(viewProtectedRegionsInputSchema.safeParse(peerRegionsInput(center, radius)).success, `the tool takes radius ${radius}`);
+  }
 });
