@@ -9,7 +9,8 @@ import { recipesFor } from "#src/world/smelting.ts";
 import { billOfMaterials, placeBlueprint, STRUCTURAL_ROLES, type Facing, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
 import { supportGroups, TEMPLATE_REGISTRY_VERSION, validateBlueprint } from "./support.ts";
-import { classicTemplate, familiesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
+import { STAGE_STACKS, classicTemplate, familiesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
+import { stackSizeOf } from "../newest-registry.ts";
 
 const PALETTE = { foundation: "cobblestone", floor: "oak_planks", wall: "oak_planks", pillar: "oak_log", trim: "oak_log", roof: "spruce_planks", window: "glass_pane", door: "oak_door" };
 const KEY = { f: { role: "foundation" }, F: { role: "floor" }, w: { role: "wall" }, p: { role: "pillar", axis: "y" }, r: { role: "roof" }, D: { role: "door" }, _: { role: "air" } };
@@ -257,15 +258,6 @@ function bareTemplate(): Template {
 }
 const cellOf = (role: WorldCell["role"], block: string, x: number, y: number): WorldCell => ({ x, y, z: 0, role, block });
 
-test("a stage over 18 stacks is cut at a batch boundary", () => {
-  // shulker boxes stack to 1: each cell is a stack.
-  const walls = (y: number) => Array.from({ length: 10 }, (_, x) => cellOf("wall", "shulker_box", x, y));
-  const batches = [[cellOf("floor", "oak_planks", 0, 0)], walls(1), walls(2), [cellOf("roof", "spruce_planks", 0, 3), cellOf("roof", "spruce_planks", 1, 3), cellOf("roof", "spruce_planks", 2, 3)], [cellOf("door", "oak_door", 0, 1)]];
-  const stages = stagesOf(bareTemplate(), batches, new Map());
-  assert.deepEqual(stages.map((stage) => stage.name), ["floor", "walls 1/2", "walls 2/2", "roof", "finish"]);
-  assert.deepEqual(stages.map((stage) => [stage.first, stage.last]), [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]]);
-});
-
 test("a stage counts each cell once: the stage bills add up to the house's bill", () => {
   const plan = planTemplate(templateFor("medieval-small")!, site);
   const total = new Map<string, number>();
@@ -273,4 +265,41 @@ test("a stage counts each cell once: the stage bills add up to the house's bill"
   const summed: MaterialCount[] = billOfMaterials([...total].map(([block, count]) => Array.from({ length: count }, (): WorldCell => ({ x: 0, y: 0, z: 0, block, role: "wall" }))).flat());
   assert.deepEqual(summed, plan.bill);
   assert.equal(total.get("cobblestone"), 16);
+});
+
+/** Inventory stacks a bill fills, by the registry's stack sizes (64 when it does not say). */
+const stacksOfBill = (bill: readonly MaterialCount[]) => bill.reduce((sum, { item, count }) => sum + Math.ceil(count / (stackSizeOf(item) ?? 64)), 0);
+/** A stage fits one call's inventory: at most STAGE_STACKS stacks. */
+const fitsStage = (bill: readonly MaterialCount[]) => stacksOfBill(bill) <= STAGE_STACKS;
+
+test("every stage of every shipped template fits in STAGE_STACKS stacks at every facing, and the stage bills add up to the house's bill", () => {
+  const facings: readonly Facing[] = ["north", "south", "east", "west"];
+  for (const template of TEMPLATES.values()) {
+    for (const facing of facings) {
+      const plan = planTemplate(template, { door: { x: 0, y: 64, z: 0 }, facing });
+      const total = new Map<string, number>();
+      for (const stage of plan.stages) {
+        const bill = plan.stageBill(stage);
+        assert.ok(fitsStage(bill), `${template.id} ${facing} ${stage.name}: ${stacksOfBill(bill)} stacks`);
+        for (const { item, count } of bill) total.set(item, (total.get(item) ?? 0) + count);
+      }
+      assert.deepEqual(Object.fromEntries(total), Object.fromEntries(plan.bill.map(({ item, count }) => [item, count])), `${template.id} ${facing}: the stage bills add up to the bill`);
+    }
+  }
+});
+
+test("a stage of exactly STAGE_STACKS stacks stays whole, one stack more is cut at a call boundary", () => {
+  // Shulker boxes stack to 1: each cell is a stack. The walls sit at z 1, beside the door's column (z 0), so no two cells share a place.
+  const walls = (y: number, count: number): WorldCell[] => Array.from({ length: count }, (_, x) => ({ x, y, z: 1, role: "wall", block: "shulker_box" }));
+  const houseOf = (topWalls: number) => [[cellOf("floor", "oak_planks", 0, 0)], walls(1, 9), walls(2, topWalls), [0, 1, 2].map((x) => cellOf("roof", "spruce_planks", x, 3)), [cellOf("door", "oak_door", 0, 1)]];
+  // The far side of the bound (the `<=` of fitsStage): 18 stacks fit, 19 do not.
+  assert.equal(stacksOfBill(billOfMaterials([...walls(1, 9), ...walls(2, 9)])), STAGE_STACKS);
+  assert.ok(fitsStage(billOfMaterials([...walls(1, 9), ...walls(2, 9)])));
+  assert.ok(!fitsStage(billOfMaterials([...walls(1, 9), ...walls(2, 10)])));
+  const at18 = stagesOf(bareTemplate(), houseOf(9), new Map());
+  assert.deepEqual(at18.map((stage) => stage.name), ["floor", "walls", "roof", "finish"]);
+  assert.deepEqual(at18.map((stage) => [stage.first, stage.last]), [[0, 0], [1, 2], [3, 3], [4, 4]]);
+  const at19 = stagesOf(bareTemplate(), houseOf(10), new Map());
+  assert.deepEqual(at19.map((stage) => stage.name), ["floor", "walls 1/2", "walls 2/2", "roof", "finish"]);
+  assert.deepEqual(at19.map((stage) => [stage.first, stage.last]), [[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]]);
 });
