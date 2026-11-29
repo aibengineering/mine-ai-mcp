@@ -14,6 +14,56 @@ function cell(x: number, y: number, z: number, role: Role, extra: Partial<WorldC
 
 const at = (groups: ReturnType<typeof supportGroups>["groups"], x: number, y: number, z: number) => groups.get(`${x},${y},${z}`);
 
+const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]] as const;
+const keyOf = (c: { x: number; y: number; z: number }) => `${c.x},${c.y},${c.z}`;
+
+/**
+ * Returns the cells that do not rest when their call is placed: a cell needs, beside it or below, the ground, a
+ * placeAgainst cell of an earlier call, or a placeAgainst cell of its own call in an earlier round. The ground rule is
+ * a copy of `supportGroups`' (`isGround`); the `unsupported` asserts prove it. The face rule (`faceFits`) is not
+ * copied: any of the six neighbours counts, which is exact for the full cubes these cases use.
+ */
+function restsBeforeIt(batches: readonly (readonly WorldCell[])[]): WorldCell[] {
+  const all = batches.flat();
+  const { groups } = supportGroups(all);
+  const callOf = new Map(batches.flatMap((batch, index) => batch.map((c): [string, number] => [keyOf(c), index])));
+  const byKey = new Map(all.map((c): [string, WorldCell] => [keyOf(c), c]));
+  const lowest = Math.min(...all.map((c) => c.y));
+  const xs = all.map((c) => c.x);
+  const zs = all.map((c) => c.z);
+  const isGround = (x: number, y: number, z: number) =>
+    y === lowest - 1 || (y === lowest && x >= Math.min(...xs) && x <= Math.max(...xs) && z >= Math.min(...zs) && z <= Math.max(...zs) && !byKey.has(keyOf({ x, y, z })));
+  return all.filter((c) => c.block !== "air").filter((c) => {
+    const call = callOf.get(keyOf(c))!;
+    const round = groups.get(keyOf(c))?.round ?? 0;
+    return !NEIGHBOURS.some(([dx, dy, dz]) => {
+      const [x, y, z] = [c.x + dx, c.y + dy, c.z + dz];
+      const support = byKey.get(keyOf({ x, y, z }));
+      if (support === undefined) return isGround(x, y, z);
+      if (support.block === "air" || !placeAgainst(support.block)) return false;
+      const supportCall = callOf.get(keyOf(support))!;
+      return supportCall < call || (supportCall === call && (groups.get(keyOf(support))?.round ?? 0) < round);
+    });
+  });
+}
+
+/** A 3 x 3 ring of stone bricks, twelve layers, the centre unlisted (a hollow tower). */
+const hollowTower = (): WorldCell[] => {
+  const ring: WorldCell[] = [];
+  for (let y = 0; y < 12; y += 1) for (let x = 0; x < 3; x += 1) for (let z = 0; z < 3; z += 1) if (x !== 1 || z !== 1) ring.push(cell(x, y, z, "wall", { block: "stone_bricks" }));
+  return ring;
+};
+
+/** A wall along x 0-6, four layers, with a two-high opening at x 2-4 (the opening is unlisted: leveled ground at layer 0). */
+const archWall = (): WorldCell[] => {
+  const wall: WorldCell[] = [];
+  for (let x = 0; x <= 6; x += 1) for (let y = 0; y <= 3; y += 1) if (!(x >= 2 && x <= 4 && y <= 1)) wall.push(cell(x, y, 0, "wall", { block: "stone_bricks" }));
+  return wall;
+};
+
+/** The `x,y,z` keys of each call, each call sorted: the members a call holds, whatever the order they were listed in. */
+const callSets = (batches: readonly (readonly WorldCell[])[]) => batches.map((batch) => batch.map(keyOf).sort());
+
 test("a floor rests on the ground", () => {
   const { groups, unsupported } = supportGroups([cell(0, 0, 0, "floor"), cell(1, 0, 0, "floor"), cell(0, 0, 1, "floor")]);
   assert.deepEqual(unsupported, []);
@@ -148,6 +198,51 @@ test("a ladder goes after the wall behind its facing, never against the floor un
   assert.deepEqual(supportGroups([...base, ladder(1)]).unsupported.map((c) => c.block), ["ladder"]);
   // A wall on another side is none either.
   assert.equal(supportGroups([...base, cell(1, 1, 1, "wall"), cell(2, 1, 0, "wall"), ladder(1)]).unsupported.length, 1);
+});
+
+test("a hollow tower with no door goes in layer by layer", () => {
+  assert.deepEqual(supportGroups(hollowTower()).unsupported, []);
+  const batches = buildBatches(hollowTower());
+  assert.equal(batches.length, 12);
+  batches.forEach((batch, layer) => {
+    assert.equal(batch.length, 8, `call ${layer}`);
+    assert.ok(batch.every((c) => c.y === layer), `call ${layer} holds only layer ${layer}`);
+  });
+  assert.ok(!batches.flat().some((c) => c.role === "door" || c.role === "air" || c.block === "air"), "no doorway or door call without a door");
+  assert.deepEqual(restsBeforeIt(batches), []);
+});
+
+test("a wall with an arch rests each arch cell beside the ones before it", () => {
+  const cells = archWall();
+  const { groups, unsupported } = supportGroups(cells);
+  assert.deepEqual(unsupported, []);
+  const roundsOf = (y: number) => {
+    const byRound = new Map<number, number[]>();
+    for (let x = 0; x <= 6; x += 1) {
+      const entry = at(groups, x, y, 0);
+      if (entry !== undefined) byRound.set(entry.round, [...(byRound.get(entry.round) ?? []), x]);
+    }
+    return [...byRound.entries()];
+  };
+  assert.deepEqual(roundsOf(2), [[0, [0, 1, 5, 6]], [1, [2, 4]], [2, [3]]]);
+  for (let x = 0; x <= 6; x += 1) assert.equal(at(groups, x, 3, 0)?.round, 0, `layer 3 x ${x} rests on the layer below`);
+  assert.deepEqual(restsBeforeIt(buildBatches(cells)), []);
+});
+
+test("any input order gives the same groups", () => {
+  const cells = archWall();
+  const reversed = [...cells].reverse();
+  const evenFirst = [...cells.filter((_, i) => i % 2 === 0), ...cells.filter((_, i) => i % 2 === 1)];
+  const { groups } = supportGroups(cells);
+  for (const order of [reversed, evenFirst]) {
+    assert.deepEqual(supportGroups(order).groups, groups);
+    assert.deepEqual(callSets(buildBatches(order)), callSets(buildBatches(cells)));
+  }
+});
+
+test("a cell floating beside a door-less tower is unsupported", () => {
+  const floating = cell(4, 6, 1, "wall", { block: "stone_bricks" });
+  assert.deepEqual(supportGroups([...hollowTower(), floating]).unsupported, [floating]);
 });
 
 // ---- validateBlueprint: a 5x5 hut behind a one-row yard, layers[y][z] rows, x along the row ----
