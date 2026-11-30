@@ -42,3 +42,28 @@ test("a claim seen since the last step is in the next decision's input", async (
   assert.deepEqual(reads.map((entry) => entry.self), [persona.username, persona.username]);
   assert.deepEqual(reads[1]?.at, { position: second.position, dimension: second.dimension });
 });
+
+test("the next decision's input holds her own areas and another bot's near her; memory.areas stays hers", async () => {
+  const runtime = new FakeRuntime();
+  const { mind, action } = scriptedMind();
+  const persona = testPersona();
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  const signal = new AbortController().signal;
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  const host: DecideStepHost = {
+    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    settled: async () => {}, laterInput: () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {},
+  };
+  const own = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  memory.areas.push(own);
+  const first = await runtime.status();
+  const { x, y, z } = first.position;
+  runtime.peers = [{ regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: x + 1, y, z: z - 2 }, max: { x: x + 7, y: y + 4, z: z + 2 } }];
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
+  await decideStep(host, work, first);
+  const prompt = (action.requests[0] ?? []).map((turn) => turn.content).join("\n");
+  assert.match(prompt, /"Tom's house" of another bot \(held by "Tom"/u, "the peer area is shown without an id");
+  assert.match(prompt, /#4 the patch/u, "her own area keeps its id");
+  assert.deepEqual(memory.areas, [own], "the skills' list stays her own");
+});

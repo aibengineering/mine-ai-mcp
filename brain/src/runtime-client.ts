@@ -13,7 +13,7 @@ import { snapshotOf } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { placeSignSchema, readSignsSchema, signClaimOfRow, signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
-import { OWN_REGIONS_SQL, peerAreasOfReply, peerRegionsInput, protectedAreaOfRow, regionResultSchema, type AreaOutcome, type AreaRequest, type ProtectedArea } from "./runtime-regions.ts";
+import { ownRegionsSql, peerAreasOfReply, peerRegionsInput, protectedAreaOfRow, regionResultSchema, type AreaOutcome, type AreaRequest, type ProtectedArea } from "./runtime-regions.ts";
 
 export { BodyDown, type BodyRestart } from "./body-down.ts";
 export type { AreaOutcome, AreaRequest, ProtectedArea } from "./runtime-regions.ts";
@@ -568,23 +568,23 @@ export class McpBotRuntime implements BotRuntime {
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
 
-  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>) {}
+  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>, private readonly username: string) {}
 
   /** The tools' input schemas, listed once per session (empty when the listing cannot be read). */
   private toolSchemas: Map<string, unknown> | null = null;
 
-  static async connect(url: string, clientName: string): Promise<McpBotRuntime> {
+  static async connect(url: string, clientName: string, username: string): Promise<McpBotRuntime> {
     const open = async (): Promise<ToolClient> => {
       const client = newToolClient(clientName);
       await client.connect(new StreamableHTTPClientTransport(new URL(url)));
       return client;
     };
-    return new McpBotRuntime(await open(), open);
+    return new McpBotRuntime(await open(), open, username);
   }
 
   /** A runtime client over a given tool client, `reopen` giving the next one after a lost session (tests). */
-  static over(client: ToolClient, reopen: () => Promise<ToolClient> = async () => client): McpBotRuntime {
-    return new McpBotRuntime(client, reopen);
+  static over(client: ToolClient, username: string, reopen: () => Promise<ToolClient> = async () => client): McpBotRuntime {
+    return new McpBotRuntime(client, reopen, username);
   }
 
   async status(): Promise<BotSnapshot> {
@@ -802,7 +802,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectedRegions(): Promise<readonly ProtectedArea[]> {
-    return (await this.queryBotData(OWN_REGIONS_SQL)).map(protectedAreaOfRow);
+    return (await this.queryBotData(ownRegionsSql(this.username))).map(protectedAreaOfRow);
   }
 
   async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {

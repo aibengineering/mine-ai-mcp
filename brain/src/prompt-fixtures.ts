@@ -44,6 +44,14 @@ export function area(regionId: number, east: number, size = 8): ProtectedArea {
   return { regionId, label: `area ${regionId}`, owner: "Steve", min: { x: east, y: 60, z: 0 }, max: { x: east + size, y: 80, z: size } };
 }
 
+/**
+ * Another bot's area as the peer read gives it (regionId -1, no id shown): a label of 40 characters, an owner and a holder
+ * of 16 characters (the longest Minecraft names), the box as `area` makes it.
+ */
+export function peerArea(index: number, east: number, size = 8): ProtectedArea {
+  return { ...area(-1, east, size), label: `peer_area_${index}`.padEnd(40, "x"), owner: "Owner".padEnd(16, "x"), holder: "Holder".padEnd(16, "x") };
+}
+
 /** The sign-claims worst case (spec 2026-11-25-sign-claims D7): the 200 one read brings, owner and four lines of 45 characters. */
 function fullClaims(): SignClaimFact[] {
   const text = (seed: string) => seed.repeat(45);
@@ -194,7 +202,9 @@ function crowdedSnapshotAndAreas() {
     respawn: { kind: "world_spawn", position: { x: 912, y: 64, z: 0 }, distance: 912 },
     lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death") },
   };
-  return { snapshot, areas: Array.from({ length: 30 }, (_, index) => area(index + 1, 30 + index * 50)), places: manyPlaces(), claims: fullClaims() };
+  // Half her own areas, half other bots' (the peer read): the worst case of the list the model reads.
+  const areas = Array.from({ length: 30 }, (_, index) => (index % 2 === 0 ? area(index + 1, 30 + index * 50) : peerArea(index, 30 + index * 50)));
+  return { snapshot, areas, places: manyPlaces(), claims: fullClaims() };
 }
 
 /**

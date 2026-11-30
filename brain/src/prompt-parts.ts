@@ -118,11 +118,21 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
     .map((entry) => entry.area);
 }
 
+/**
+ * Her own area as `#4 the patch (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
+ * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`.
+ */
+function describeAreaForModel(area: ProtectedArea): string {
+  const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
+  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
+  return `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
+}
+
 function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[]): PromptPart {
   const ordered = nearestAreasFirst(snapshot.position, areas);
   const render = (level: number): string => {
     const shown = ordered.slice(0, shownAt(AREAS_SHOWN, level));
-    const described = shown.map((area) => `#${area.regionId} ${area.label} (owner ${area.owner}, ${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`);
+    const described = shown.map(describeAreaForModel);
     const more = andMore(ordered.length - shown.length, ", farther away");
     const list = ordered.length === 0 ? "none" : [...described, ...(more === "" ? [] : [more])].join("; ");
     return `- Protected areas (you never dig or place blocks there): ${list}.`;

@@ -32,7 +32,8 @@ export interface ChatRoutingHost {
   readonly options: AgentOptions;
   readonly history: readonly ChatLine[];
   readonly inbox: Inbox;
-  readonly areas: readonly ProtectedArea[];
+  /** Her own areas and the other bots' near `snapshot` (the list the model reads). */
+  areasToShow(snapshot: BotSnapshot): Promise<readonly ProtectedArea[]>;
   /** Others' sign claims around where `snapshot` stands, read again for this line (the last list when the read fails). */
   refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]>;
   /** Its conversations; null when the brain runs without them. */
@@ -185,7 +186,7 @@ async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: 
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
-      const input: ChatInput = {persona, message: heardMessage, ...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, activity: host.activity(), places: host.knownPlaces(), areas: [...host.areas], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
+      const input: ChatInput = {persona, message: heardMessage, ...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;

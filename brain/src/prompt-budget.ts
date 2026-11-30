@@ -17,7 +17,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // cut back to 6650: the `ignore_claims` clauses left the usage lines, measured 6477 against 6450 at 6600, the first
   // 50-step red (plan 2026-11-25-sign-claims-a2 T10).
   // 6660 for the build line's door clause: +20 characters measured 6505 against 6500 at 6650 (plan 2026-11-28-sign-claims-a5 T22).
-  work: 6660,
+  // 6690 for other bots' areas in the list the model reads (no id, quoted words): the worst case of 15 peer areas measured
+  // 6531 against 6510 at 6660 (plan 2026-11-29-destructive-orders-rest T2 step 6).
+  work: 6690,
   goal: 6000,
   narrate: 6000,
   sign: 6000,

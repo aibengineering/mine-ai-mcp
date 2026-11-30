@@ -35,8 +35,15 @@ export const regionResultSchema = z.object({
   result: z.object({ status: z.string(), error: z.string().optional(), region: areaSchema.nullable().optional() }),
 });
 
-/** Every protected box of the bot's own data, oldest first (read through query_bot_data). */
-export const OWN_REGIONS_SQL = "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions ORDER BY region_id";
+/**
+ * Every protected box this bot created, oldest first (read through query_bot_data). The file is shared by the bots of a
+ * world, so the rows are kept to `created_by_bot_id` = `self`; a name that is not a Minecraft username throws, so
+ * nothing is spliced into the statement unchecked.
+ */
+export function ownRegionsSql(self: string): string {
+  if (!/^[A-Za-z0-9_]{1,16}$/u.test(self)) throw new TypeError(`not a Minecraft username: ${JSON.stringify(self)}`);
+  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
+}
 
 export function protectedAreaOfRow(row: readonly (string | number | null)[]): ProtectedArea {
   return {

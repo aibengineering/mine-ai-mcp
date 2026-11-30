@@ -7,11 +7,15 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import { sameDimensionSql } from "./bot-data-sql.ts";
+import { everyArea } from "./protected-areas.ts";
 import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+/** A runtime over a stub client, as the bot Ayla: every test here names her, the rows and areas it reads are hers. */
+const runtimeOver = (client: ToolClient, reopen?: () => Promise<ToolClient>): McpBotRuntime => McpBotRuntime.over(client, "Ayla", reopen);
 
 test("readSigns parses four lines a side and preserves unknown text", async () => {
   const position = { x: 3, y: 64, z: -2 };
@@ -24,12 +28,12 @@ test("readSigns parses four lines a side and preserves unknown text", async () =
         return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", signs: [reading] } } } } };
       }, close: async () => {},
     };
-    assert.deepEqual(await McpBotRuntime.over(client).readSigns(position), [reading]);
+    assert.deepEqual(await runtimeOver(client).readSigns(position), [reading]);
   }
   for (const length of [3, 5]) for (const side of ["front", "back"]) {
     const reading = { position, block: "oak_sign", known: true, front: ["", "", "", ""], back: ["", "", "", ""], [side]: Array(length).fill("") };
     const client: ToolClient = { callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: { status: "succeeded", signs: [reading] } } } } }), close: async () => {} };
-    await assert.rejects(McpBotRuntime.over(client).readSigns(position));
+    await assert.rejects(runtimeOver(client).readSigns(position));
   }
 });
 
@@ -45,7 +49,7 @@ test("peerRegions calls view_protected_regions with a floored center, the radius
       return { structuredContent: { response: { format: "json", data: { result: answer } } } };
     }, close: async () => {},
   };
-  const areas = await McpBotRuntime.over(client).peerRegions({ x: 0.5, y: 64, z: -3.7 }, 96);
+  const areas = await runtimeOver(client).peerRegions({ x: 0.5, y: 64, z: -3.7 }, 96);
   assert.deepEqual(sent.map(({ x, y, z, radius, peers_only }) => ({ x, y, z, radius, peers_only })), [{ x: 0, y: 64, z: -4, radius: 96, peers_only: true }]);
   assert.deepEqual(areas, [{ regionId: -1, holder: "Bruno", label: "small rustic house", owner: "Tester", min: row.min, max: row.max }]);
 });
@@ -83,7 +87,7 @@ test("itemFamily parses members", async () => {
     },
     close: async () => {},
   };
-  assert.deepEqual(await McpBotRuntime.over(client).itemFamily("sign"), ["oak_sign", "spruce_sign"]);
+  assert.deepEqual(await runtimeOver(client).itemFamily("sign"), ["oak_sign", "spruce_sign"]);
   assert.equal((request as { name: string }).name, "view_item_family");
   assert.equal((request as { arguments: { family: string } }).arguments.family, "sign");
 });
@@ -99,7 +103,7 @@ test("drop sources preserve planted seeds, wild sources and replies from an olde
       expected: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }, { block: "grass", chance: 0.1, planted: false }] },
     { sources: [{ block: "wheat", chance: 1, planted: true }], expected: [{ block: "wheat", chance: 1, planted: true }] },
   ]) {
-    assert.deepEqual((await McpBotRuntime.over(dropsClient(sources)).blockSources(["wheat"]))["wheat"], expected);
+    assert.deepEqual((await runtimeOver(dropsClient(sources)).blockSources(["wheat"]))["wheat"], expected);
   }
 });
 
@@ -120,7 +124,7 @@ test("box kinds preserve new runtime facts and the exact shape of older replies"
     { kinds: { dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null } },
       expected: { dirt: { tool: "shovel", solid: true, fullCube: true, harvest: null } } },
   ]) {
-    const area = await McpBotRuntime.over(boxClient(kinds)).blocksIn({ x: 0, y: 64, z: 0 }, { x: 1, y: 64, z: 0 });
+    const area = await runtimeOver(boxClient(kinds)).blocksIn({ x: 0, y: 64, z: 0 }, { x: 1, y: 64, z: 0 });
     assert.deepEqual(area.kinds, expected);
   }
 });
@@ -144,7 +148,7 @@ test("cellsAt reads the exact cells and says per cell whether it holds water and
     { x: 0, y: 61, z: 0, name: "dirt", shape: "solid" },
     { x: 2, y: 61, z: 0, name: "unloaded", shape: "open" },
   ]);
-  const cells = await McpBotRuntime.over(client).cellsAt([{ x: 0, y: 61, z: 0 }, { x: 1, y: 61, z: 0 }, { x: 2, y: 61, z: 0 }]);
+  const cells = await runtimeOver(client).cellsAt([{ x: 0, y: 61, z: 0 }, { x: 1, y: 61, z: 0 }, { x: 2, y: 61, z: 0 }]);
   assert.deepEqual(cells, [
     { name: "dirt", holdsWater: false, loaded: true },
     { name: "oak_stairs", holdsWater: true, loaded: true },
@@ -154,7 +158,7 @@ test("cellsAt reads the exact cells and says per cell whether it holds water and
 });
 
 test("cellsAt: a cell the runtime does not answer is not loaded", async () => {
-  const cells = await McpBotRuntime.over(cellsClient([])).cellsAt([{ x: 0, y: 61, z: 0 }]);
+  const cells = await runtimeOver(cellsClient([])).cellsAt([{ x: 0, y: 61, z: 0 }]);
   assert.deepEqual(cells, [{ name: "unloaded", holdsWater: false, loaded: false }]);
 });
 
@@ -164,12 +168,12 @@ function craftingClient(plan: Record<string, unknown>): ToolClient {
 }
 
 test("craftingNeeds reads the carried materials the plan takes, intermediates included (plan 2026-11-12-house-build-fixes Task 4)", async () => {
-  const runtime = McpBotRuntime.over(craftingClient({ status: "ready", missingMaterials: [], carriedMaterials: [{ item: "packed_mud", count: 16 }] }));
+  const runtime = runtimeOver(craftingClient({ status: "ready", missingMaterials: [], carriedMaterials: [{ item: "packed_mud", count: 16 }] }));
   assert.deepEqual((await runtime.craftingNeeds([{ item: "mud_bricks", count: 16 }])).carried, [{ item: "packed_mud", count: 16 }]);
 });
 
 test("craftingNeeds from a runtime that lists no carried materials answers none", async () => {
-  const runtime = McpBotRuntime.over(craftingClient({ status: "missing_materials", missingMaterials: [{ item: "mud", count: 16 }] }));
+  const runtime = runtimeOver(craftingClient({ status: "missing_materials", missingMaterials: [{ item: "mud", count: 16 }] }));
   const needs = await runtime.craftingNeeds([{ item: "mud_bricks", count: 16 }]);
   assert.deepEqual(needs.carried, []);
   assert.deepEqual(needs.missing, [{ item: "mud", count: 16 }]);
@@ -197,7 +201,7 @@ test("findBlocks carries under-water and roofed situations and leaves an open en
     callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: { blocks: { box: null, find: [{ listed }] } } } } } }),
     close: async () => {},
   };
-  assert.deepEqual(await McpBotRuntime.over(client).findBlocks("oak_log", 8), listed);
+  assert.deepEqual(await runtimeOver(client).findBlocks("oak_log", 8), listed);
 });
 
 // check-reads: src/bot-data/bot-data.sql
@@ -207,7 +211,7 @@ const lost = () => Promise.reject(new Error("Streamable HTTP error: 404 session 
 test("a call that met a lost session reconnects and fails as a restarted body; the next call goes through the new client", async () => {
   const old = sessionClient([lost]);
   const fresh = sessionClient([async () => dropsReply()]);
-  const runtime = McpBotRuntime.over(old, async () => fresh);
+  const runtime = runtimeOver(old, async () => fresh);
   await assert.rejects(runtime.blockSources(["wheat"]), /^Error: \[BODY_RESTARTED\] the body restarted: view_block_drops was not done/u);
   assert.equal(old.closed, true);
   assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
@@ -220,7 +224,7 @@ test("a failed reconnect preserves the original session or connection error, the
     { error: new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }), expected: /fetch failed/u },
   ]) {
     let attempts = 0;
-    const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(error)]), async () => {
+    const runtime = runtimeOver(sessionClient([() => Promise.reject(error)]), async () => {
       if (++attempts === 1) throw new Error("connection refused");
       return sessionClient([async () => dropsReply()]);
     });
@@ -232,13 +236,13 @@ test("a failed reconnect preserves the original session or connection error, the
 
 test("a reply that names an unresponsive or exited runtime is a lost body too", async () => {
   const text = "[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent";
-  const runtime = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text }] })]), async () => sessionClient([]));
+  const runtime = runtimeOver(sessionClient([async () => ({ isError: true, content: [{ type: "text", text }] })]), async () => sessionClient([]));
   await assert.rejects(runtime.blockSources(["wheat"]), /\[BODY_RESTARTED\]/u);
 });
 
 test("a tool failure the runtime answered never reconnects", async () => {
   let reconnects = 0;
-  const runtime = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: "invalid input" }] })]), async () => {
+  const runtime = runtimeOver(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: "invalid input" }] })]), async () => {
     reconnects++;
     return sessionClient([]);
   });
@@ -249,7 +253,7 @@ test("a tool failure the runtime answered never reconnects", async () => {
 test("only a gone session, a lost connection or a killed runtime reconnects; other thrown errors are rethrown", async () => {
   const lostWith = async (error: Error): Promise<{ message: string; reopened: number }> => {
     let reopened = 0;
-    const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(error)]), async () => {
+    const runtime = runtimeOver(sessionClient([() => Promise.reject(error)]), async () => {
       reopened++;
       return sessionClient([]);
     });
@@ -274,7 +278,7 @@ const restartAt = (attempt: number) => ({ at: "2026-11-08T10:00:30.000Z", attemp
 const thrownBy = (promise: Promise<unknown>): Promise<unknown> => promise.then(() => null, (thrown: unknown) => thrown);
 
 test("a reconnect refused by the supervisor throws BodyDown with the latest restart time", async () => {
-  const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(supervisorFailure(restartAt(1)))]), async () => {
+  const runtime = runtimeOver(sessionClient([() => Promise.reject(supervisorFailure(restartAt(1)))]), async () => {
     throw supervisorFailure(restartAt(2));
   });
   const error = await thrownBy(runtime.blockSources(["wheat"]));
@@ -285,7 +289,7 @@ test("a reconnect refused by the supervisor throws BodyDown with the latest rest
 
 for (const [name, restart] of [["a supervisor that gave up", null], ["an older host without restart data", undefined]] as const) {
   test(`${name} gives BodyDown with no restart`, async () => {
-    const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(supervisorFailure(restart))]), async () => {
+    const runtime = runtimeOver(sessionClient([() => Promise.reject(supervisorFailure(restart))]), async () => {
       throw supervisorFailure(restart);
     });
     const error = await thrownBy(runtime.blockSources(["wheat"]));
@@ -295,7 +299,7 @@ for (const [name, restart] of [["a supervisor that gave up", null], ["an older h
 }
 
 test("a reconnect refused by the network keeps the supervisor's earlier failure", async () => {
-  const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(supervisorFailure(restartAt(1)))]), async () => {
+  const runtime = runtimeOver(sessionClient([() => Promise.reject(supervisorFailure(restartAt(1)))]), async () => {
     throw new Error("connection refused");
   });
   const error = await thrownBy(runtime.blockSources(["wheat"]));
@@ -306,7 +310,7 @@ test("a reconnect refused by the network keeps the supervisor's earlier failure"
 test("a restart the supervisor could not spawn answers BodyDown with no restart, without reopening the session", async () => {
   let reopened = 0;
   const failed = new McpError(ErrorCode.InternalError, "[RUNTIME_RESTART_FAILED] spawn failed", { code: "RUNTIME_RESTART_FAILED" });
-  const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(failed)]), async () => {
+  const runtime = runtimeOver(sessionClient([() => Promise.reject(failed)]), async () => {
     reopened++;
     return sessionClient([]);
   });
@@ -317,7 +321,7 @@ test("a restart the supervisor could not spawn answers BodyDown with no restart,
 });
 
 test("a 503 while the supervisor starts the body stays a plain error", async () => {
-  const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(new StreamableHTTPError(503, "starting"))]), async () => sessionClient([]));
+  const runtime = runtimeOver(sessionClient([() => Promise.reject(new StreamableHTTPError(503, "starting"))]), async () => sessionClient([]));
   const error = await thrownBy(runtime.blockSources(["wheat"]));
   assert.ok(error instanceof Error && !(error instanceof BodyDown));
 });
@@ -332,7 +336,7 @@ test("a rationale longer than the contract's 200 characters is cut before it is 
     },
     close: async () => {},
   };
-  const runtime = McpBotRuntime.over(client);
+  const runtime = runtimeOver(client);
   await runtime.submit("craft_item", {}, "x".repeat(300), 1000).catch(() => undefined); // the empty reply is not a state; only what was sent counts
   assert.equal((sent[0]?.["rationale"] as string).length, 200);
   await runtime.submit("craft_item", {}, "short", 1000).catch(() => undefined); // the empty reply is not a state; only what was sent counts
@@ -349,7 +353,7 @@ test("the values a tool's input property accepts are read from the tool's schema
     },
     close: async () => {},
   };
-  const runtime = McpBotRuntime.over(client);
+  const runtime = runtimeOver(client);
   assert.deepEqual(await runtime.toolEnum("use_bucket", "liquid"), ["water", "lava"]);
   assert.deepEqual(await runtime.toolEnum("use_bucket", "action"), [], "a property with no enum");
   assert.deepEqual(await runtime.toolEnum("use_bucket", "nothing"), [], "an unknown property");
@@ -358,7 +362,7 @@ test("the values a tool's input property accepts are read from the tool's schema
 });
 
 test("a client that cannot list its tools gives no values", async () => {
-  const runtime = McpBotRuntime.over({ callTool: async () => ({}), close: async () => {} });
+  const runtime = runtimeOver({ callTool: async () => ({}), close: async () => {} });
   assert.deepEqual(await runtime.toolEnum("use_bucket", "liquid"), []);
 });
 
@@ -376,7 +380,7 @@ test("an unreadable tool listing is asked for once and logged once, not on every
   const warnings: string[] = [];
   const warn = mock.method(console, "warn", (line: string) => { warnings.push(line); });
   try {
-    const runtime = McpBotRuntime.over(client);
+    const runtime = runtimeOver(client);
     assert.deepEqual(await runtime.toolEnum("use_bucket", "liquid"), []);
     assert.deepEqual(await runtime.toolEnum("use_bucket", "liquid"), []);
     assert.equal(listed, 1);
@@ -404,7 +408,7 @@ const AT = { x: 8, y: 64, z: 0 };
 test("knownContainers reads the rows of a real Minecraft username (letters, digits, underscore, 1-16)", async () => {
   // Review 2026-10-18 #4: the check was /^w{1,16}$/ (the letter w), so every real name got [] and the chest deposit never ran live.
   const client = queryClient([[10, 64, -3, "chest", 27, 4]]);
-  const runtime = McpBotRuntime.over(client);
+  const runtime = runtimeOver(client);
   for (const owner of ["Tester", "Dirk_77", "a", "x".repeat(16)]) {
     assert.deepEqual(await runtime.knownContainers(owner, AT, 32, "overworld"), [{ x: 10, y: 64, z: -3, blockName: "chest", slotCount: 27, usedSlots: 4 }], owner);
   }
@@ -412,7 +416,7 @@ test("knownContainers reads the rows of a real Minecraft username (letters, digi
 
 test("knownContainers refuses a name or a dimension that could break the SQL literal, without querying", async () => {
   const client = queryClient([[10, 64, -3, "chest", 27, 4]]);
-  const runtime = McpBotRuntime.over(client);
+  const runtime = runtimeOver(client);
   for (const owner of ["O'Neil", "x'; DROP TABLE observed_containers; --", "", "x".repeat(17), "two words", "a\"b", "a\b"]) {
     assert.deepEqual(await runtime.knownContainers(owner, AT, 32, "overworld"), [], JSON.stringify(owner));
   }
@@ -436,7 +440,7 @@ function statusClient(situation: Record<string, unknown>, survivalPolicy?: Recor
 
 test("status rejects malformed optional cover reports from a newer runtime", async () => {
   const at = { x: 4, y: 64, z: 0 };
-  await assert.rejects(McpBotRuntime.over(statusClient({ navigation: { coverExit: { at, plannedAt: "now", reached: "yes" } } })).status());
+  await assert.rejects(runtimeOver(statusClient({ navigation: { coverExit: { at, plannedAt: "now", reached: "yes" } } })).status());
 });
 
 function policyClient(): ToolClient & { readonly calls: { readonly name: string; readonly arguments: Record<string, unknown> }[] } {
@@ -454,7 +458,7 @@ function policyClient(): ToolClient & { readonly calls: { readonly name: string;
 test("setReportOpenSky sends navigation.report_open_sky with the revision it read (plan 2026-11-07-p4-05a-shelter T9a)", async () => {
   for (const [on, revision] of [[true, "r7"], [false, "r8"]] as const) {
     const client = policyClient();
-    assert.equal(await McpBotRuntime.over(client).setReportOpenSky(on, revision), true);
+    assert.equal(await runtimeOver(client).setReportOpenSky(on, revision), true);
     assert.equal(client.calls.length, 1);
     assert.equal(client.calls[0]!.name, "set_survival_policy");
     assert.equal(client.calls[0]!.arguments.expected_revision, revision);
@@ -466,7 +470,7 @@ test("status reads coverExit and the policy's reportOpenSky (plan 2026-11-07-p4-
   const exit = { at: { x: 6, y: -60, z: 512 }, plannedAt: "2026-11-09T00:00:00.000Z", reached: true };
   for (const [reportOpenSky, navExit] of [[true, exit], [false, null]] as const) {
     const policy = { revision: "r3", effective: { navigation: { dig_straight_down: false, scaffold_blocks: ["cobblestone"], report_open_sky: reportOpenSky } } };
-    const status = await McpBotRuntime.over(statusClient({ navigation: { coverExit: navExit } }, policy)).status();
+    const status = await runtimeOver(statusClient({ navigation: { coverExit: navExit } }, policy)).status();
     assert.deepEqual(status.coverExit, navExit);
     assert.deepEqual(status.policy, { revision: "r3", digStraightDown: false, scaffoldBlocks: ["cobblestone"], reportOpenSky });
   }
@@ -479,30 +483,30 @@ test("status reads the condition facts", async () => {
   const combat = { melee: "iron_sword", bow: "bow", arrows: 12, shield: "shield" };
   const respawn = { kind: "bed", position: { x: 100, y: 64, z: 0 }, distance: null };
   const burn = { ticks: 70, hp: 3 };
-  const result = await McpBotRuntime.over(statusClient({ vitals: { health: 6.5, food: 8, saturation: 0.5, armour: 7, armourToughness: 8, burn }, armourWorn: worn, armourCarried: carried, light, combat, respawn })).status();
+  const result = await runtimeOver(statusClient({ vitals: { health: 6.5, food: 8, saturation: 0.5, armour: 7, armourToughness: 8, burn }, armourWorn: worn, armourCarried: carried, light, combat, respawn })).status();
   assert.deepEqual({ saturation: result.saturation, armourPoints: result.armourPoints, armourToughness: result.armourToughness, burn: result.burn, armour: result.armour, light: result.light, combat: result.combat, respawn: result.respawn }, { saturation: 0.5, armourPoints: 7, armourToughness: 8, burn, armour: { worn, carried }, light, combat, respawn });
 });
 
 test("status retains gear exposure and accepts older combat readouts without it", async () => {
   const combat = { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" };
-  const current = await McpBotRuntime.over(statusClient({ combat: { ...combat, exposure: 0.53 } })).status();
+  const current = await runtimeOver(statusClient({ combat: { ...combat, exposure: 0.53 } })).status();
   assert.equal(current.combat?.exposure, 0.53);
-  const older = await McpBotRuntime.over(statusClient({ combat })).status();
+  const older = await runtimeOver(statusClient({ combat })).status();
   assert.equal(older.combat?.exposure, undefined);
 });
 
 test("status accepts last wake and world spawn respawn records", async () => {
   for (const kind of ["last_wake", "world_spawn"] as const) {
     const respawn = { kind, position: { x: 1, y: 64, z: 2 }, distance: 12.4 };
-    assert.deepEqual((await McpBotRuntime.over(statusClient({ respawn })).status()).respawn, respawn);
+    assert.deepEqual((await runtimeOver(statusClient({ respawn })).status()).respawn, respawn);
   }
 });
 
 test("an older view_status parses; nullable condition facts stay unknown", async () => {
-  const older = await McpBotRuntime.over(statusClient({})).status();
+  const older = await runtimeOver(statusClient({})).status();
   assert.equal(older.position.y, 64);
   for (const field of ["saturation", "armourPoints", "armourToughness", "burn", "armour", "light", "combat", "respawn"]) assert.equal(field in older, false, field);
-  const unknown = await McpBotRuntime.over(statusClient({ vitals: { health: 20, food: 20, armour: null, armourToughness: null, burn: null }, armourWorn: null, armourCarried: null, light: null, combat: null, respawn: null })).status();
+  const unknown = await runtimeOver(statusClient({ vitals: { health: 20, food: 20, armour: null, armourToughness: null, burn: null }, armourWorn: null, armourCarried: null, light: null, combat: null, respawn: null })).status();
   assert.equal(unknown.armourPoints, null);
   assert.equal(unknown.armourToughness, null);
   assert.equal(unknown.burn, null);
@@ -511,7 +515,7 @@ test("an older view_status parses; nullable condition facts stay unknown", async
   assert.equal(unknown.light, undefined);
   assert.equal(unknown.combat, undefined);
   // An older view_status without coverExit or report_open_sky: both stay unset (plan 2026-11-07-p4-05a-shelter T9a).
-  const olderPolicy = await McpBotRuntime.over(statusClient({}, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
+  const olderPolicy = await runtimeOver(statusClient({}, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
   assert.equal("coverExit" in olderPolicy, false);
   assert.equal(olderPolicy.policy?.revision, "r1");
   assert.equal("reportOpenSky" in (olderPolicy.policy ?? {}), false);
@@ -521,15 +525,15 @@ test("status reads time of day, sleeping, vehicle and footing; an older status w
   // 12100 is day; the night (12542) is 442 ticks, 0.4 minutes, on (`src/world/daylight.ts:11-12,37-38`).
   const clock = { phase: "day", minutesUntilChange: 0.4, timeOfDay: 12100, sleeping: false };
   const position = { x: 0, y: 64, z: 0, onGround: false, inWater: true, inLava: null };
-  const status = await McpBotRuntime.over(statusClient({ clock, vehicle: { name: "oak_boat", id: 7 }, position })).status();
+  const status = await runtimeOver(statusClient({ clock, vehicle: { name: "oak_boat", id: 7 }, position })).status();
   assert.deepEqual(status.clock, clock);
   assert.deepEqual(status.vehicle, { name: "oak_boat" });
   assert.deepEqual(status.footing, { onGround: false, inWater: true, inLava: null });
   assert.deepEqual(status.position, { x: 0, y: 64, z: 0 }, "position keeps x, y and z only");
-  const onLand = await McpBotRuntime.over(statusClient({ vehicle: null, position: { x: 0, y: 64, z: 0, onGround: true, inWater: false } })).status();
+  const onLand = await runtimeOver(statusClient({ vehicle: null, position: { x: 0, y: 64, z: 0, onGround: true, inWater: false } })).status();
   assert.equal(onLand.vehicle, null, "no vehicle is null, not unset");
   assert.deepEqual(onLand.footing, { onGround: true, inWater: false, inLava: null }, "inLava defaults to null");
-  const older = await McpBotRuntime.over(statusClient({ clock: { phase: "day", minutesUntilChange: 9 } }, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
+  const older = await runtimeOver(statusClient({ clock: { phase: "day", minutesUntilChange: 9 } }, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
   assert.deepEqual(older.clock, { phase: "day", minutesUntilChange: 9 });
   for (const field of ["vehicle", "footing"]) assert.equal(field in older, false, field);
   assert.equal("criticalHealth" in (older.policy ?? {}), false);
@@ -538,32 +542,32 @@ test("status reads time of day, sleeping, vehicle and footing; an older status w
 
 test("status reads the effective critical health (plan 2026-11-15-p4-18-night-reflex-l2 T1)", async () => {
   const policy = { revision: "r4", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] }, combat: { critical_health: 12 } } };
-  assert.equal((await McpBotRuntime.over(statusClient({}, policy)).status()).policy?.criticalHealth, 12);
+  assert.equal((await runtimeOver(statusClient({}, policy)).status()).policy?.criticalHealth, 12);
 });
 
 test("families parse from the runtime's stacks; a runtime that sends none means empty", async () => {
   const stacks = [{ name: "diamond_sword", count: 1, families: ["sword"] }, { name: "cobblestone", count: 3 }];
-  const status = await McpBotRuntime.over(statusClient({ inventory: { stacks } })).status();
+  const status = await runtimeOver(statusClient({ inventory: { stacks } })).status();
   assert.deepEqual(status.inventory.map(({ name, families }) => [name, families]), [["diamond_sword", ["sword"]], ["cobblestone", []]]);
 });
 
 test("status carries the dimension view_status names; a runtime that names none is the overworld", async () => {
-  assert.equal((await McpBotRuntime.over(statusClient({ dimension: "the_nether" })).status()).dimension, "the_nether");
-  assert.equal((await McpBotRuntime.over(statusClient({})).status()).dimension, "minecraft:overworld");
+  assert.equal((await runtimeOver(statusClient({ dimension: "the_nether" })).status()).dimension, "the_nether");
+  assert.equal((await runtimeOver(statusClient({})).status()).dimension, "minecraft:overworld");
 });
 
 test("status carries view_status's lastDeath with its age; null stays null; a runtime that sends none leaves it unset (plan 2026-11-07-p4-02c T2)", async () => {
   const lastDeath = { dimension: "overworld", position: { x: 1, y: 70, z: -2 }, observedAt: "2026-11-07T10:00:00.000Z", cause: "Zombie" };
-  const died = await McpBotRuntime.over(statusClient({ observedAt: "2026-11-07T10:07:30.000Z", lastDeath })).status();
+  const died = await runtimeOver(statusClient({ observedAt: "2026-11-07T10:07:30.000Z", lastDeath })).status();
   assert.deepEqual(died.lastDeath, { ...lastDeath, minutesAgo: 7 });
-  assert.equal((await McpBotRuntime.over(statusClient({ lastDeath: null })).status()).lastDeath, null);
-  const older = await McpBotRuntime.over(statusClient({})).status();
+  assert.equal((await runtimeOver(statusClient({ lastDeath: null })).status()).lastDeath, null);
+  const older = await runtimeOver(statusClient({})).status();
   assert.equal("lastDeath" in older, false, "no key: the death watch stays off");
 });
 
 test("knownContainers' SQL runs on the real bot-data schema: placed, never opened, another bot's, opened only, in an own region, other dimension", async () => {
   // A stub `call` cannot see a typo in the SQL (review 2026-10-18 #4: a regex typo passed every test and killed the deposit live).
-  const { database, runtime } = botDataClient();
+  const { database, runtime } = botDataClient("Tester");
   const placed =(dimension: string, x: number, bot: string, block = "chest") => database.prepare("INSERT INTO placed_containers VALUES (?, ?, ?, 64, 0, ?, ?, 'now')").run(`${dimension}|${x}|64|0`, dimension, x, block, bot);
   const opened = (dimension: string, x: number, used: number) => database.prepare("INSERT INTO observed_containers VALUES (?, ?, ?, 64, 0, 'chest', 27, ?, 'Tester', 'now')").run(`${dimension}|${x}|64|0`, dimension, x, JSON.stringify(Array.from({ length: used }, () => ({}))));
   placed("minecraft:overworld", 10, "Tester");
@@ -591,7 +595,7 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
 });
 
 /** A bot-data file in memory on the real schema, and a client whose `query_bot_data` runs each statement on it. */
-function botDataClient(): { readonly database: DatabaseSync; readonly runtime: McpBotRuntime } {
+function botDataClient(username: string): { readonly database: DatabaseSync; readonly runtime: McpBotRuntime } {
   const database = new DatabaseSync(":memory:");
   database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
   const client: ToolClient = {
@@ -601,8 +605,24 @@ function botDataClient(): { readonly database: DatabaseSync; readonly runtime: M
     },
     close: async () => {},
   };
-  return { database, runtime: McpBotRuntime.over(client) };
+  return { database, runtime: McpBotRuntime.over(client, username) };
 }
+
+test("protectedRegions: a client connected as Ayla reads only the boxes she created", async () => {
+  const { database, runtime } = botDataClient("Ayla");
+  database.prepare("INSERT INTO protected_regions VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
+  database.prepare("INSERT INTO protected_regions VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
+  const areas = await runtime.protectedRegions();
+  assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
+});
+
+test("a build, level or farm step's area read uses the bot's name: everyArea keeps Ayla's rows only", async () => {
+  const { database, runtime } = botDataClient("Ayla");
+  database.prepare("INSERT INTO protected_regions VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
+  database.prepare("INSERT INTO protected_regions VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
+  const areas = await everyArea(runtime, { x: 0, y: 64, z: 0 });
+  assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
+});
 
 /** A sign at `x 65 0` with its claim, a 5-wide box centred `x 0` (as `recordSignAndClaim` writes them). */
 function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number }): void {
@@ -617,7 +637,7 @@ function storeClaim(database: DatabaseSync, claim: { readonly owner: string; rea
 const OVERWORLD_ORIGIN = { position: { x: 0.5, y: 64, z: 0.5 }, dimension: "overworld" };
 
 test("signClaims: own computed in SQL: the reader's name on line 1 in any case, or a sign it placed, is left out", async () => {
-  const { database, runtime } = botDataClient();
+  const { database, runtime } = botDataClient("Tester");
   storeClaim(database, { owner: "Tom", x: 30 });
   storeClaim(database, { owner: "tester", x: 10 });
   storeClaim(database, { owner: "Mira", x: 12, placedBy: "Tester" });
@@ -630,7 +650,7 @@ test("signClaims: own computed in SQL: the reader's name on line 1 in any case, 
 });
 
 test("signClaims: other dimensions left out, either spelling of this one read", async () => {
-  const { database, runtime } = botDataClient();
+  const { database, runtime } = botDataClient("Tester");
   storeClaim(database, { owner: "Tom", x: 30 });
   storeClaim(database, { owner: "Tom", x: 40, dimension: "minecraft:overworld" });
   storeClaim(database, { owner: "Tom", x: 20, dimension: "the_nether" });
@@ -639,7 +659,7 @@ test("signClaims: other dimensions left out, either spelling of this one read", 
 });
 
 test("signClaims: the 200 read are the nearest box centres, nearest first", async () => {
-  const { database, runtime } = botDataClient();
+  const { database, runtime } = botDataClient("Tester");
   // 250 claims 4 apart, stored far first: x 1000, 996, ... 4; the reader stands at x 300.
   for (let index = 0; index < 250; index += 1) storeClaim(database, { owner: "Tom", x: 1000 - 4 * index });
   const at = { position: { x: 300, y: 64, z: 0 }, dimension: "overworld" };
@@ -652,7 +672,7 @@ test("signClaims: the 200 read are the nearest box centres, nearest first", asyn
 });
 
 test("signClaims: a name or a dimension with a quote is escaped, never breaks or widens the SQL", async () => {
-  const { database, runtime } = botDataClient();
+  const { database, runtime } = botDataClient("Tester");
   storeClaim(database, { owner: "O'Neil", x: 30 });
   storeClaim(database, { owner: "Tom", x: 40 });
   assert.deepEqual((await runtime.signClaims("O'Neil", OVERWORLD_ORIGIN)).map(({ owner }) => owner), ["Tom"]);
@@ -682,7 +702,7 @@ const FAR = { x: 200, y: 64, z: 0 };
 test("the six frontier-map queries ask the dimension the bot is in, never a literal overworld (T6 of the review #8 pattern)", async () => {
   for (const [dimension, bare] of [["the_nether", "the_nether"], ["minecraft:overworld", "overworld"], ["overworld", "overworld"]] as const) {
     const client = worldClient(dimension, () => []);
-    const runtime = McpBotRuntime.over(client);
+    const runtime = runtimeOver(client);
     await runtime.seenAt("oak_log", ORIGIN, 64);
     await runtime.seenPlaces("oak_log", ORIGIN, 64, 3);
     await runtime.waterAlong(ORIGIN, FAR);
@@ -699,7 +719,7 @@ test("the six frontier-map queries ask the dimension the bot is in, never a lite
 });
 
 test("seenPlaces names the dimension the places are in", async () => {
-  const runtime = McpBotRuntime.over(worldClient("the_nether", () => [[24, 8]]));
+  const runtime = runtimeOver(worldClient("the_nether", () => [[24, 8]]));
   assert.deepEqual(await runtime.seenPlaces("nether_quartz_ore", ORIGIN, 0, 3), [{ dimension: "the_nether", x: 24, z: 8 }]);
 });
 
@@ -727,7 +747,7 @@ test("the frontier-map queries run on the real bot-data schema, each in the dime
   world.close();
   database.prepare("ATTACH DATABASE ? AS world").run(`file:${worldFile}?mode=ro`);
   database.exec(sql("frontier-views.sql"));
-  const asked = (dimension: string) => McpBotRuntime.over(worldClient(dimension, (sql) => database.prepare(sql).all().map((row) => Object.values(row).map((cell) => (typeof cell === "bigint" ? Number(cell) : (cell as string | number | null))))));
+  const asked = (dimension: string) => runtimeOver(worldClient(dimension, (sql) => database.prepare(sql).all().map((row) => Object.values(row).map((cell) => (typeof cell === "bigint" ? Number(cell) : (cell as string | number | null))))));
   const overworld = asked("minecraft:overworld");
   assert.equal(await overworld.chunkWater({ x: 88, y: -20, z: 8 }), 0.9);
   assert.equal(await overworld.chunkWater(ORIGIN), null, "no explored chunk is unknown, not dry");
@@ -768,7 +788,7 @@ test("readEvents returns messages and hurts in one pass, reading on while events
     { events: [{ type: "player_message", payload: said }, { type: "hurt_by", payload: { attacker: "Theo", direct: null, at: 5 } }], remainingEventCount: 1 },
     { events: [{ type: "hurt_by", payload: { attacker: "Ayla", direct: "arrow", at: 9 } }, { type: "player_message", payload: { ...said, direction: "outgoing" } }], remainingEventCount: 0 },
   ]);
-  const { messages, hurts } = await McpBotRuntime.over(client).readEvents();
+  const { messages, hurts } = await runtimeOver(client).readEvents();
   assert.deepEqual(messages.map((m) => m.message), ["hi"]);
   assert.deepEqual(hurts, [{ attacker: "Theo", direct: null, at: 5 }, { attacker: "Ayla", direct: "arrow", at: 9 }]);
 });

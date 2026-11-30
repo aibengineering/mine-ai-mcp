@@ -9,6 +9,7 @@ import type { KnownPlace } from "../mind.ts";
 import { memoryNote, recall, recallQuery, shelterNotesQuery, staleShelterNotes, type KnownFarm, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { withPeerAreas } from "../protected-areas.ts";
 import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
@@ -171,6 +172,14 @@ export class AgentMemory {
     if (stale.length === 0) return;
     const outcome = await this.body.act("note_delete", { note_ids: stale }, "Forget the shelter hole I dug in before.");
     if (outcome.status !== "succeeded") this.options.log(`could not forget old shelter notes (${outcome.status}): ${outcome.error ?? ""}`);
+  }
+
+  /**
+   * The areas the models are shown: her own, and the other bots' near `snapshot` (a peer's area has no id of hers). `areas`
+   * stays her own alone: the skills, `release_area` and the consent guard read it. Never rejects.
+   */
+  async areasToShow(snapshot: BotSnapshot): Promise<ProtectedArea[]> {
+    return withPeerAreas(this.areas, this.options.runtime, snapshot.position);
   }
 
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */

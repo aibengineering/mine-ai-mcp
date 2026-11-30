@@ -11,7 +11,7 @@ import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, play
 import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
-import type { BotSnapshot, SignClaimFact } from "./runtime-client.ts";
+import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -122,6 +122,19 @@ test("areas are nearest first, the one she stands in first, 10 at most", () => {
   assert.deepEqual(shown.slice(0, 2), [17, 31], "inside first, ties by regionId");
   assert.deepEqual(shown.slice(2), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.match(text, /; and 21 more, farther away\.$/u);
+});
+
+test("another bot's area names its holder without an id, and offers no release; her own area renders as before", () => {
+  const input = workP50();
+  const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 1, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  const peer: ProtectedArea = { regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: 1, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  const both = part(workParts({ ...input, areas: [own, peer] }), "areas").render(0);
+  assert.ok(both.includes("#4 the patch (owner Ayla, 1 60 0 to 9 80 8)"), both);
+  assert.ok(both.includes(`"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`), both);
+  const peerLine = both.split("; ").find((line) => line.includes("of another bot")) ?? "";
+  assert.doesNotMatch(peerLine, /#/u, "a peer's area has no id of hers");
+  const only = part(workParts({ ...input, areas: [peer] }), "areas").render(0);
+  assert.doesNotMatch(only, /release_area|abandon_house/u, "a peer's area is never offered to release or give up");
 });
 
 test("the speaker, the requester and named players stay when players shrink", () => {

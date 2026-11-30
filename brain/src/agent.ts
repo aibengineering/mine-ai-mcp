@@ -133,7 +133,7 @@ export class Agent {
       options,
       history: this.history,
       inbox: this.inbox,
-      areas: this.memory.areas,
+      areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
       refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
       talks: this.talks,
       relations: this.relations,
@@ -431,7 +431,7 @@ export class Agent {
     const claims = await this.memory.refreshClaims(snapshot);
     let chosen;
     try {
-      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], claims, lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances, ...(this.relations !== null && { relations: this.relations.lines(partners(this.tradeHost)) }) }, this.runSignal);
+      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...await this.memory.areasToShow(snapshot)], claims, lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances, ...(this.relations !== null && { relations: this.relations.lines(partners(this.tradeHost)) }) }, this.runSignal);
     } catch (error) {
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.length > 0) return true;

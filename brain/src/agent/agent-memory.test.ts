@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
-import type { SignClaimFact } from "../runtime-client.ts";
+import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -400,6 +400,42 @@ test("a failed claim read after a portal keeps none of the other dimension's cla
   assert.deepEqual(await memory.refreshClaims(nether), [netherHut], "only the claims of where it stands now are kept");
   assert.deepEqual(memory.claims, [netherHut], "a skill's context holds no other dimension's box");
   runtime.signClaims = read;
+});
+
+/** Tom's house as `peerRegions` answers it: another bot's area, `regionId` -1, held by Tom, near the bot. */
+function tomsArea(runtime: FakeRuntime): ProtectedArea {
+  const { x, y, z } = runtime.snapshot.position;
+  return { regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: x + 1, y, z: z - 2 }, max: { x: x + 7, y: y + 4, z: z + 2 } };
+}
+
+test("the model's area list holds her own areas and the other bots' near her; her own list stays hers only", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  memory.areas.push(own);
+  const toms = tomsArea(runtime);
+  runtime.peers = [toms];
+  const snapshot = await runtime.status();
+  assert.deepEqual(await memory.areasToShow(snapshot), [own, toms]);
+  assert.deepEqual(memory.areas, [own], "the release and consent checks read her own areas only");
+});
+
+test("a failed peer read keeps her own areas, and a read asks around her position with radius 96", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  memory.areas.push(own);
+  const snapshot = await runtime.status();
+  const answer = runtime.peerRegions.bind(runtime);
+  runtime.peerRegions = async (center, radius) => {
+    runtime.peerReads.push({ center, radius });
+    throw new Error("[view_protected_regions] the database is locked");
+  };
+  assert.deepEqual(await memory.areasToShow(snapshot), [own], "a failed read keeps her own areas and never rejects");
+  assert.deepEqual(runtime.peerReads, [{ center: snapshot.position, radius: 96 }], "the read is around her position, radius 96");
+  runtime.peerRegions = answer;
+  runtime.peers = [];
+  assert.deepEqual(await memory.areasToShow(snapshot), [own], "an area past 96 blocks, which the tool leaves out, is not shown: her own only");
 });
 
 test("chat input carries claims", async (t) => {

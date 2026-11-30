@@ -127,7 +127,7 @@ Then just talk: "hey Ayla, stick with me", "could you grab me some wood?", "make
 To try one skill on a live bot without any LLM:
 
 ```bash
-bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --style japanese [--requester Steve]
+bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --bot Ayla --style japanese [--requester Steve]
 ```
 
 ## LLM configuration

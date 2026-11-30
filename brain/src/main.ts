@@ -198,7 +198,7 @@ async function main(): Promise<void> {
   const minds = createMinds(personas, brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
   // What a till failed on is learned once for every character of the process.
   const soil = new TillFacts();
-  const runtimes = await Promise.all(specs.map((spec, index) => McpBotRuntime.connect(spec.url, `agent-${personas[index]!.id}`)));
+  const runtimes = await Promise.all(specs.map((spec, index) => McpBotRuntime.connect(spec.url, `agent-${personas[index]!.id}`, personas[index]!.username)));
 
   const shutdown = new AbortController();
   process.once("SIGINT", () => shutdown.abort());
