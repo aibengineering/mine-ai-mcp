@@ -58,6 +58,8 @@ export interface Work {
    * then on that (run 11, 2026-10-14: houses were labelled crafting, mining or woodcutting by the goal tier).
    */
   purpose: Activity | null;
+  /** What was carried (totals per item) when its first step was chosen, null before: what is carried above it is its own work's gain. */
+  startInventory: ReadonlyMap<string, number> | null;
 }
 
 /** A decision to run a step. */
@@ -77,18 +79,29 @@ export interface StepRun {
   readonly died: string | null;
 }
 
+/** How many of each item is carried (totals per name). */
+export function inventoryTotals(inventory: BotSnapshot["inventory"]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const { name, count } of inventory) totals.set(name, (totals.get(name) ?? 0) + count);
+  return totals;
+}
+
 /** What is carried, as `name:count` sorted (totals per name): compared to tell whether the inventory changed. */
 export function carriedOf(snapshot: BotSnapshot): string {
-  const totals = new Map<string, number>();
-  for (const { name, count } of snapshot.inventory) totals.set(name, (totals.get(name) ?? 0) + count);
-  return [...totals].map(([name, count]) => `${name}:${count}`).sort().join(",");
+  return [...inventoryTotals(snapshot.inventory)].map(([name, count]) => `${name}:${count}`).sort().join(",");
+}
+
+/** How many of an item `inventory` holds above what the objective started with: what its own work fetched (none before its first step). */
+export function gainedIn(work: Work, inventory: BotSnapshot["inventory"]): (item: string) => number {
+  const now = inventoryTotals(inventory);
+  return (item) => work.startInventory === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (work.startInventory.get(item) ?? 0));
 }
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, startInventory: null };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

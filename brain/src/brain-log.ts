@@ -159,6 +159,8 @@ export type BrainEvent =
     readonly stance: string;
     readonly goal: string | null;
     readonly preferences: Readonly<Record<"loves" | "likes" | "dislikes" | "hates", Activity>> | null;
+    /** Whose word may make it give away most of what it carries, release an area or give up its house (`*`: anybody's). */
+    readonly trusted: readonly string[];
   };
 
 export class BrainLog {

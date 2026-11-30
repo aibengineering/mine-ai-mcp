@@ -21,10 +21,18 @@ export function testPersona(overrides: Partial<Persona> = {}): Persona {
     listensTo: [],
     authority: ["*"],
     // Tests never wait on pacing: 600 goal calls a minute is one every 100 ms. No progress lines unless a test asks.
-    settings: { signLineChars: 15, goalCallsPerMinute: 600, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 0, narrateEverySeconds: 3_600, chatBurstMs: 0, chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 }, safety: { untrustedShare: 0.25, untrustedWindowMinutes: 30 }, digStraightDown: false, feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 }, conversation: { sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60, groupReplyJitterMs: [0, 0], openingDistance: 16, stayingDistance: 32, gistLines: 60 }, relations: { enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64, obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 }, temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 }, score: { amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 }, nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60 } } },
+    // Everybody is trusted (`trusted: ["*"]`, no consent check) unless a test of the guard sets its own list or none.
+    settings: { signLineChars: 15, goalCallsPerMinute: 600, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 0, narrateEverySeconds: 3_600, chatBurstMs: 0, chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 }, safety: { trusted: ["*"], untrustedShare: 0.25, untrustedWindowMinutes: 30 }, digStraightDown: false, feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 }, conversation: { sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60, groupReplyJitterMs: [0, 0], openingDistance: 16, stayingDistance: 32, gistLines: 60 }, relations: { enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64, obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 }, temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 }, score: { amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 }, nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60 } } },
     models: {},
     ...overrides,
   };
+}
+
+/** A test persona with no trusted list of its own: whom it trusts comes from its authority, as for a shipped persona file. */
+export function untrustingPersona(overrides: Partial<Persona> = {}): Persona {
+  const persona = testPersona(overrides);
+  const { untrustedShare, untrustedWindowMinutes } = persona.settings.safety;
+  return { ...persona, settings: { ...persona.settings, safety: { untrustedShare, untrustedWindowMinutes } } };
 }
 
 /** Whether a scripted reply object routes "act" or "later". */

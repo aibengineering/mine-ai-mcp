@@ -19,7 +19,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 6660 for the build line's door clause: +20 characters measured 6505 against 6500 at 6650 (plan 2026-11-28-sign-claims-a5 T22).
   // 6690 for other bots' areas in the list the model reads (no id, quoted words): the worst case of 15 peer areas measured
   // 6531 against 6510 at 6660 (plan 2026-11-29-destructive-orders-rest T2 step 6).
-  work: 6690,
+  // 6750 for whom the character trusts with what it has, in the persona prompt: the worst case measured 6586 against 6540
+  // at 6690 (6531 before the line), then 6591 against 6590 at 6740 once the house clause named whose house it is
+  // (plan 2026-11-29-destructive-orders-rest T1b step 4 and its review item 1).
+  work: 6750,
   goal: 6000,
   narrate: 6000,
   sign: 6000,

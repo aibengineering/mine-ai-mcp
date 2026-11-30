@@ -78,6 +78,16 @@ test("giving up the house on an untrusted word is refused", () => {
   assert.equal(consentRefusal(input({ persona: nobody, step: { skill: "abandon_house" } })), `${NOT_TRUSTED} Mia is not someone you trust with that: you give up your house only for your own goal`);
 });
 
+// Plan 2026-11-29-destructive-orders-rest T1b, owner Q1 yes: the player a house is built for may have it given up.
+test("the player a house is built for may have it given up; anyone else untrusted may not, her own house included", () => {
+  const abandon: Step = { skill: "abandon_house" };
+  assert.equal(consentRefusal(input({ step: abandon, houseOwner: "Mia", objective: order("mia") })), null, "the house's owner, in another case");
+  assert.equal(consentRefusal(input({ step: abandon, houseOwner: "Mia", objective: order("Tom") })), `${NOT_TRUSTED} Tom is not someone you trust with that: you give up the house you build for Mia only on Mia's word or on the word of someone you trust (Server)`);
+  assert.equal(consentRefusal(input({ step: abandon, houseOwner: "ayla", objective: order("Tom") })), `${NOT_TRUSTED} Tom is not someone you trust with that: you give up your house only for your own goal or on the word of someone you trust (Server)`, "her own house, its owner in another case");
+  assert.equal(consentRefusal(input({ step: abandon, objective: order("Mia") }))?.startsWith(`${NOT_TRUSTED} `), true, "an older record names no owner");
+  assert.equal(consentRefusal(input({ step: abandon, houseOwner: "Ayla", objective: order("Server") })), null, "a trusted speaker");
+});
+
 test("a give is allowed up to the share of each item kind, one more is refused", () => {
   assert.equal(consentRefusal(input({ step: give(10) })), null);
   const refused = consentRefusal(input({ step: give(11) }));
@@ -187,4 +197,11 @@ test("describeTrust words whom the character trusts and the share, from the sett
   assert.match(describeTrust(persona(["Server"], { untrustedShare: 0 })), /give or drop any of what you carry\.$/u);
   assert.doesNotMatch(describeTrust(persona(["Server"], { untrustedShare: 1 })), /more than/u);
   assert.match(describeTrust(persona(["Server", "*"])), /^You trust Server with what you have/u, "an unresolved persona");
+});
+
+// T1b review item 1: owner Q1 lets the player a house is built for have it given up; the line must not forbid it.
+test("the trust line forbids giving up only a house not built for the speaker, as the guard does", () => {
+  const line = describeTrust(persona(["Server", "*"]));
+  assert.match(line, /never release a protected area that is not theirs, give up a house not built for them, or give or drop/u);
+  assert.equal(consentRefusal(input({ step: { skill: "abandon_house" }, houseOwner: "Mia" })), null, "Mia's own house, as the line says");
 });

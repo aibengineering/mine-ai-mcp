@@ -22,6 +22,8 @@ export interface AgentOptions {
    * file when there is one) is asked on every line: a bot started from game chat joins the list while this one runs.
    */
   readonly otherAgents: { names(): readonly string[] };
+  /** The persona's trusted list was resolved at start (`withStartTrust`): a bot that joins `otherAgents` later loses its trust. */
+  readonly trustDerived?: boolean;
   /** Conversations (spec 2026-10-18-conversations-design); absent: the character holds none. */
   readonly conversations?: { readonly budget: ConversationBudget; readonly modelFree: () => boolean; readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean> };
   /**

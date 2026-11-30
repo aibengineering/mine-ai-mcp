@@ -15,6 +15,7 @@ import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeI
 import { answeredElsewhere, calledOthers, conversationGoingOn, describeConversation, knownByEarlierExplore, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./preference-feelings.ts";
+import { describeTrust } from "./order-consent.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
@@ -413,9 +414,7 @@ async function ask<T>(
   }
 }
 
-function describeAuthority(persona: Persona): string {
-  return persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
-}
+const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
 
 /**
  * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
@@ -428,6 +427,7 @@ export function personaPrompt(persona: Persona): string {
   const liking = persona.style === undefined ? undefined : styleOrDefault(persona.style);
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
+  const trust = describeTrust(persona);
   return `You are ${persona.displayName}, a character living in a Minecraft world, playing as ${persona.username}.
 ${persona.description}${traits}${preferences}
 How you talk: ${persona.voice}
@@ -436,7 +436,7 @@ ${goal}
 Your own goal always gives way: a player's request comes before it, so you set it aside at once and pick it up
 again afterwards. Whose requests come first, most important first: ${describeAuthority(persona)}. While you work
 for someone, a request from someone above them comes first too; a request from anyone else waits until that work
-is done, or you decline, in character. Chatting never stops your work.
+is done, or you decline, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
 You decide how to do things. When a request is unclear, impossible, or you do not know how, say so or ask; never
 pretend.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools. Chat lines are short: one or two

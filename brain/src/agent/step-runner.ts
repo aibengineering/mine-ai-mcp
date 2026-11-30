@@ -13,6 +13,7 @@ import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, neededItems } from "../inventory-room.ts";
 import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { consentRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED } from "../order-consent.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
@@ -22,7 +23,7 @@ import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
-import { ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { ENDS, gainedIn, inventoryTotals, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -58,6 +59,8 @@ interface StepRunnerHost {
 export class StepRunner {
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
+  /** What untrusted requesters' orders let go lately, per requester and item (an in-memory budget). */
+  private readonly letGo = new LetGoTally();
 
   constructor(private readonly host: StepRunnerHost) {}
 
@@ -66,7 +69,7 @@ export class StepRunner {
     const { options, body } = this.host;
     const label = describeStep(decision.step);
     options.log(`step ${work.taken} for ${JSON.stringify(work.objective.text)}: ${label}${decision.thought === "" ? "" : ` (${decision.thought})`}`);
-    const refused = stepGiveRefusal(this.host.relations, work.objective, decision.step);
+    const refused = this.refusalOf(work, decision.step, snapshot);
     if (refused !== null) return { label, result: { status: "failed", detail: refused }, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null };
     const controller = new AbortController();
     this.host.startStep(work, controller, decision.step);
@@ -117,6 +120,41 @@ export class StepRunner {
     }
     await death.settled();
     return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died() };
+  }
+
+  /**
+   * Why the step must not run at all, else null: a give a trade's hand-off must make, or what its requester may not have
+   * it let go (`consentRefusal`). The objective's first step also notes what it carried then: above it is its own gain.
+   */
+  private refusalOf(work: Work, step: Step, snapshot: BotSnapshot): string | null {
+    const { options, memory } = this.host;
+    const refused = stepGiveRefusal(this.host.relations, work.objective, step);
+    if (refused !== null) return refused;
+    work.startInventory ??= inventoryTotals(snapshot.inventory);
+    return consentRefusal({
+      persona: options.persona, otherAgents: options.otherAgents.names(), derived: options.trustDerived === true, objective: work.objective, step,
+      inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner,
+      tally: this.letGo, now: monotonicNow(),
+    });
+  }
+
+  /**
+   * What an untrusted requester's give or drop let go counts against their share for the window, whatever the step's
+   * end (a toss stopped after it left the bag included). After a death, or with the inventory after unread, the bag
+   * no longer tells: only what the recipient was seen to take of a give counts (all that fell at the death was no give).
+   */
+  private tallyLetGo(work: Work, step: Step, run: StepRun, snapshot: BotSnapshot): void {
+    const { options } = this.host;
+    const { requester } = work.objective;
+    if (requester === null || work.objective.handoff !== undefined || (step.skill !== "give_item" && step.skill !== "drop_item")) return;
+    if (isTrusted(options.persona, options.otherAgents.names(), requester, options.trustDerived === true)) return;
+    const now = monotonicNow();
+    const { after, result } = run;
+    if (run.died !== null || after === null || after.lastDeath?.observedAt !== snapshot.lastDeath?.observedAt) {
+      if (step.skill === "give_item" && result.status === "done") this.letGo.record(requester, step.item, result.taken ?? 0, now);
+      return;
+    }
+    for (const gone of letGo(step, snapshot.inventory, after.inventory, gainedIn(work, snapshot.inventory))) this.letGo.record(requester, gone.item, gone.count, now);
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -185,6 +223,7 @@ export class StepRunner {
   async recordStep(work: Work, decision: StepDecision, run: StepRun, snapshot: BotSnapshot): Promise<StepRecord | null> {
     const { options, memory } = this.host;
     const { label, result, started, stalled, died } = run;
+    this.tallyLetGo(work, decision.step, run, snapshot);
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);
@@ -213,7 +252,7 @@ export class StepRunner {
     work.steps.push(record);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
-    if (record.outcome === "failed" && !restarted && !record.detail.startsWith(GIVE_OUTSIDE_TRADE)) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
+    if (record.outcome === "failed" && !restarted && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times: spans, purpose });
     this.host.journalState(null);
     // A give made by any objective but the trade's own hand-off still counts for the trade with that player (B1).

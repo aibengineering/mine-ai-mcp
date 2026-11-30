@@ -7,7 +7,7 @@ import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
-import { FakeRuntime, testPersona } from "./testing.ts";
+import { FakeRuntime, testPersona, untrustingPersona } from "./testing.ts";
 
 /**
  * Inputs of the brain's prompts at the sizes the runs measured (spec 2026-11-06-p4-02a-prompt-budget, "Measured" and D5),
@@ -145,9 +145,12 @@ export function goalP50(): GoalInput {
   };
 }
 
-/** The persona of the worst cases: a description long enough for a `personaPrompt` of 1800 characters or more. */
+/**
+ * The persona of the worst cases: a description long enough for a `personaPrompt` of 1800 characters or more, and no
+ * trusted list of its own, so its prompt carries the trust line (`describeTrust`) as a shipped persona's does.
+ */
 function bigPersona() {
-  return testPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
+  return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
 }
 
 /** Four farms through the real place and hint renderers; all six hints measure 567 chars (2026-11-09). */

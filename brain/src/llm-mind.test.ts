@@ -7,7 +7,7 @@ import { calledNames, chatSystemPrompt, describeConversation, LlmMind, personaPr
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey, stepSchema } from "./actions.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
-import { FakeRuntime, ScriptedModel, scriptedMind, testPersona } from "./testing.ts";
+import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
 
@@ -210,6 +210,16 @@ test("the work tier knows crops ripen over time near water and bread is made fro
   assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
   assert.match(action.requests[0]?.[0]?.content ?? "", /answer done only when the steps so far did every part of it/u);
+});
+
+// Plan 2026-11-29-destructive-orders-rest T1b step 3: whom the character trusts with what it has, in the authority paragraph.
+test("the init prompt says whom the character trusts with what it has; trusting everybody says nothing", () => {
+  const prompt = personaPrompt(untrustingPersona({ authority: ["Server", "*"] }));
+  // The wording is `describeTrust`'s (order-consent.test.ts); here its place: the end of the authority paragraph.
+  assert.match(prompt, /in character\. You trust Server with what you have: [^\n]* item you carry\. Chatting never stops your work\./u);
+  const trustsAll = personaPrompt(testPersona({ authority: ["Server", "*"] }));
+  assert.doesNotMatch(trustsAll, /You trust/u);
+  assert.match(trustsAll, /in character\. Chatting never stops your work\./u, "no sentence, no extra space");
 });
 
 test("the init prompt carries the style, the own goal, whose requests come first, and the freedom to decide", () => {

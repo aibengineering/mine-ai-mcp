@@ -86,6 +86,8 @@ export interface ConsentInput {
   readonly gained: (item: string) => number;
   /** Its own protected areas. */
   readonly areas: readonly ProtectedArea[];
+  /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
+  readonly houseOwner?: string | undefined;
   readonly tally: LetGoTally;
   /** The monotonic clock, as the tally was recorded with. */
   readonly now: number;
@@ -113,9 +115,21 @@ export function consentRefusal(input: ConsentInput): string | null {
 function refusalOfStep(input: ConsentInput, requester: string, trusted: readonly string[]): string | null {
   const { step } = input;
   if (step.skill === "release_area") return areaRefusal(input, requester, step.area);
-  if (step.skill === "abandon_house") return `you give up your house only for your own goal${trusted.length > 0 ? ` or on the word of someone you trust (${namesWords(trusted, "or")})` : ""}`;
+  if (step.skill === "abandon_house") return houseRefusal(input, requester, trusted);
   const asked = askedToLetGo(step, input.inventory);
   return asked === null ? null : shareRefusal(input, requester, trusted, asked);
+}
+
+/**
+ * Giving up the unfinished house: on the word of the player it is built for (owner Q1, 2026-11-29), else refused. Her own
+ * house, and an older record that names nobody, go only for her own goal or on a trusted word.
+ */
+function houseRefusal(input: ConsentInput, requester: string, trusted: readonly string[]): string | null {
+  const owner = input.houseOwner;
+  if (owner !== undefined && owner.toLowerCase() === requester.toLowerCase()) return null;
+  const orTrusted = trusted.length > 0 ? ` or on the word of someone you trust (${namesWords(trusted, "or")})` : "";
+  if (owner === undefined || owner.toLowerCase() === input.persona.username.toLowerCase()) return `you give up your house only for your own goal${orTrusted}`;
+  return `you give up the house you build for ${owner} only on ${owner}'s word${orTrusted}`;
 }
 
 /** A release of an area the requester does not own; an unknown id is left to the skill, which fails as it always did. */
@@ -190,7 +204,8 @@ export function describeTrust(persona: Persona): string {
   if (names.includes(EVERYBODY)) return "";
   const share = persona.settings.safety.untrustedShare;
   const who = names.length === 0 ? "You trust nobody with what you have: on anyone's word" : `You trust ${namesWords(names, "and")} with what you have: on anyone else's word`;
-  const never = ["release a protected area that is not theirs", "give up your house"];
+  // Each clause keeps its owner, as the guard does: the model must not refuse a player their own area or house (owner Q1).
+  const never = ["release a protected area that is not theirs", "give up a house not built for them"];
   if (share < 1) never.push(share === 0 ? "give or drop any of what you carry" : `give or drop more than ${shareWords(share)} of any item you carry`);
   const last = never.pop();
   return `${who} you never ${never.join(", ")}${never.length > 1 ? "," : ""} or ${last}.`;

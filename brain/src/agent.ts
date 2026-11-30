@@ -10,6 +10,7 @@ import { Inbox, burstLimitsOf, type Heard } from "./inbox.ts";
 import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import type { ChatLine, Objective } from "./mind.ts";
+import { trustedNames } from "./order-consent.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
 import { itemsYieldedBy } from "./relations/chat-trade.ts";
 import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
@@ -202,7 +203,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
     // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing.
     await this.options.runtime.readEvents();
     const recalled = await this.memory.recallMemory();
