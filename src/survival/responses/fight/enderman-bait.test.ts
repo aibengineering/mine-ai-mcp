@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Item } from "prismarine-item";
 import { MemoryWorld } from "../../../navigation/world/memory-world.js";
-import { type FakeClock, createFakeBot, flush } from "../../../test-support/fake-bot/index.js";
+import { type FakeClock, createFakeBot, createFakeClock, flush } from "../../../test-support/fake-bot/index.js";
 import { EndermanFight } from "./enderman.js";
 import type { FightScene } from "./scene.js";
 import type { FightMovement } from "./movement.js";
@@ -88,9 +88,11 @@ for (const terrain of ["level", "late", "stationary", "gap", "blocked", "hold", 
     } finally { bot.off("physicsTick", onTick); }
   });
 
-test("a shielded lure lands ready shared strikes before returning home without waiting out cooldowns", async () => {
-  const { bot, clock, inventory } = createFakeBot({ position: new Vec3(0.5, 0, 0.5), carried: { iron_sword: 1, shield: 1 },
-    slots: { 45: { name: "shield" } }, entities: { 7: { name: "enderman", position: new Vec3(10, 0, 0.5) } } });
+for (const ticksPerSecond of [20, 10]) test(`a shielded lure lands ready shared strikes before returning home without waiting out cooldowns at ${ticksPerSecond} tps`, async () => {
+  const { bot, clock, inventory, server } = createFakeBot({ position: new Vec3(0.5, 0, 0.5), carried: { iron_sword: 1, shield: 1 },
+    slots: { 45: { name: "shield" } }, entities: { 7: { name: "enderman", position: new Vec3(10, 0, 0.5) } },
+    server: { ticksPerSecond }, clock: createFakeClock({ mode: "mocked" }) });
+  using _timers = clock.install();
   const target = bot.entities[7]!;
   const world = new MemoryWorld();
   for (let x = -1; x <= 5; x++) for (let y = -1; y <= 2; y++)
@@ -98,7 +100,8 @@ test("a shielded lure lands ready shared strikes before returning home without w
   const controls = { forward: false, back: false, left: false, right: false };
   const setControlState = bot.setControlState.bind(bot);
   bot.setControlState = (key, value) => { if (key in controls) Reflect.set(controls, key, value); setControlState(key, value); };
-  const hits: { x: number; tick: number; guarded: boolean }[] = [];
+  // The cooldown is the server's: a hit's gap is counted in server ticks (`gameTime`, exact; the client's age moves in 20s), so 10 tps gets the same game time as 20.
+  const hits: { x: number; serverTick: number; guarded: boolean }[] = [];
   const scene = { bot, target, requestedTarget: target, targetId: 7, movement: "pursue", navigation: { world },
     signal: new AbortController().signal, settled: () => false, roofTargetHostile: () => true,
     elapsedTicks: 20, attacks: 0, stylesUsed: new Set(), weaponsUsed: new Set(), dead: new Set(),
@@ -112,7 +115,7 @@ test("a shielded lure lands ready shared strikes before returning home without w
   Reflect.set(weapons, "currentLoadout", () => loadout);
   // The lure starts with a readied guard, as its admission normally establishes.
   weapons.itemUse.activateShield();
-  bot.attack = () => hits.push({ x: bot.entity.position.x, tick: scene.elapsedTicks, guarded: bot.usingHeldItem });
+  bot.attack = () => hits.push({ x: bot.entity.position.x, serverTick: server.gameTime, guarded: bot.usingHeldItem });
   const movement = { footing: { stop: async () => {}, start: () => {} },
     positionEffect: async (effect: (signal: AbortSignal) => Promise<void>) => ({ kind: "completed", value: await effect(scene.signal) }),
   } as unknown as FightMovement;
@@ -129,7 +132,7 @@ test("a shielded lure lands ready shared strikes before returning home without w
     assert.ok(hits.length > 0);
     assert.ok(hits[0]!.x > 1.5, "take the opening outside the centre, before retreat completes");
     assert.ok(hits.every((hit) => hit.guarded), "a moving sword hit must not lower the shield");
-    for (let i = 1; i < hits.length; i++) assert.ok(hits[i]!.tick - hits[i - 1]!.tick >= loadout.cooldownTicks);
+    for (let i = 1; i < hits.length; i++) assert.ok(hits[i]!.serverTick - hits[i - 1]!.serverTick >= loadout.cooldownTicks);
     assert.ok(bot.entity.position.distanceTo(new Vec3(0.5, 0, 0.5)) < 0.2);
     assert.equal(scene.attacks, hits.length);
     scene.elapsedTicks += loadout.cooldownTicks;

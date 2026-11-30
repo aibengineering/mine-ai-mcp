@@ -263,24 +263,46 @@ function killableIntruder(bot: FakeBot, id: number, health: number): Set<number>
   return resolvedIds;
 }
 
-test("hide repels an authorized intruder before building and uses the observed landing cell", async () => {
-  let attacks = 0;
+/**
+ * The hit's world age and clock, read from the start of the hide. The fake's pace starts cold at the hide's first read:
+ * at 20 tps the first hold ends ready at the +2 000 ms packet; at 10 tps the first hold is cut by its wall
+ * (`serverPacedWallMs(5)`, 3 750 ms) with no swing, and the hit comes from the next pass's repel at the +4 000 ms packet.
+ */
+function hitAtServerPace(hits: readonly { readonly ms: number; readonly age: number }[], start: { ms: number; age: number }, ticksPerSecond: number) {
+  assert.equal(hits.length, 1, "one hit");
+  const [hit] = hits;
+  assert.equal(hit!.age - start.age, 40, "the hit at world age +40");
+  assert.equal(hit!.ms - start.ms, ticksPerSecond === 20 ? 2_000 : 4_000, "the hit at the clock's 2 000 ms (20 tps) or 4 000 ms (10 tps)");
+}
+
+/** The hits the fake server sees from the bot, each with its clock and world age; `start` is read now. */
+function recordHits(bot: { time: { age: number } }, clock: { now(): number }, server: Parameters<typeof onAttack>[0], onHit: () => void) {
+  const start = { ms: clock.now(), age: bot.time.age };
+  const hits: { ms: number; age: number }[] = [];
+  onAttack(server, () => {
+    hits.push({ ms: clock.now(), age: bot.time.age });
+    onHit();
+  });
+  return { start, hits };
+}
+
+for (const ticksPerSecond of [20, 10]) test(`hide repels an authorized intruder before building and uses the observed landing cell at ${ticksPerSecond} tps`, async () => {
   const { bot, clock, combat, server } = scene({
     health: 20,
+    mockedClock: true,
+    server: { ticksPerSecond },
     carried: { cobblestone: 32 },
     entities: { 2: closeMob("wither_skeleton") },
     overrides: refuseEquip("placement boundary"),
     simulatePhysics: true,
   });
+  using _timers = clock.install();
   const resolvedIds = killableIntruder(bot, 2, 1); // the bot's bare hand kills it
   // The bot's own hit moves her nowhere (`attack-mob-knockback`); the intruder's hit back pushes her away from it, and her own physics carry her on.
-  onAttack(server, () => {
-    attacks++;
-    combat.hurtBot(2, 2);
-  });
+  const { start, hits } = recordHits(bot, clock, server, () => combat.hurtBot(2, 2));
   const result = await clock.settle(hide(bot, resolvedIds), HIDE_LIMIT_MS);
-  assert.equal(attacks, 1);
   assert.equal(result.swings, 1);
+  hitAtServerPace(hits, start, ticksPerSecond);
   // Before (the test teleported her to x 3.5): the first placement at 4,64,0. After (the measured push, 0.4 away and 0.36 up, then her own fall): at 1,64,-2, east of the cell she landed in.
   assert.match(result.error ?? "", /placement was refused at 1,64,-2/);
 });
@@ -410,10 +432,12 @@ test("a stopped physics stream does not prevent hide cancellation", async () => 
   assert.equal(bot.listenerCount("physicsTick"), listening);
 });
 
-test("an intruder arriving during centering interrupts steering before construction", async () => {
+for (const ticksPerSecond of [20, 10]) test(`an intruder arriving during centering interrupts steering before construction at ${ticksPerSecond} tps`, async () => {
   let arrived = false;
   const { bot, clock, combat, server } = scene({
     health: 20,
+    mockedClock: true,
+    server: { ticksPerSecond },
     position: new Vec3(0.5, 64, 0.146),
     carried: { cobblestone: 32 },
     // Starts well outside the shell; the first tick brings it in.
@@ -421,8 +445,9 @@ test("an intruder arriving during centering interrupts steering before construct
     overrides: refuseEquip("placement boundary"),
     simulatePhysics: true,
   });
+  using _timers = clock.install();
   const resolvedIds = killableIntruder(bot, 2, 1); // the bot's bare hand kills it; its hit back pushes her away from it (her own hit moves her nowhere)
-  onAttack(server, () => combat.hurtBot(1, 2));
+  const { start, hits } = recordHits(bot, clock, server, () => combat.hurtBot(1, 2));
   bot.on("physicsTick", () => {
     if (arrived) return;
     arrived = true;
@@ -430,6 +455,7 @@ test("an intruder arriving during centering interrupts steering before construct
   });
   const result = await clock.settle(hide(bot, resolvedIds), HIDE_LIMIT_MS);
   assert.equal(result.swings, 1);
+  hitAtServerPace(hits, start, ticksPerSecond);
   assert.match(result.error ?? "", /placement boundary/);
 });
 
@@ -626,6 +652,7 @@ test("an intruder that cannot be struck does not starve the event loop", async (
   let ticks = 0;
   const { bot, clock } = scene({
     health: 20,
+    mockedClock: true,
     carried: { cobblestone: 32 },
     // Standing in the shell, inside the stone of its east wall, so the bot's eye cannot see it: shelter contact the bot cannot answer.
     cells: { "1,64,0": "stone", "1,65,0": "stone" },
@@ -637,6 +664,7 @@ test("an intruder that cannot be struck does not starve the event loop", async (
       },
     },
   });
+  using _timers = clock.install();
   bot.on("physicsTick", () => {
     ticks += 1;
   });
@@ -653,9 +681,11 @@ test("an intruder that cannot be struck does not starve the event loop", async (
   assert.ok(ticks >= 1, "every pass awaits a physics tick");
 });
 
-test("an intruder that leaves while the bot turns to it does not stop the shelter being built", async () => {
+for (const ticksPerSecond of [20, 10]) test(`an intruder that leaves while the bot turns to it does not stop the shelter being built at ${ticksPerSecond} tps`, async () => {
   const { bot, clock, entities, server } = scene({
     health: 20,
+    mockedClock: true,
+    server: { ticksPerSecond },
     carried: { cobblestone: 32 },
     entities: { 2: closeMob("wither_skeleton") },
     overrides: {
@@ -666,6 +696,7 @@ test("an intruder that leaves while the bot turns to it does not stop the shelte
       },
     },
   });
+  using _timers = clock.install();
   const result = await clock.settle(hide(bot), HIDE_LIMIT_MS);
   assert.deepEqual(attackedIds(server), [], "nothing was left to attack");
   assert.equal(result.swings, 0);
