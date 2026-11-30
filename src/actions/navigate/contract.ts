@@ -169,6 +169,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() })
     .optional()
     .describe("The land the bot swam to first, when it started at sea with no boat; absent when none."),
+  regionsOpened: z
+    .array(z.strictObject({ heldBy: z.string(), regionId: z.number().int().nullable(), owner: z.string(), peer: z.boolean() }))
+    .optional()
+    .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file); absent when none."),
 });
 
 export const navigateResultSchema = actionResultSchema({
@@ -202,4 +206,6 @@ export const navigateOutcomes = {
   deepWater: (target: { x: number; z: number }, start: { x: number; z: number }, length: number) =>
     `[NAVIGATION_DEEP_WATER] The way to ${target.x}, ${target.z} crosses deep open water from about ${start.x}, ${start.z} (${length}+ blocks of it seen); no boat is carried: carry a boat to cross by boat, or choose a way over land.`,
   boatCrossingFailed: (detail: string) => `[NAVIGATION_BOAT_FAILED] Crossing deep water by boat failed: ${detail}.`,
+  regionOpened: (area: string) => `opened ${area} to leave it`,
+  regionNotLeft: (area: string, reason: string) => `; could not leave ${area}: ${reason}`,
 } as const;

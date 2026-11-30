@@ -1,6 +1,6 @@
 import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
-import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
+import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 /**
  * The production movement policy: what the bot may dig, place, or step on,
@@ -96,8 +96,44 @@ export interface MineflayerMovementPolicyOptions {
    * Every other region refuses both.
    */
   readonly ignoreRegionsOwnedBy?: string;
+  /** Regions (`openRegionKey`) this policy may dig and scaffold in: those shutting the bot in, for its leg out (`no-path-retries.ts`). */
+  readonly openRegions?: ReadonlySet<string>;
   /** Lets routes swim deep open water (`deep-water.ts`); off by default: it is crossed by boat (`navigate`). */
   readonly allowDeepWater?: boolean;
+}
+
+/** A region's key in `openRegions`: its holder and its id, since ids belong to one bot's file. */
+export function openRegionKey(region: Pick<ProtectedRegion, "heldBy" | "regionId">): string {
+  return `${region.heldBy}:${region.regionId}`;
+}
+
+/**
+ * The regions a policy with `open` still refuses: one frozen array per provider array (the provider replaces its array
+ * when the regions change), so priced breaks neither filter again nor rebuild the chunk index built on the array.
+ */
+export function regionsLeftShut(open: ReadonlySet<string>): (regions: readonly ProtectedRegion[]) => readonly ProtectedRegion[] {
+  let source: readonly ProtectedRegion[] | null = null;
+  let shut: readonly ProtectedRegion[] = Object.freeze([]);
+  return (regions) => {
+    if (regions !== source) {
+      source = regions;
+      shut = Object.freeze(regions.filter((region) => !open.has(openRegionKey(region))));
+    }
+    return shut;
+  };
+}
+
+/** The refusal of a dig or a placement inside a protected region, read at each check: every region but those `options`
+ *  opens (`ignoreRegionsOwnedBy`, `openRegions`) and the bot's own while its own-region escape is open. */
+type RegionRefusal = (x: number, y: number, z: number) => PolicyDecision | null;
+function regionRefusalOf(bot: Bot, options: MineflayerMovementPolicyOptions, ownRegionsOpen: () => boolean): RegionRefusal {
+  const leftShut = options.openRegions === undefined ? null : regionsLeftShut(options.openRegions);
+  return (x, y, z) => {
+    const regions = leftShut === null ? readProtectedRegions(bot) : leftShut(readProtectedRegions(bot));
+    if (regions.length === 0) return null;
+    const region = protectedRegionAt(regions, bot.game.dimension, x, y, z, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen() ? bot.username : undefined));
+    return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };
+  };
 }
 
 /** Why a placement is refused in a cell of `scaffoldRefusedCells`. */
@@ -455,12 +491,7 @@ export function createMineflayerMovementPolicy(
         close: () => { ownRegionsOpen = false; },
       }
     : undefined;
-  const regionRefusal = (x: number, y: number, z: number): PolicyDecision | null => {
-    const regions = readProtectedRegions(bot);
-    if (regions.length === 0) return null;
-    const region = protectedRegionAt(regions, bot.game.dimension, x, y, z, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen ? bot.username : undefined));
-    return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };
-  };
+  const regionRefusal = regionRefusalOf(bot, options, () => ownRegionsOpen);
 
   // Whether a route may stand in or on a cell: damaging, lava, or a block to
   // avoid. Search asks this of every arrival, so it is the observation's

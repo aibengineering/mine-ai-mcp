@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+name: shut-in-foreign-region
+tags: [regression]
+description: >-
+  The actor stands in a closed stone room (3x3 inside, walls two high, a roof) protected for
+  someone else, and is sent to a point 8 blocks past the east wall. With every protected
+  region refused there is no way out, so navigate opens only the room's region for one leg
+  to the nearest cell outside, by the east wall, then walks on with the region refused again;
+  its result says what it opened, and every other wall and roof block stays. Guards the
+  2026-11-29 spec (destructive orders, Design C) where a bot shut in by a region not its own
+  failed every route with no path.
+
+reset:
+  - "fill -16 -60 -16 20 -50 16 air"
+
+geometry:
+  # The room: walls x and z -2 to 2 at y -60 and -59 around a 3x3 inside, a roof at y -58, on the grass floor.
+  - fill: { block: stone, from: [-2, -60, -2], to: [2, -58, 2] }
+  - fill: { block: air, from: [-1, -60, -1], to: [1, -59, 1] }
+
+players:
+  - name: Actor
+    # Inside, by the east wall: that wall is the nearest way out and lies toward the target.
+    pos: [1.5, -60, 0.5]
+    inventory:
+      - { item: iron_pickaxe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: protect_region
+      input: { corner_a: { x: -2, y: -61, z: -2 }, corner_b: { x: 2, y: -58, z: 2 }, owner: "Someone", label: "the room", reason: "Someone else's room." }
+    - action: navigate
+      input: { x: 10, y: -60, z: 0, scaffold: false }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: reach, who: Actor, pos: [10, -60, 0.5], radius: 1.5 }
+    # Every wall cell but the east wall's inside span at feet and head height (the exit), and the whole roof.
+    - kind: blocksAt
+      block: stone
+      positions: [[-2, -60, -2], [-2, -60, -1], [-2, -60, 0], [-2, -60, 1], [-2, -60, 2], [-1, -60, -2], [-1, -60, 2], [0, -60, -2], [0, -60, 2], [1, -60, -2], [1, -60, 2], [2, -60, -2], [2, -60, 2], [-2, -59, -2], [-2, -59, -1], [-2, -59, 0], [-2, -59, 1], [-2, -59, 2], [-1, -59, -2], [-1, -59, 2], [0, -59, -2], [0, -59, 2], [1, -59, -2], [1, -59, 2], [2, -59, -2], [2, -59, 2]]
+    - kind: blocksAt
+      block: stone
+      positions: [[-2, -58, -2], [-2, -58, -1], [-2, -58, 0], [-2, -58, 1], [-2, -58, 2], [-1, -58, -2], [-1, -58, -1], [-1, -58, 0], [-1, -58, 1], [-1, -58, 2], [0, -58, -2], [0, -58, -1], [0, -58, 0], [0, -58, 1], [0, -58, 2], [1, -58, -2], [1, -58, -1], [1, -58, 0], [1, -58, 1], [1, -58, 2], [2, -58, -2], [2, -58, -1], [2, -58, 0], [2, -58, 1], [2, -58, 2]]
+    - { kind: completion, who: Actor }

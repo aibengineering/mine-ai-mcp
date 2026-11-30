@@ -73,6 +73,7 @@ export {
   nearGoal,
   nearXzGoal,
   occupyGoal,
+  outsideRegionsGoal,
   safeFromEntitiesGoal,
   inEntityStance,
   stanceBesideEntityGoal,

@@ -24,7 +24,7 @@ import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
-import { keptScaffoldOption, scaffoldFallbackFor } from "./keep-items.js";
+import { describeOpenedRegion, regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape } from "./describe-escape.js";
@@ -151,19 +151,15 @@ interface LegOptions {
   readonly unbudgeted?: boolean;
 }
 
-/** One navigate leg: what it started from, and what its route has done so far (the mutable fields). */
-interface NavigateLeg {
-  readonly bot: Bot;
-  readonly request: NavigateRequest;
+/** One navigate leg: what it started from, and what its route has done so far (the mutable fields, the retries' too). */
+interface NavigateLeg extends NoPathLeg {
   readonly dependencies: NavigateDependencies;
-  readonly lifetime: AbortSignal;
   readonly crossings: number;
   readonly climbed: boolean;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss> | null;
   readonly start: Position3;
   readonly startDimension: string;
   readonly bucketBefore: ReturnType<typeof bucketDropTotals>;
-  readonly scaffoldInventoryBefore: Map<string, number>;
   /** Route time this leg has spent so far. */
   elapsedMs: number;
   /** The destination once known: the target's own height, or the surface, floor or shore it resolved to. */
@@ -216,6 +212,7 @@ function startLeg(
     elapsedMs: 0,
     destination: request.y === null ? null : { x: request.x, y: request.y, z: request.z },
     swimFree: options.unbudgeted ?? false,
+    regionExitTried: false,
   };
   walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
   return leg;
@@ -264,11 +261,13 @@ function arrivedAt(leg: NavigateLeg): boolean {
 /** The evidence of the leg as it stands, measured against its resolved destination once there is one. */
 function legEvidence(leg: NavigateLeg): NavigationEvidence {
   const request = leg.destination ? { ...leg.request, ...leg.destination } : leg.request;
-  return navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
+  const evidence = navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
     scaffoldBefore: leg.scaffoldInventoryBefore,
     bucketBefore: leg.bucketBefore,
     digs: digCounterOf(leg.bot, leg.lifetime).facts(),
   });
+  const opened = regionsOpenedBy(leg.lifetime);
+  return opened.length === 0 ? evidence : { ...evidence, regionsOpened: [...opened] };
 }
 
 /** Why the destination itself refuses entry: an active portal is entered by its own action. */
@@ -320,7 +319,7 @@ async function swimToLandFirst(leg: NavigateLeg, context: ActionContext): Promis
   const { bot, request, dependencies } = leg;
   if (leg.crossings !== 0 || carriesBoat(bot) || !standsAtSea(bot)) return { kind: "none" };
   const swim = await dependencies.navigate({
-    movements: dependencies.createMovements(bot, { scaffolding: request.scaffold, allowDigging: request.dig, ...keptScaffoldOption(request) }),
+    movements: dependencies.createMovements(bot, requestMovementOptions(request)),
     goal: dryLandGoal(Math.floor(bot.entity.position.y)),
     signal: context.signal,
   });
@@ -438,24 +437,16 @@ type PlannedRoute =
   | { readonly kind: "routed"; readonly route: NavigationResult; readonly swim: ReturnType<typeof watchSwim> | null }
   | { readonly kind: "ended"; readonly result: NavigateResult };
 
-/** Plans and walks the route (`startedAt`: a `monotonicNow()` reading) under the swim watch, once more with a fallback scaffold when none of the policy's is carried. */
+/** Plans and walks the route (`startedAt`: a `monotonicNow()` reading) under the swim watch; a no-path is retried by `retryAfterNoPath`. */
 async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: number): Promise<PlannedRoute> {
-  const { bot, request, toolLoss } = leg;
+  const { bot, toolLoss } = leg;
   const goal = destinationGoal(leg);
   const swim = leg.swimFree || carriesBoat(bot) ? null : watchSwim(bot);
   try {
     const stopSignals = [toolLoss?.signal, swim?.signal, walkWindowOf(leg).signal].filter((signal) => signal !== undefined);
     const stopSignal = stopSignals.length > 0 ? AbortSignal.any(stopSignals) : undefined;
-    let route = await attemptRoute(leg, goal, context, stopSignal, false);
-    // No path and none of the policy's scaffold blocks carried (a bot stranded on a perch with only stone): plan
-    // once more with the common block it holds the most of, and report the stock it spends beside the others.
-    const fallback = route.status === "stopped" && route.calculationFailed ? scaffoldFallbackFor(bot, request) : null;
-    if (fallback !== null) {
-      leg.scaffoldInventoryBefore.set(fallback.name, bot.inventory.count(fallback.type, null));
-      const firstElapsedMs = route.elapsedMs;
-      route = await attemptRoute(leg, goal, context, stopSignal, true);
-      route = { ...route, elapsedMs: route.elapsedMs + firstElapsedMs };
-    }
+    const attempt: RouteAttempt = (to, options) => attemptRoute(leg, to, context, stopSignal, options);
+    const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false }), attempt, goal);
     const lost = toolLoss?.loss();
     if (lost) {
       leg.elapsedMs += elapsedSince(startedAt);
@@ -473,22 +464,17 @@ async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: nu
   }
 }
 
-/** One planned and walked route to the goal with the request's movement rules. */
+/** One planned and walked route to the goal with the request's movement rules, or with the leg's own `movements`. */
 function attemptRoute(
   leg: NavigateLeg,
   goal: Goal,
   context: ActionContext,
   stopSignal: AbortSignal | undefined,
-  scaffoldFallback: boolean,
+  { scaffoldFallback, movements }: Parameters<RouteAttempt>[1],
 ): Promise<NavigationResult> {
   const { bot, request, dependencies, toolLoss } = leg;
   return dependencies.navigate({
-    movements: dependencies.createMovements(bot, {
-      scaffolding: request.scaffold,
-      allowDigging: request.dig,
-      ...keptScaffoldOption(request),
-      ...(scaffoldFallback && { scaffoldFallback }),
-    }),
+    movements: movements ?? dependencies.createMovements(bot, { ...requestMovementOptions(request), ...(scaffoldFallback && { scaffoldFallback }) }),
     goal,
     signal: context.signal,
     ...(stopSignal && { stopSignal }),
@@ -662,6 +648,7 @@ export function formatNavigateResult(result: NavigateResult): string {
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
     ...(navigation.escapeRelaxed?.length ? [describeEscape(navigation.escapeRelaxed)] : []),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
+    ...(navigation.regionsOpened ?? []).map((region) => `- Shut in: ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`),
     `- Pathfinder elapsed: ${navigation.elapsedMs} ms`,
     "- Scaffold stocks:",
     ...navigation.scaffolding.map(

@@ -4,7 +4,7 @@ import { packKey } from "../world/world.js";
 import { BREAK_OPENS_INTO_LIQUID } from "../movements/policy.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { type LoadedBlock, loadedObservation } from "../world/world.js";
-import { DEEP_WATER_REASON, TERRAIN_BREAK_PENALTY, fallbackScaffoldItem, preferredScaffoldItem } from "./movement-policy.js";
+import { DEEP_WATER_REASON, TERRAIN_BREAK_PENALTY, fallbackScaffoldItem, openRegionKey, preferredScaffoldItem, regionsLeftShut } from "./movement-policy.js";
 import { Vec3 } from "vec3";
 import type { Item } from "prismarine-item";
 import { blockClass, observeMineflayerBlock } from "./world.js";
@@ -321,6 +321,34 @@ test("a region another bot holds is refused by name, never exempt as the bot's o
   assert.deepEqual(policy.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision, refusal, "an opened escape still keeps the peer's region shut");
   assert.equal(policy.evaluateBreak(stone, { x: 11, y: 64, z: 1 }, world).decision.kind, "penalized", "and opens her own");
   escape.close();
+});
+
+test("openRegions opens only the named regions for this policy: a second region of the same holder stays shut", () => {
+  const bot = createFakeBot({ username: "Ayla" }).bot;
+  const room: ProtectedRegion = { regionId: 4, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Someone", label: "room", heldBy: "Tom", peer: true };
+  const shed: ProtectedRegion = { ...room, regionId: 5, min: { x: 10, y: 64, z: 0 }, max: { x: 12, y: 66, z: 2 }, label: "shed" };
+  setProtectedRegionsProvider(bot, () => [room, shed]);
+  const stone = observed(bot, "stone");
+  const opened = createMovements(bot, { openRegions: new Set([openRegionKey(room)]) });
+  assert.equal(opened.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "penalized", "the opened room");
+  assert.equal(opened.decidePlace(1, 65, 1, world).kind, "allowed", "a placement in the opened room");
+  assert.deepEqual(opened.evaluateBreak(stone, { x: 11, y: 64, z: 1 }, world).decision,
+    { kind: "prohibited", reason: "inside Tom's protected area 'shed' (owner Someone)" }, "the shed, not opened");
+  assert.equal(createMovements(bot).evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "prohibited", "another policy keeps the room shut");
+});
+
+test("regionsLeftShut keeps one frozen array per provider array and rebuilds it for a new one", () => {
+  const room: ProtectedRegion = { regionId: 4, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Someone", label: "room", heldBy: "Tom", peer: true };
+  const shed: ProtectedRegion = { ...room, regionId: 5, label: "shed" };
+  const shut = regionsLeftShut(new Set([openRegionKey(room)]));
+  const regions = [room, shed];
+  const first = shut(regions);
+  assert.deepEqual(first, [shed]);
+  assert.ok(Object.isFrozen(first));
+  assert.equal(shut(regions), first, "the same array across two breaks with nothing changed");
+  const fresh = shut([room, shed, { ...shed, regionId: 6 }]);
+  assert.notEqual(fresh, first, "a new provider array is filtered anew");
+  assert.deepEqual(fresh.map((region) => region.regionId), [5, 6]);
 });
 
 test("a sealed pit's guard cells refuse route digging but not placing or walking", () => {
