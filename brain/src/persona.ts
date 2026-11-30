@@ -36,6 +36,9 @@ export type Tier = (typeof TIERS)[number];
 
 const modelId = z.string().trim().min(1);
 
+/** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
+export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
+
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
@@ -103,6 +106,17 @@ export const personaSchema = z.strictObject({
       burstMaxSeconds: z.number().int().min(1).max(120).default(8),
       /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
       openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
+    }).prefault({}),
+    /**
+     * Whose word may make it let go of what it has (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
+     * anyone else's it releases no area that is not theirs, keeps its house, and gives or drops at most a share of each item.
+     */
+    safety: z.strictObject({
+      /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
+      trusted: z.array(z.string().min(1).max(16)).max(16).optional(),
+      /** The share of each item kind it carries that one untrusted speaker's orders may take, over the window. */
+      untrustedShare: z.number().min(0).max(1).default(0.25),
+      untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
     }).prefault({}),
     /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
     digStraightDown: z.boolean().default(false),

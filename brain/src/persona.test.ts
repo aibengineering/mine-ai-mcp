@@ -224,3 +224,27 @@ test("every persona file in the private catalog states its boldness itself, one 
     assert.ok(BOLDNESS_VALUES.includes((await loadPersona(file)).boldness), file);
   }
 });
+
+test("safety settings: trust and the untrusted share default when absent, each bound refused one step past it", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const safety = (value: Record<string, unknown>) => personaSchema.safeParse({ ...base, settings: { safety: value } }).success;
+  assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
+  assert.equal(personaSchema.parse({ ...base, settings: {} }).settings.safety.trusted, undefined, "a file without safety parses");
+  assert.equal(safety({ untrustedShare: 1 }), true);
+  assert.equal(safety({ untrustedShare: 0 }), true);
+  assert.equal(safety({ untrustedShare: 1.01 }), false);
+  assert.equal(safety({ untrustedShare: -0.01 }), false);
+  assert.equal(safety({ untrustedWindowMinutes: 1 }), true);
+  assert.equal(safety({ untrustedWindowMinutes: 1440 }), true);
+  assert.equal(safety({ untrustedWindowMinutes: 0 }), false);
+  assert.equal(safety({ untrustedWindowMinutes: 1441 }), false);
+  assert.equal(safety({ untrustedWindowMinutes: 1.5 }), false, "whole minutes");
+  const names = (count: number) => Array.from({ length: count }, (_, index) => `Player${index}`);
+  assert.equal(safety({ trusted: names(16) }), true);
+  assert.equal(safety({ trusted: names(17) }), false);
+  assert.equal(safety({ trusted: ["A".repeat(16)] }), true);
+  assert.equal(safety({ trusted: ["A".repeat(17)] }), false);
+  assert.equal(safety({ trusted: [""] }), false);
+  assert.equal(safety({ trusted: [] }), true, "trusting nobody is a choice");
+  assert.equal(safety({ trustAll: true }), false, "a setting of ours only");
+});
