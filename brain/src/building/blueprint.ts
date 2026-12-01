@@ -39,6 +39,9 @@ const index = z.number().int().nonnegative();
 /** The claim sign's cell in the blueprint frame and the way the sign faces (a template file declares it, see `templates.ts`). */
 export const signCellSchema = z.strictObject({ x: index, y: index, z: index, facing: z.enum(FACINGS) });
 
+/** A cell of the blueprint frame that stands for the site's anchor: where the site's cell lands (a wall has no door). */
+export const anchorSchema = z.strictObject({ x: index, y: index, z: index });
+
 /**
  * A structure in its own frame: x to the right, y up (0 = the ground layer the floor replaces), and the front, where
  * the single door is, facing -z. Cells may ask block states (ADR-013): a shape with its facing and half, or a log's
@@ -48,6 +51,7 @@ export const blueprintSchema = z.strictObject({
   name: z.string().min(1),
   size: z.strictObject({ x: index.min(1), y: index.min(1), z: index.min(1) }),
   sign: signCellSchema.optional(),
+  anchor: anchorSchema.optional(),
   cells: z.array(z.strictObject({
     x: index,
     y: index,
@@ -72,7 +76,10 @@ export const blueprintSchema = z.strictObject({
     seen.add(key);
     if (cell.role === "door") doors += 1;
   }
-  if (doors !== 1) context.addIssue({ code: "custom", message: `a blueprint has exactly one door cell (the lower half), not ${doors}` });
+  const anchor = blueprint.anchor;
+  if (anchor !== undefined) {
+    if (anchor.x >= blueprint.size.x || anchor.y >= blueprint.size.y || anchor.z >= blueprint.size.z) context.addIssue({ code: "custom", message: "anchor is outside the blueprint bounds" });
+  } else if (doors !== 1) context.addIssue({ code: "custom", message: `a blueprint has exactly one door cell (the lower half), not ${doors}` });
   const sign = blueprint.sign;
   if (sign !== undefined) {
     const door = blueprint.cells.find((cell) => cell.role === "door");
@@ -128,8 +135,13 @@ export const FACING_VECTOR: Readonly<Record<Facing, readonly [number, number]>> 
 /** The facing straight back. */
 const OPPOSITE: Readonly<Record<Facing, Facing>> = { north: "south", south: "north", east: "west", west: "east" };
 
+/** The blueprint cell the site's cell lands on: the declared anchor, else the door cell (undefined when neither). */
+export function anchorOf(blueprint: Blueprint): Position | undefined {
+  return blueprint.anchor ?? blueprint.cells.find((cell) => cell.role === "door");
+}
+
 /** Turns a local direction into the site's world direction. */
-function turnFacing(local: Facing, facing: Facing): Facing {
+export function turnFacing(local: Facing, facing: Facing): Facing {
   const [x, z] = ROTATE[facing](...FACING_VECTOR[local]);
   return x > 0 ? "east" : x < 0 ? "west" : z > 0 ? "south" : "north";
 }
@@ -142,28 +154,28 @@ export interface SignSpot {
 }
 
 /** Places the optional sign in the same world frame as the blueprint cells. */
-export function placeSign(blueprint: Blueprint, door: Position, facing: Facing): SignSpot | null {
+export function placeSign(blueprint: Blueprint, at: Position, facing: Facing): SignSpot | null {
   const sign = blueprint.sign;
   if (sign === undefined) return null;
-  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+  const anchor = anchorOf(blueprint);
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
   const [dx, dz] = ROTATE[facing](sign.x - anchor.x, sign.z - anchor.z);
-  const position = { x: door.x + dx, y: door.y + sign.y - anchor.y, z: door.z + dz };
+  const position = { x: at.x + dx, y: at.y + sign.y - anchor.y, z: at.z + dz };
   const signFacing = turnFacing(sign.facing, facing);
   const [fx, fz] = FACING_VECTOR[signFacing];
   return { position, facing: signFacing, support: { ...position, y: position.y - 1 }, wall: { ...position, x: position.x - fx, z: position.z - fz } };
 }
 
 /**
- * Turns a blueprint into world cells: the door cell lands on `door` and the front faces `facing`; each role takes
+ * Turns a blueprint into world cells: the anchor cell (the declared anchor, else the door) lands on `at` and the front faces `facing`; each role takes
  * its block from the palette. The upper door half is never listed: the door item places it. The door itself faces
  * into the house, as a player hanging it from the doorstep would place it, so it swings along the doorway: hung
  * sideways (the bot's own yaw), its open panel closed the way out and navigation walked into it.
  * A shaped cell takes its role's stairs or slab from `variants`, its facing and axis turned with the site; without a
  * variant it is the role's full block and asks no stair or slab state.
  */
-export function placeBlueprint(blueprint: Blueprint, palette: Readonly<Partial<Record<BlockRole, string>>>, door: Position, facing: Facing, variants: Variants = {}): WorldCell[] {
-  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+export function placeBlueprint(blueprint: Blueprint, palette: Readonly<Partial<Record<BlockRole, string>>>, at: Position, facing: Facing, variants: Variants = {}): WorldCell[] {
+  const anchor = anchorOf(blueprint);
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
   const rotate = ROTATE[facing];
   // A direction in the blueprint frame, turned like the offsets; an axis across x and z swaps on a quarter turn.
@@ -175,7 +187,7 @@ export function placeBlueprint(blueprint: Blueprint, palette: Readonly<Partial<R
   };
   return blueprint.cells.map((cell): WorldCell => {
     const [dx, dz] = rotate(cell.x - anchor.x, cell.z - anchor.z);
-    const position = { x: door.x + dx, y: door.y + cell.y - anchor.y, z: door.z + dz };
+    const position = { x: at.x + dx, y: at.y + cell.y - anchor.y, z: at.z + dz };
     if (cell.role === DIG_ROLE) return { ...position, block: DIG_CLEAR_BLOCK, role: DIG_ROLE };
     if (cell.role === "door") return { ...position, block: paletteBlock("door"), role: "door", facing: OPPOSITE[facing] };
     const shaped = cell.shape === undefined ? undefined : variants[cell.role]?.[cell.shape];

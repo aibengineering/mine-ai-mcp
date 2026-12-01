@@ -1,6 +1,6 @@
 // What a cell can rest on, the order cells must go in so each one has a support when it is placed, and the check that a template builds (house templates).
 import minecraftData from "minecraft-data";
-import { DIG_ROLE, FACING_VECTOR, placeBlueprint, STRUCTURAL_ROLES, type Blueprint, type BlockRole, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, DIG_ROLE, FACING_VECTOR, placeBlueprint, STRUCTURAL_ROLES, type Blueprint, type BlockRole, type Variants, type WorldCell } from "./blueprint.ts";
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { faceFits } from "#src/navigation/processes/building/build-cell.ts";
 import { clingsBehindFacing as runtimeClings } from "#src/world/block-states.ts";
@@ -230,7 +230,7 @@ function doorProblems(cells: ReadonlyMap<string, WorldCell>, door: WorldCell, la
  */
 export function validateBlueprint(blueprint: Blueprint, palette: RolePalette, variants: Variants): string[] {
   const problems = [...blockProblems(blueprint, palette, variants)];
-  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+  const anchor = anchorOf(blueprint);
   const rolesMissing = blueprint.cells.some((cell) => cell.role !== DIG_ROLE && palette[cell.role] === undefined);
   if (anchor === undefined) problems.push("the blueprint has no door cell.");
   else if (!rolesMissing) {

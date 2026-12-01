@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
 import { stackSizeOf } from "../newest-registry.ts";
-import { billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
 import { blockId, DEFAULT_STYLE, findDataDirectory, kebabId, STYLES, variantsSchema } from "./styles.ts";
 import { groupEntryOf, supportGroups, validateBlueprint, type SupportGroup } from "./support.ts";
@@ -104,7 +104,7 @@ function blueprintOfLayers(file: string, data: TemplateFile): Blueprint {
 
 /** The highest support group of the blueprint (its layer, with the front facing north and the door at its own cell). */
 function highestGroup(blueprint: Blueprint, data: TemplateFile): number {
-  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+  const anchor = anchorOf(blueprint);
   if (anchor === undefined) return 0;
   const placed = placeBlueprint(blueprint, data.palette, anchor, "north", data.variants);
   const { groups } = supportGroups(placed);
@@ -254,12 +254,15 @@ function derivedStages(batches: readonly (readonly WorldCell[])[], end: number):
   ].filter((stage) => stage.first <= stage.last);
 }
 
-/** Declared stages: each call goes to the first stage whose `top` reaches its layer; calls of one stage are contiguous. */
-function declaredStages(template: Template, batches: readonly (readonly WorldCell[])[], groups: ReadonlyMap<string, SupportGroup>, end: number): Stage[] {
+/**
+ * Declared stages: each call goes to the first stage whose `top` reaches its layer; calls of one stage are contiguous.
+ * The layer base is the anchor's world y (`anchorY`, the site's cell) less the anchor's blueprint y; without it, the door's.
+ */
+function declaredStages(template: Template, batches: readonly (readonly WorldCell[])[], groups: ReadonlyMap<string, SupportGroup>, end: number, anchorY?: number): Stage[] {
   const declared = template.stages ?? [];
-  const anchor = template.blueprint.cells.find((cell) => cell.role === "door");
+  const anchor = anchorOf(template.blueprint);
   const door = batches.flat().find((cell) => cell.role === "door");
-  const base = door === undefined || anchor === undefined ? 0 : door.y - anchor.y;
+  const base = anchorY !== undefined && anchor !== undefined ? anchorY - anchor.y : door === undefined || anchor === undefined ? 0 : door.y - anchor.y;
   const stages: Stage[] = [];
   for (let index = 0; index < end; index += 1) {
     const sample = batches[index]![0]!;
@@ -307,11 +310,11 @@ function cutByStacks(stages: readonly Stage[], counted: readonly (readonly World
  * and finish derived from the calls; each over `STAGE_STACKS` stacks is cut at a call boundary. Contiguous, covering
  * every call.
  */
-export function stagesOf(template: Template, batches: readonly (readonly WorldCell[])[], groups: ReadonlyMap<string, SupportGroup>): Stage[] {
+export function stagesOf(template: Template, batches: readonly (readonly WorldCell[])[], groups: ReadonlyMap<string, SupportGroup>, anchorY?: number): Stage[] {
   const closing = finishStart(batches);
   const lastBatch = batches.length - 1;
   const staged = template.stages === undefined
     ? [...derivedStages(batches, closing), ...(closing < batches.length ? [{ name: "finish", first: closing, last: lastBatch }] : [])]
-    : declaredStages(template, batches, groups, closing).map((stage, index, all) => (index === all.length - 1 ? { ...stage, last: lastBatch } : stage));
+    : declaredStages(template, batches, groups, closing, anchorY).map((stage, index, all) => (index === all.length - 1 ? { ...stage, last: lastBatch } : stage));
   return cutByStacks(staged, cellsCountedOnce(batches));
 }

@@ -91,7 +91,7 @@ export function planTemplate(template: Template, site: Site, materials: Material
   const counted = cellsCountedOnce(batches);
   return {
     template, site, materials: other, shapes: remembered, cells, bill: billOfMaterials(cells), batches, sign: placeSign(template.blueprint, site.door, site.facing), roofTop: roofTop(cells),
-    stages: stagesOf(template, batches, supportGroups(cells).groups),
+    stages: stagesOf(template, batches, supportGroups(cells).groups, site.door.y),
     stageBill: (stage) => billOfMaterials(counted.slice(stage.first, stage.last + 1).flat()),
   };
 }
