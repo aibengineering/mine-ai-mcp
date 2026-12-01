@@ -638,3 +638,49 @@ test("a policy that admits no scaffold block says no block may be used, without 
   assert.match(error, /; no block may be used as scaffold to stand on now: your movement policy admits none besides the blocks being built with\.$/);
   assert.doesNotMatch(error, /carry some/);
 });
+
+test("cells may ask a door's hinge, an open state and a double slab, and the parse keeps them", () => {
+  assert.deepEqual(
+    parseBuildStructureRequest({ blocks: [
+      { x: 1, y: 64, z: 1, block_name: "oak_door", facing: "south", hinge: "right", open: false },
+      { x: 2, y: 64, z: 1, block_name: "oak_trapdoor", open: true },
+      { x: 3, y: 64, z: 1, block_name: "spruce_slab", half: "double" },
+    ] }).cells,
+    [
+      { x: 1, y: 64, z: 1, blockName: "oak_door", facing: "south", hinge: "right", open: false },
+      { x: 2, y: 64, z: 1, blockName: "oak_trapdoor", open: true },
+      { x: 3, y: 64, z: 1, blockName: "spruce_slab", half: "double" },
+    ],
+  );
+});
+
+test("a hinge needs the door's facing, and a hinge other than left or right is refused at parse", () => {
+  assert.throws(() => parseBuildStructureRequest({ blocks: [{ x: 1, y: 64, z: 1, block_name: "oak_door", hinge: "right" }] }), /a hinge needs the door's facing/);
+  assert.throws(() => parseBuildStructureRequest({ blocks: [{ x: 1, y: 64, z: 1, block_name: "oak_door", facing: "south", hinge: "middle" }] }));
+});
+
+test("a state the block lacks in its registry is refused before any block is touched: a stair has no double half, a slab and a trapdoor do", async () => {
+  const { bot, physics, placements } = structureWorld();
+  const stairs = await buildStructure(bot, { cells: [{ x: 2, y: 64, z: 0, blockName: "spruce_stairs", half: "double" }], removeWrongBlocks: false }, {}, physics);
+  assert.deepEqual(stairs, {
+    status: "failed",
+    error: "[BUILD_UNKNOWN_STATE] spruce_stairs has no half double.",
+    structure: null,
+  });
+  assert.deepEqual(placements, []);
+  for (const cell of [
+    { x: 3, y: 64, z: 0, blockName: "spruce_slab", half: "double" },
+    { x: 4, y: 64, z: 0, blockName: "oak_trapdoor", open: true },
+    { x: 5, y: 64, z: 0, blockName: "oak_door", open: false },
+  ] as StructureCell[]) {
+    const result = await buildStructure(bot, { cells: [cell], removeWrongBlocks: false }, {}, physics);
+    assert.doesNotMatch(JSON.stringify(result), /BUILD_UNKNOWN_STATE/, `${cell.blockName} asks a state it has`);
+  }
+});
+
+test("a hinge and an open state are asked per cell: cells differing only in hinge are refused as asked both ways", () => {
+  assert.throws(() => parseBuildStructureRequest({ blocks: [
+    { x: 1, y: 64, z: 1, block_name: "oak_door", facing: "south", hinge: "left" },
+    { x: 1, y: 64, z: 1, block_name: "oak_door", facing: "south", hinge: "right" },
+  ] }), /both oak_door facing south hinge left and oak_door facing south hinge right/);
+});

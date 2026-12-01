@@ -2,9 +2,21 @@
 import type { WorldBlock } from "../../../world/index.js";
 import type { BlockPosition } from "../../index.js";
 import { facingVector, type HorizontalFacing } from "../../../world/facing.js";
-import type { BlockAxis, BlockHalf } from "../../../world/block-states.js";
+import type { BlockAxis, CellHalf, DoorHinge } from "../../../world/block-states.js";
 
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
+
+/**
+ * The named limit of a cell asking a state placement cannot give yet (a double slab, a door's hinge, an open or closed
+ * door, trapdoor or gate: their clicks are later tasks), or null. Refused before any dig or placement, so no block is
+ * placed wrong and then dug again.
+ */
+export function unplaceableStateOf(cell: BuildCell): string | null {
+  if (cell.half === "double") return `placing a ${cell.blockName} double is not supported yet`;
+  if (cell.hinge !== undefined) return `placing a ${cell.blockName} with a hinge is not supported yet`;
+  if (cell.open !== undefined) return `placing a ${cell.blockName} open or closed is not supported yet`;
+  return null;
+}
 
 /** Whether the request asks this cell dug clear, not a block placed. */
 export function digsClear(cell: Pick<BuildCell, "blockName">): boolean {
@@ -22,10 +34,17 @@ export interface BuildCell {
    * passes an open door from any side, walked into it for good.
    */
   readonly facing?: HorizontalFacing;
-  /** The upper or lower half of stairs, a slab (its `type`) or a trapdoor, set by where the side face is clicked. */
-  readonly half?: BlockHalf;
+  /**
+   * The upper or lower half of stairs, a slab (its `type`) or a trapdoor, set by where the side face is clicked; `double`
+   * is a slab's two halves in one cell, which no click makes.
+   */
+  readonly half?: CellHalf;
   /** The axis of a log or pillar, set by the face it is placed against. */
   readonly axis?: BlockAxis;
+  /** The side a door's hinges are on, seen facing the way it faces (the registry's `hinge` state). */
+  readonly hinge?: DoorHinge;
+  /** Whether a door, trapdoor or gate stands open; the bot uses it by hand once placed. */
+  readonly open?: boolean;
 }
 
 /**
@@ -46,10 +65,23 @@ export function faceFits(face: { readonly x: number; readonly y: number; readonl
   return true;
 }
 
-/** The states a block has, in the cell's terms: a slab's `type` is its half. */
-function statesOf(block: WorldBlock): { readonly facing: unknown; readonly half: unknown; readonly axis: unknown } {
+/** The states a block has, in the cell's terms: a slab's `type` is its half; a boolean state may read as text. */
+function statesOf(block: WorldBlock): {
+  readonly facing: unknown;
+  readonly half: unknown;
+  readonly axis: unknown;
+  readonly hinge: unknown;
+  readonly open: boolean | undefined;
+} {
   const properties = block.getProperties() as Readonly<Record<string, unknown>>;
-  return { facing: properties.facing, half: properties.half ?? properties.type, axis: properties.axis };
+  const open = properties.open;
+  return {
+    facing: properties.facing,
+    half: properties.half ?? properties.type,
+    axis: properties.axis,
+    hinge: properties.hinge,
+    open: open === undefined ? undefined : open === true || open === "true",
+  };
 }
 
 /**
@@ -59,11 +91,16 @@ function statesOf(block: WorldBlock): { readonly facing: unknown; readonly half:
  */
 export function holdsCell(block: WorldBlock, cell: BuildCell): boolean {
   if (block.name !== cell.blockName) return false;
-  if (cell.facing === undefined && cell.half === undefined && cell.axis === undefined) return true;
+  if (
+    cell.facing === undefined && cell.half === undefined && cell.axis === undefined &&
+    cell.hinge === undefined && cell.open === undefined
+  ) return true;
   const states = statesOf(block);
   return (cell.facing === undefined || states.facing === undefined || states.facing === cell.facing) &&
     (cell.half === undefined || states.half === undefined || states.half === cell.half) &&
-    (cell.axis === undefined || states.axis === undefined || states.axis === cell.axis);
+    (cell.axis === undefined || states.axis === undefined || states.axis === cell.axis) &&
+    (cell.hinge === undefined || states.hinge === undefined || states.hinge === cell.hinge) &&
+    (cell.open === undefined || states.open === undefined || states.open === cell.open);
 }
 
 /** A block for the audit: its name, and the states the cell asks about, as they are. */
@@ -73,6 +110,8 @@ export function described(block: WorldBlock, cell: BuildCell): string {
     cell.facing !== undefined && typeof states.facing === "string" ? `facing ${states.facing}` : null,
     cell.half !== undefined && typeof states.half === "string" ? states.half : null,
     cell.axis !== undefined && typeof states.axis === "string" ? `along ${states.axis}` : null,
+    cell.hinge !== undefined && typeof states.hinge === "string" ? `hinge ${states.hinge}` : null,
+    cell.open !== undefined && states.open !== undefined ? (states.open ? "open" : "closed") : null,
   ].filter((part): part is string => part !== null);
   return [block.name, ...shown].join(" ");
 }

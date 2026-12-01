@@ -64,6 +64,15 @@ test("a keep_region the bot has no such region for is refused before any block, 
   assert.equal(next.status, "succeeded");
 });
 
+test("a state the block lacks is refused as unknown state, ahead of a missing keep_region", async () => {
+  const { bot, physics, placements } = structureWorld();
+  setProtectedRegionsProvider(bot, () => [house()]);
+  const blocks = [{ x: 10, y: 64, z: 0, block_name: "spruce_stairs", half: "double" }];
+  const refused = await buildStructure(bot, parseBuildStructureRequest({ blocks, keep_region: 8 }), {}, physics);
+  assert.deepEqual(refused, { status: "failed", error: "[BUILD_UNKNOWN_STATE] spruce_stairs has no half double.", structure: null });
+  assert.deepEqual(placements, [], "no block placed");
+});
+
 test("a cell in someone else's region is refused as before, ahead of the keep_region check", async () => {
   const { bot, physics, placements } = structureWorld();
   setProtectedRegionsProvider(bot, () => [house({ regionId: 3, owner: "Tom" })]);

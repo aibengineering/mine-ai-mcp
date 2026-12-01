@@ -544,8 +544,11 @@ A cell whose block is `air` is dug clear rather than placed, whatever
 the bot looks that way while placing it, and the same block facing elsewhere
 counts as a wrong block. A house door should face along its doorway, or its
 open panel lies across the way through. A cell may also add `half` (`top`,
-`bottom`) for stairs, slabs (their `type`) and trapdoors, and `axis` (`x`, `y`,
-`z`) for logs and other blocks with an axis. The bot gets them as a player
+`bottom`, or `double` for a slab: two slabs in one cell) for stairs, slabs (their
+`type`) and trapdoors, `axis` (`x`, `y`, `z`) for logs and other blocks with an
+axis, `hinge` (`left`, `right`, with `facing`: the side the door's hinges are on)
+for a door, and `open` (`true`, `false`) for a door, trapdoor or gate, used by
+hand once placed. The bot gets them as a player
 would (ADR-013): an axis from the face it places against (a horizontal beam
 waits for a neighbour on its axis), a half from placing against the block above
 or below, or from clicking a side face above or below its middle. A block in

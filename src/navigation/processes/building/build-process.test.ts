@@ -8,7 +8,7 @@ import { structureWorld } from "../../../test-support/structure-world.js";
 import { createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { observation } from "../../../test-support/navigation.js";
-import { digsClear } from "./build-cell.js";
+import { described, digsClear } from "./build-cell.js";
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 const goalTestWorld = new GoalTestWorld();
@@ -427,6 +427,19 @@ test("a route that cannot reach a cell refuses that cell and carries on with the
   assert.equal(placements.length, 1, "the other cell was still built");
   assert.ok(kinds(result).includes("refused"));
   assert.ok(kinds(result).includes("correct"));
+});
+
+test("a double slab cell is refused with its named limit, never placed as a single slab or dug", async () => {
+  const { bot, physics, placements } = structureWorld();
+  const result = await build(bot, {
+    ...physics,
+    cells: [{ position: { x: 10, y: 64, z: 0 }, blockName: "spruce_slab", half: "double" }],
+    removeWrongBlocks: true,
+  });
+  assert.deepEqual(kinds(result), ["refused"]);
+  const state = result.cells[0]!.state;
+  assert.ok(state.kind === "refused" && state.reason.includes("double") && state.reason.includes("not supported yet"), JSON.stringify(state));
+  assert.equal(placements.length, 0, "no single slab was placed in the double cell");
 });
 
 test("keptWith reads both sets live", () => {
@@ -1178,6 +1191,33 @@ test("the cell-state cache is refreshed 1 s later though the wall clock stepped 
   await clock.advance(100);
   clock.stepWallClock(1_200);
   assert.equal(kindOfCell(), "correct", "100 ms of clock: the cache still holds");
+});
+
+test("a cell asking a hinge or an open state holds only a block in it, and a double slab holds only its type double", () => {
+  const { bot, put } = structureWorld();
+  const block = (name: string, properties: Record<string, unknown>) => {
+    put(new Vec3(0, 64, 0), name, properties);
+    return bot.blockAt(new Vec3(0, 64, 0))!;
+  };
+  const at = { x: 0, y: 64, z: 0 };
+  const door: BuildCell = { position: at, blockName: "oak_door", facing: "south", hinge: "right" };
+  const lower = { facing: "south", half: "lower", open: false };
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right" }), door), true);
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "left" }), door), false);
+  const open: BuildCell = { position: at, blockName: "oak_door", open: true };
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right", open: true }), open), true);
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right", open: false }), open), false);
+  const double: BuildCell = { position: at, blockName: "spruce_slab", half: "double" };
+  assert.equal(holdsCell(block("spruce_slab", { type: "double" }), double), true);
+  assert.equal(holdsCell(block("spruce_slab", { type: "top" }), double), false);
+  assert.equal(holdsCell(block("stone", {}), { position: at, blockName: "stone", hinge: "right" }), true, "a state the block lacks is free");
+});
+
+test("a cell asking facing, hinge and open reads its block as the audit names it: facing, hinge, then open or closed", () => {
+  const { bot, put } = structureWorld();
+  put(new Vec3(0, 64, 0), "oak_door", { facing: "south", half: "lower", hinge: "left", open: false });
+  const cell: BuildCell = { position: { x: 0, y: 64, z: 0 }, blockName: "oak_door", facing: "south", hinge: "left", open: false };
+  assert.equal(described(bot.blockAt(new Vec3(0, 64, 0))!, cell), "oak_door facing south hinge left closed");
 });
 
 test("digsClear: a dig-clear cell is dug, an end_stone cell is placed", () => {

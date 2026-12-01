@@ -5,13 +5,13 @@ import { registryNameSchema } from "../registry-name.js";
 import { reserveCountsOf, reserveItemsInputSchema } from "../reserve-items.js";
 import { REFUSAL_CAUSES } from "../../world/placement.js";
 import { HORIZONTAL_FACINGS, type HorizontalFacing } from "../../world/facing.js";
-import { BLOCK_AXES, BLOCK_HALVES, type BlockAxis, type BlockHalf } from "../../world/block-states.js";
+import { BLOCK_AXES, CELL_HALVES, DOOR_HINGES, type BlockAxis, type CellHalf, type DoorHinge } from "../../world/block-states.js";
 import { DIG_CLEAR_BLOCK } from "../../world/dig-clear.js";
 
 export { DIG_CLEAR_BLOCK } from "./dig-clear.js";
 export const BUILD_STRUCTURE = "build_structure" as const;
 export const BUILD_STRUCTURE_DESCRIPTION =
-  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched.";
+  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched. A door may ask its hinge side and a door, trapdoor or gate to stand open (used by hand once placed); a slab cell may ask half double; stair corners follow the facings of the stairs beside them.";
 
 /** How many cells one build may describe; a portal preset is twenty and a small shelter under a hundred. */
 export const MAX_STRUCTURE_CELLS = 256;
@@ -20,32 +20,48 @@ export const MAX_KEEP_CELLS = 2048;
 
 const coordinate = (axis: string) => z.number().int().safe().describe(`Absolute ${axis} coordinate.`);
 
-export const structureCellSchema = z.strictObject({
-  x: coordinate("X"),
-  y: coordinate("Y"),
-  z: coordinate("Z"),
-  block_name: registryNameSchema.describe(
-    "Block registry name carried as an item, such as cobblestone; air asks for the cell to be dug clear.",
-  ),
-  facing: z
-    .enum(HORIZONTAL_FACINGS)
-    .optional()
-    .describe(
-      "For a block Minecraft orients by the player's facing (a door, stairs): the facing it must have. The bot faces that way while placing it, and the same block facing elsewhere counts as wrong.",
+export const structureCellSchema = z
+  .strictObject({
+    x: coordinate("X"),
+    y: coordinate("Y"),
+    z: coordinate("Z"),
+    block_name: registryNameSchema.describe(
+      "Block registry name carried as an item, such as cobblestone; air asks for the cell to be dug clear.",
     ),
-  half: z
-    .enum(BLOCK_HALVES)
-    .optional()
-    .describe(
-      "For stairs, slabs and trapdoors: the upper or lower half it must take (a slab's type). The bot clicks above or below the middle of a side face, or places against the block above or below, as a player would; the other half counts as wrong.",
-    ),
-  axis: z
-    .enum(BLOCK_AXES)
-    .optional()
-    .describe(
-      "For logs and other blocks with an axis: the axis it must lie along. The bot places it against a neighbour on that axis (a horizontal beam needs one beside it); another axis counts as wrong.",
-    ),
-});
+    facing: z
+      .enum(HORIZONTAL_FACINGS)
+      .optional()
+      .describe(
+        "For a block Minecraft orients by the player's facing (a door, stairs): the facing it must have. The bot faces that way while placing it, and the same block facing elsewhere counts as wrong.",
+      ),
+    half: z
+      .enum(CELL_HALVES)
+      .optional()
+      .describe(
+        "For stairs, slabs and trapdoors: the upper or lower half it must take (a slab's type), or double for a slab: two slabs in one cell. The bot clicks above or below the middle of a side face, or places against the block above or below, as a player would; the other half counts as wrong.",
+      ),
+    hinge: z
+      .enum(DOOR_HINGES)
+      .optional()
+      .describe(
+        "For a door, with facing: the side its hinges are on, seen facing the way it faces; the bot clicks that side of the block under it. A door whose neighbouring blocks set the other side is refused, never placed wrong.",
+      ),
+    open: z
+      .boolean()
+      .optional()
+      .describe("For a door, trapdoor or gate: whether it must stand open; the bot uses it by hand once placed."),
+    axis: z
+      .enum(BLOCK_AXES)
+      .optional()
+      .describe(
+        "For logs and other blocks with an axis: the axis it must lie along. The bot places it against a neighbour on that axis (a horizontal beam needs one beside it); another axis counts as wrong.",
+      ),
+  })
+  .superRefine((cell, context) => {
+    if (cell.hinge !== undefined && cell.facing === undefined) {
+      context.addIssue({ code: "custom", message: "a hinge needs the door's facing", path: ["hinge"] });
+    }
+  });
 
 export const portalFrameRequestSchema = z.strictObject({
   x: coordinate("X").describe("Absolute X of the interior's lowest corner."),
@@ -91,13 +107,24 @@ export interface StructureCell {
   readonly z: number;
   readonly blockName: string;
   readonly facing?: HorizontalFacing;
-  readonly half?: BlockHalf;
+  readonly half?: CellHalf;
   readonly axis?: BlockAxis;
+  readonly hinge?: DoorHinge;
+  readonly open?: boolean;
 }
 
-/** How a cell reads in messages: its block and every state it asks for. */
-export function describeStructureCell(cell: Pick<StructureCell, "blockName" | "facing" | "half" | "axis">): string {
-  return [cell.blockName, cell.facing && `facing ${cell.facing}`, cell.half, cell.axis && `along ${cell.axis}`]
+/** How a cell reads in messages: its block and every state it asks for, in the order block, facing, half, axis, hinge, open or closed. */
+export function describeStructureCell(
+  cell: Pick<StructureCell, "blockName" | "facing" | "half" | "axis" | "hinge" | "open">,
+): string {
+  return [
+    cell.blockName,
+    cell.facing && `facing ${cell.facing}`,
+    cell.half,
+    cell.axis && `along ${cell.axis}`,
+    cell.hinge && `hinge ${cell.hinge}`,
+    cell.open !== undefined && (cell.open ? "open" : "closed"),
+  ]
     .filter(Boolean)
     .join(" ");
 }
@@ -149,6 +176,8 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
       ...(cell.facing !== undefined && { facing: cell.facing }),
       ...(cell.half !== undefined && { half: cell.half }),
       ...(cell.axis !== undefined && { axis: cell.axis }),
+      ...(cell.hinge !== undefined && { hinge: cell.hinge }),
+      ...(cell.open !== undefined && { open: cell.open }),
     })),
     ...(value.portal_frame ? portalFrameCells(value.portal_frame) : []),
   ];
@@ -270,6 +299,8 @@ function describeNoScaffold({ admitted }: NoScaffoldCarried): string {
 
 export const buildStructureOutcomes = {
   unknownBlock: (blockName: string) => `[BUILD_UNKNOWN_BLOCK] Minecraft has no block named ${blockName}.`,
+  unknownState: (blockName: string, property: string, value: string) =>
+    `[BUILD_UNKNOWN_STATE] ${blockName} has no ${property} ${value}.`,
   incomplete: (wrong: number, left: string, missing: string, noScaffold?: NoScaffoldCarried) =>
     `[BUILD_INCOMPLETE] ${wrong} cell${wrong === 1 ? "" : "s"} still wrong: ${left}` +
     (missing ? `; short of ${missing}` : "") +

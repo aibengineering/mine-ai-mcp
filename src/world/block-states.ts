@@ -59,6 +59,14 @@ function computeClings(registry: IndexedData, block: string): boolean {
 export const BLOCK_HALVES = ["top", "bottom"] as const;
 export type BlockHalf = (typeof BLOCK_HALVES)[number];
 
+/** A half a structure cell may ask: a slab's `type` also has `double` (two slabs in one cell), which no click makes. */
+export const CELL_HALVES = [...BLOCK_HALVES, "double"] as const;
+export type CellHalf = (typeof CELL_HALVES)[number];
+
+/** The side a door's hinges are on, seen facing the way it faces (the registry's `hinge` state). */
+export const DOOR_HINGES = ["left", "right"] as const;
+export type DoorHinge = (typeof DOOR_HINGES)[number];
+
 /** Logs, pillars and other blocks with an `axis` lie along the axis of the face they were placed against. */
 export const BLOCK_AXES = ["x", "y", "z"] as const;
 export type BlockAxis = (typeof BLOCK_AXES)[number];

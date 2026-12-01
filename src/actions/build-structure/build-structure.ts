@@ -129,6 +129,8 @@ function toBuildCell(cell: StructureCell): BuildCell {
     ...(cell.facing !== undefined && { facing: cell.facing }),
     ...(cell.half !== undefined && { half: cell.half }),
     ...(cell.axis !== undefined && { axis: cell.axis }),
+    ...(cell.hinge !== undefined && { hinge: cell.hinge }),
+    ...(cell.open !== undefined && { open: cell.open }),
   };
 }
 
@@ -287,12 +289,45 @@ function keptCells(run: BuildRun, protectedCells: CellKeys): CellKeys {
   return keepBox === null ? withKeep : keptWith(withKeep, regionKeep(keepBox, requestKeys, progress.scaffold));
 }
 
-/** Why the request cannot start at all (a block the game lacks, a region someone else owns, a `keep_region` not its own here), else null. */
+/**
+ * The first state a cell asks that its block's registry entry cannot have, else null: an enum value outside the
+ * property's `values`, or a boolean the block cannot take (none: a bool takes either). A property the block lacks is
+ * free, as the audit reads it (`holdsCell`). A slab's `type` is its half, as in the audit.
+ */
+function unknownStateOf(registry: Bot["registry"], cell: StructureCell): { property: string; value: string } | null {
+  const states = registry.blocksByName[cell.blockName]?.states ?? [];
+  const asked: readonly { readonly property: string; readonly name: string; readonly value: string | boolean | undefined }[] = [
+    { property: "facing", name: "facing", value: cell.facing },
+    { property: "half", name: "half", value: cell.half },
+    { property: "axis", name: "axis", value: cell.axis },
+    { property: "hinge", name: "hinge", value: cell.hinge },
+    { property: "open", name: "open", value: cell.open },
+  ];
+  for (const { property, name, value } of asked) {
+    if (value === undefined) continue;
+    const state = states.find((candidate) => candidate.name === name) ?? (name === "half" ? states.find((candidate) => candidate.name === "type") : undefined);
+    if (state === undefined || state.type === "bool" || state.values?.includes(String(value))) continue;
+    return { property, value: String(value) };
+  }
+  return null;
+}
+
+/** Why the request cannot start at all (a block the game lacks, a state it lacks, a region someone else owns, a `keep_region` not its own here), else null. */
 function requestRefusal(run: BuildRun): BuildStructureResult | null {
   const { bot, request, dimension } = run;
   for (const cell of request.cells) {
     if (!bot.registry.blocksByName[cell.blockName]) {
       return { status: "failed", error: buildStructureOutcomes.unknownBlock(cell.blockName), structure: null };
+    }
+  }
+  for (const cell of request.cells) {
+    const unknown = unknownStateOf(bot.registry, cell);
+    if (unknown !== null) {
+      return {
+        status: "failed",
+        error: buildStructureOutcomes.unknownState(cell.blockName, unknown.property, unknown.value),
+        structure: null,
+      };
     }
   }
   // Someone else's protected build is not this bot's to change, whoever asked (ADR-012).

@@ -57,7 +57,7 @@ import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { facingVector } from "../../../world/facing.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
-import { described, digsClear, faceFits, holdsCell, type BuildCell } from "./build-cell.js";
+import { described, digsClear, faceFits, holdsCell, unplaceableStateOf, type BuildCell } from "./build-cell.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
@@ -304,6 +304,7 @@ export class BuildTargeting {
     const block = this.bot.blockAt(position);
     if (block === null) return { kind: "unloaded" };
     if (holdsCell(block, cell) || (digsClear(cell) && isAir(block))) return { kind: "correct" };
+    if (unplaceableStateOf(cell) !== null) return { kind: "refused", cause: "policy", reason: unplaceableStateOf(cell)! };
     const refused = this.progress.refused.get(keyOf(cell.position));
     if (refused !== undefined && (refused.stamp === undefined || refused.stamp === routeStamp())) {
       return { kind: "refused", cause: refused.cause, reason: refused.reason };
@@ -578,8 +579,7 @@ async function placeCell(
       expectedCells: [target.position],
       matches: (block) => holdsCell(block, target),
       stillInReach: () => targeting.reaches(target.position),
-      ...(target.facing !== undefined && { lookDirection: facingVector(target.facing) }),
-      ...(target.half !== undefined && { half: target.half }),
+      ...(target.facing !== undefined && { lookDirection: facingVector(target.facing) }), ...(target.half !== undefined && target.half !== "double" && { half: target.half }),
       signal,
     });
     if (placed.kind === "placed") {
