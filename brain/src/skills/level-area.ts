@@ -1,13 +1,20 @@
 // Leveling a zone on request (level_area): between marker blocks, around a player, or between corners.
 import type { Step } from "../actions.ts";
-import { LEVEL_BLOCK_BUDGET, LEVEL_LIMITS, type Zone } from "../building/terrain.ts";
+import { LEVEL_BLOCK_BUDGET, LEVEL_LIMITS, levelBox, levelTiles, type LevelOptions, type Zone } from "../building/terrain.ts";
 import { claimsToKeepOff } from "../protected-areas.ts";
+import type { Position, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { levelZone } from "./level-zone.ts";
+import { FILL_MARGIN_BELOW, levelBlockers, levelZone, type LevelCounts } from "./level-zone.ts";
 import { distanceBetween, unseenPlayer, whereIs } from "./positions.ts";
+import { releaseArea } from "./protect-area.ts";
+import { LEVELING_LABEL, noteArea } from "./protected-areas.ts";
 
-/** How far away marker blocks are looked for. */
-const MARKER_RANGE = 48;
+/**
+ * How far away marker blocks are looked for: the diagonal of the widest zone, so standing anywhere in a zone she finds
+ * all its corners, never two of them taken for a strip (review of plan 2026-11-29-build-scale T4: 48 missed the far
+ * corners of a 64 x 64 zone).
+ */
+const MARKER_RANGE = Math.ceil(LEVEL_LIMITS.zoneSide * Math.SQRT2);
 /** The most marker blocks a zone has: its corners. */
 const MAX_MARKERS = 4;
 
@@ -50,10 +57,85 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   }
   if (level === undefined) return { status: "failed", detail: "level_area with corners needs the walking level y" };
   const [width, depth] = [zone.maxX - zone.minX + 1, zone.maxZ - zone.minZ + 1];
-  if (width > LEVEL_LIMITS.side || depth > LEVEL_LIMITS.side) return { status: "failed", detail: `the zone is ${width} by ${depth}: at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side} at a time` };
+  const { zoneSide } = LEVEL_LIMITS;
+  if (width > zoneSide || depth > zoneSide) return { status: "failed", detail: `the zone is ${width} by ${depth}: at most ${zoneSide} by ${zoneSide} at a time` };
   // One layer under the level: a flat floor, bridged over a pond or a ravine, not columns hanging into it (owner,
   // 2026-10-02: "a flat platform of 1 level").
+  const options: TileOptions = { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, ...(step.fill !== undefined && { fillWith: step.fill }) };
   // Others' sign claims are kept off unless the step says otherwise (spec 2026-11-25-sign-claims D6).
   const claims = claimsToKeepOff(context, step.ignore_claims);
-  return levelZone(context, zone, level, `${width}x${depth} at y ${level}`, { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, claims, ...(step.fill !== undefined && { fillWith: step.fill }) });
+  const size = `${width}x${depth}`;
+  if (levelTiles(zone).length === 1) return levelZone(context, zone, level, `${size} at y ${level}`, { ...options, claims });
+  return levelTiled(context, { zone, level, size, from: snapshot.position }, options, claims);
+}
+
+/** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
+type TileOptions = LevelOptions & { readonly fillWith?: string };
+
+/** A zone of several tiles one step levels: its size (`64x48`) and walking level, and where she stands. */
+interface TiledZone {
+  readonly zone: Zone;
+  readonly level: number;
+  readonly size: string;
+  readonly from: Pick<Position, "x" | "z">;
+}
+
+/**
+ * One `level_area` step over a zone bigger than a tile (plan 2026-11-29-build-scale): the whole zone's areas and
+ * claims first, so a zone that cannot be leveled fails before a tile moves a block; then the zone held as her own
+ * leveling area while the nearest tile that still moves blocks is leveled, so a tile's fill is never dug out of a tile
+ * leveled before (a tile's own margin covers only 4 blocks around it).
+ */
+async function levelTiled(context: SkillContext, job: TiledZone, options: TileOptions, claims: readonly SignClaimFact[]): Promise<SkillResult> {
+  const { zone, level, size } = job;
+  const blocked = await levelBlockers(context, zone, level, `${size} at y ${level}`, { claims });
+  if (blocked !== null) return blocked;
+  const held = await context.runtime.protectRegion({
+    min: { x: zone.minX, y: level - FILL_MARGIN_BELOW, z: zone.minZ },
+    max: levelBox(zone, level).max,
+    label: `${LEVELING_LABEL}zone ${size}`,
+    reason: "Keep my own digging for fill out of the zone I am leveling tile by tile.",
+  });
+  if (held.status === "failed") return { status: "failed", detail: `could not set the zone aside: ${held.error}` };
+  noteArea(context, held.area);
+  try {
+    return await levelNearestTile(context, job, options, held.area.regionId);
+  } finally {
+    await releaseArea(context, held.area.regionId);
+  }
+}
+
+/**
+ * Levels the tiles nearest first until one moves blocks or fails; a tile that moved none (already level, or left with
+ * only cells it may not dig) is counted as checked and the next one is tried. No progress is stored: the world is the
+ * record, and the same step again finds the tiles leveled before already level.
+ */
+async function levelNearestTile(context: SkillContext, job: TiledZone, options: TileOptions, zoneRegion: number): Promise<SkillResult> {
+  const tiles = tilesNearestFirst(levelTiles(job.zone), job.from);
+  let left = 0;
+  for (const [index, tile] of tiles.entries()) {
+    if (context.signal.aborted) return { status: "stopped" };
+    let counts: LevelCounts = { moved: 0, left: 0 };
+    const what = `tile ${index + 1} of ${tiles.length} (x ${tile.minX}..${tile.maxX}, z ${tile.minZ}..${tile.maxZ}) of ${job.size} at y ${job.level}`;
+    const result = await levelZone(context, tile, job.level, what, { ...options, claims: [], report: (got) => { counts = got; } }, [], [zoneRegion]);
+    if (result.status !== "done") return result;
+    left += counts.left;
+    if (counts.moved === 0) continue;
+    const checked = index + 1;
+    if (checked === tiles.length) return { status: "done", detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
+    return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level` };
+  }
+  return { status: "done", detail: wholeZoneLevel(job, left) };
+}
+
+/** The tiles by the squared horizontal distance of their middle from `from`, nearest first (ties keep their order). */
+function tilesNearestFirst(tiles: readonly Zone[], from: Pick<Position, "x" | "z">): Zone[] {
+  const distance = (tile: Zone) => ((tile.minX + tile.maxX + 1) / 2 - from.x) ** 2 + ((tile.minZ + tile.maxZ + 1) / 2 - from.z) ** 2;
+  return [...tiles].sort((a, b) => distance(a) - distance(b));
+}
+
+/** "the whole 64x48 zone at y 70 is level", with the cells the tiles left because she may not dig them. */
+function wholeZoneLevel(job: TiledZone, left: number): string {
+  const except = left === 0 ? "" : ` except ${left} cell${left === 1 ? "" : "s"} it may not dig`;
+  return `the whole ${job.size} zone at y ${job.level} is level${except}`;
 }

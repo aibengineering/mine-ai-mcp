@@ -1,4 +1,5 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { MAX_REGION_SIDE } from "#src/bot-data/protected-regions.ts";
 import { areaKey, type BlockArea, type ToolClass } from "../runtime-client.ts";
 
 /** A rectangle of columns (inclusive bounds). */
@@ -17,8 +18,11 @@ export interface TerrainCell {
   readonly block: string;
 }
 
-/** Limits of one leveling job (owner-approved spec, 2026-10-02). */
-export const LEVEL_LIMITS = { side: 32, above: 16, below: 4 } as const;
+/**
+ * Limits of one leveling job (owner-approved spec, 2026-10-02). `zoneSide`: a zone one protected area covers (the zone
+ * itself, held while its tiles are leveled), leveled `side` by `side` a step (plan 2026-11-29-build-scale).
+ */
+export const LEVEL_LIMITS = { side: 32, zoneSide: MAX_REGION_SIDE, above: 16, below: 4 } as const;
 
 /** Blocks a levelling step may move in one go (run 12: 1324 dug for "level 12" cost 68 failed minutes). */
 export const LEVEL_BLOCK_BUDGET = 256;
@@ -73,6 +77,27 @@ export function levelBox(zone: Zone, level: number): { readonly min: { x: number
     min: { x: zone.minX, y: level - LEVEL_LIMITS.below, z: zone.minZ },
     max: { x: zone.maxX, y: level + LEVEL_LIMITS.above - 1, z: zone.maxZ },
   };
+}
+
+/**
+ * The leveling jobs of a zone: each axis cut into the fewest spans of at most {@link LEVEL_LIMITS}.side, near-equal
+ * (33 → 17 + 16, 64 → 32 + 32), tiles z-major then x (plan 2026-11-29-build-scale).
+ */
+export function levelTiles(zone: Zone): Zone[] {
+  const xSpans = levelSpans(zone.minX, zone.maxX);
+  return levelSpans(zone.minZ, zone.maxZ).flatMap(([minZ, maxZ]) => xSpans.map(([minX, maxX]) => ({ minX, maxX, minZ, maxZ })));
+}
+
+/** `low..high` cut into the fewest near-equal spans of at most {@link LEVEL_LIMITS}.side, from the low end, the longer first. */
+function levelSpans(low: number, high: number): [number, number][] {
+  const parts = Math.ceil((high - low + 1) / LEVEL_LIMITS.side);
+  const spans: [number, number][] = [];
+  for (let start = low, left = parts; left > 0; left -= 1) {
+    const length = Math.ceil((high - start + 1) / left);
+    spans.push([start, start + length - 1]);
+    start += length;
+  }
+  return spans;
 }
 
 /**

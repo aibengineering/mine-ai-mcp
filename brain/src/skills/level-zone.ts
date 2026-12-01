@@ -17,14 +17,21 @@ import { auditSuffix, onlyRefused } from "./structure-audit.ts";
 const LEVEL_TOOL_LOSSES = { perClass: 6, total: 6 };
 /** Blocks around a leveling zone where she never digs her fill, and how deep under its level. */
 const FILL_MARGIN = 4;
-const FILL_MARGIN_BELOW = 8;
+export const FILL_MARGIN_BELOW = 8;
+
+/** What a leveling that ended `done` changed: the blocks it moved, and the cells it left because it may not dig them. */
+export interface LevelCounts {
+  readonly moved: number;
+  readonly left: number;
+}
 
 /**
  * How a zone is leveled: `fillWith` the block asked for the holes; `claims` others' sign claims the zone keeps off
  * (spec 2026-11-25-sign-claims D6: only a `level_area` step without `ignore_claims` passes them; a house or a farm
- * checked its own site already, and their `ignore_claims` must not be undone here).
+ * checked its own site already, and their `ignore_claims` must not be undone here); `report` hears the counts of a
+ * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale).
  */
-type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[] };
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void };
 
 /**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
@@ -34,19 +41,8 @@ type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly cl
  */
 export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
   const { min, max } = levelBox(zone, level);
-  // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
-  // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
-  // The other bots' areas too (plan 2026-11-25-sign-claims-a3 T14): the runtime refuses leveling inside them.
-  const regions = await everyArea(context.runtime, { x: Math.floor((min.x + max.x) / 2), y: level, z: Math.floor((min.z + max.z) / 2) });
-  // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
-  for (const stale of ownLevelingOver(context, regions, { min, max })) await releaseArea(context, stale.regionId);
-  const overlapping = overlapsOf(regions, { min, max }, ownRegions);
-  const claimed = claimsOver(options.claims ?? [], { min, max });
-  if (overlapping.length > 0 || claimed.length > 0) {
-    const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
-    const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
-    return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}, or ask whoever asked you${override}` };
-  }
+  const blocked = await levelBlockers(context, zone, level, what, options, ownRegions);
+  if (blocked !== null) return blocked;
   // Her own region while she works, with a margin: fill is dug a safe distance away, never at the zone's edge or
   // under it (owner, 2026-10-02: she dug right below the zone she was leveling). A house site gets it too.
   const margin = await context.runtime.protectRegion({
@@ -64,8 +60,30 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
   }
 }
 
+/**
+ * What keeps `zone` from being leveled: the areas over it (hers, except `ownRegions`, and the other bots') and the
+ * claims of `options.claims`; the failure that says so, or null. Her stale leveling areas over it are released first,
+ * except those in `ownRegions` (a zone held while its tiles are leveled, plan 2026-11-29-build-scale).
+ */
+export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
+  const { min, max } = levelBox(zone, level);
+  // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
+  // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
+  // The other bots' areas too (plan 2026-11-25-sign-claims-a3 T14): the runtime refuses leveling inside them.
+  const regions = await everyArea(context.runtime, { x: Math.floor((min.x + max.x) / 2), y: level, z: Math.floor((min.z + max.z) / 2) });
+  // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
+  const stale = ownLevelingOver(context, regions, { min, max }).filter((area) => !ownRegions.includes(area.regionId));
+  for (const area of stale) await releaseArea(context, area.regionId);
+  const overlapping = overlapsOf(regions, { min, max }, ownRegions);
+  const claimed = claimsOver(options.claims ?? [], { min, max });
+  if (overlapping.length === 0 && claimed.length === 0) return null;
+  const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
+  const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
+  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}, or ask whoever asked you${override}` };
+}
+
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
-async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string }, reserved: readonly { readonly item: string; readonly count: number }[], { min, max }: ReturnType<typeof levelBox>): Promise<SkillResult> {
+async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions, reserved: readonly { readonly item: string; readonly count: number }[], { min, max }: ReturnType<typeof levelBox>): Promise<SkillResult> {
   const inventory = (await context.runtime.status()).inventory;
   const spare = spareOf(context, inventory, reserved);
   const planFor = (area: LevelArea) => levelPlan(zone, level, area, fillBlockFor(cellCount(levelPlan(zone, level, area, "dirt", options).phases.fillFirst), spare, options.fillWith), options);
@@ -77,7 +95,10 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
     plan = planFor(area);
     if (plan.floating) return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
   }
-  if (plan.batches.length === 0) return { status: "done", detail: `${what} is already level` };
+  if (plan.batches.length === 0) {
+    options.report?.({ moved: 0, left: 0 });
+    return { status: "done", detail: `${what} is already level` };
+  }
   const moved = plan.dug + plan.filled;
   // A pit is told whatever the count (run 13: a cellar dug by repeated small levels passed silently under the budget).
   const pitNote = plan.pit > 0 ? ` (this digs a pit ${plan.pit} deep)` : "";
@@ -105,6 +126,7 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   const { left } = levelRun.counts;
   const around = left === 0 ? "" : ` (left ${left} cell${left === 1 ? "" : "s"} it may not dig, leveled around)`;
   const column = plan.support === 0 ? "" : ` (${plan.support} of them a support column up from the ground)`;
+  options.report?.({ moved: plan.dug - left + plan.filled, left });
   return { status: "done", detail: `leveled ${what}: dug ${plan.dug - left}, filled ${plan.filled}${column}${around}${pitNote}${remadeClause(levelRun.remadeNotes)}` };
 }
 

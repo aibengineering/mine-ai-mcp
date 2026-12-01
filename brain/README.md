@@ -87,7 +87,7 @@ levels its site (`src/building/terrain.ts`: holes under the floor filled from th
 from the top down, water displaced first, with the right tool for every block it digs: stone tools when it can spare
 the cobblestone, else wood); every later part keeps what the earlier parts built (`build_structure` `keep`), and a
 final pass checks every part again. The `level_area` skill uses the same engine on request: between the players'
-marker blocks, around a player, or between corners, at most 32 by 32. The site is not surveyed. A house
+marker blocks, around a player, or between corners, at most 64 by 64, a 32 by 32 tile a step. The site is not surveyed. A house
 left unfinished (a refused cell, the step set aside) is resumed at the same site and part by the next build step.
 Before its first block the house protects its own box (cells + a one-block ring + the layer below, ADR-012), so the
 character's own gathering and goals never dig into it; the build itself still works inside. Protected areas are read
