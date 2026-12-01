@@ -2,6 +2,7 @@ import { Vec3 } from "vec3";
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
 import { builtBefore } from "#brain/skills/house-parts.ts";
+import { houseBox } from "#brain/building/house-site.ts";
 import { FACINGS, type WorldCell } from "#brain/building/blueprint.ts";
 import { planTemplate, type HousePlan } from "#brain/building/plan.ts";
 import { callWorks, scaffoldNeed, scaffoldReserve, stageCells, type ScaffoldNeed } from "#brain/building/stage-progress.ts";
@@ -81,8 +82,8 @@ export function stageReserves(plan: HousePlan): ItemCount[][] {
 
 /**
  * What `buildParts` (brain/src/skills.ts) sends for each call: only the cells whose last call this is (a doorway is air
- * early and the door last; a door claims the cell above it), `keep` = every non-air cell of earlier calls, `reserve` =
- * its stage's (`stageReserves`) when `reserved`. A call with no such cell is null.
+ * early and the door last; a door claims the cell above it), `keep` = every non-air cell of earlier calls (sent only when the
+ * run has no protected region: `buildInput`), `reserve` = its stage's (`stageReserves`) when `reserved`. A call with no such cell is null.
  */
 export function partInputs(plan: HousePlan, reserved: boolean): (PartInput | null)[] {
   const reserves = reserved ? stageReserves(plan) : [];
@@ -103,10 +104,14 @@ export function partInputs(plan: HousePlan, reserved: boolean): (PartInput | nul
   });
 }
 
-/** The `build_structure` input of a call; the audit pass (`auditing`) sends no `keep` and no reserve, as the brain's does. */
-export const buildInput = (part: PartInput, auditing: boolean) => ({
+/**
+ * The `build_structure` input of a call. With the house's protected region (`region`, from `protectHouse`) every call of both
+ * passes names it as `keep_region` and sends no `keep` list, as the brain's `build` does; without one the call sends its keep
+ * list, and the audit pass (`auditing`) sends none. The audit pass sends no reserve either, as the brain's does.
+ */
+export const buildInput = (part: PartInput, auditing: boolean, region?: number) => ({
   blocks: part.blocks, remove_wrong_blocks: true,
-  ...(!auditing && part.keep.length > 0 && { keep: part.keep }),
+  ...(region !== undefined ? { keep_region: region } : !auditing && part.keep.length > 0 && { keep: part.keep }),
   ...(!auditing && part.reserve.length > 0 && { reserve_items: part.reserve }),
 });
 
@@ -115,20 +120,20 @@ function structureOf(call: ScenarioCall): z.output<typeof answerSchema>["structu
 }
 
 /** One `build_structure` call, with the history of its cells (a small call's) kept in `history.events` and the highest the bot's feet were during it. */
-async function sendCall(context: ScenarioContext, part: PartInput, auditing: boolean): Promise<{ call: ScenarioCall; history: { events: string[] }; highestFeetY: number }> {
+async function sendCall(context: ScenarioContext, part: PartInput, auditing: boolean, region?: number): Promise<{ call: ScenarioCall; history: { events: string[] }; highestFeetY: number }> {
   const history = watchCells(context, part);
   let highestFeetY = context.bot.entity.position.y;
   const onMove = () => { highestFeetY = Math.max(highestFeetY, context.bot.entity.position.y); };
   context.bot.on("move", onMove);
-  const call = await context.call("build_structure", buildInput(part, auditing)).finally(() => { history.stop(); context.bot.off("move", onMove); });
+  const call = await context.call("build_structure", buildInput(part, auditing, region)).finally(() => { history.stop(); context.bot.off("move", onMove); });
   return { call, history, highestFeetY };
 }
 
 /** What a call's audit says of the scaffold the routes laid for it: "3 scaffold placed" (the measure of the roof's stand-on need), "0 scaffold placed" when it reports none. */
 const scaffoldPlaced = (call: ScenarioCall): string => `${structureOf(call)?.scaffold?.placed ?? 0} scaffold placed`;
 
-/** Every call of the plan in order, each sent whole; the second pass (`auditing`) is the final check, with no `keep`. */
-async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | null)[], auditing: boolean, label: string): Promise<{ passes: number; scaffold: string[]; placed: string[]; slowestMs: number }> {
+/** Every call of the plan in order, each sent whole; the second pass (`auditing`) is the final check, with no keep list (`buildInput`). */
+async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | null)[], auditing: boolean, label: string, region?: number): Promise<{ passes: number; scaffold: string[]; placed: string[]; slowestMs: number }> {
   let passes = 0;
   let slowestMs = 0;
   const scaffold: string[] = [];
@@ -136,7 +141,7 @@ async function sendAll(context: ScenarioContext, inputs: readonly (PartInput | n
   const trail: string[] = [];
   for (const [index, part] of inputs.entries()) {
     if (part === null) continue;
-    const { call, history } = await sendCall(context, part, auditing);
+    const { call, history } = await sendCall(context, part, auditing, region);
     if (call.result.status !== "succeeded") throw new Failed(`${label} call ${index + 1}/${inputs.length} read ${call.result.status}: ${call.summary}; carrying ${carried(context)}; now holding ${holdings(context, part)}; history ${history.events.join(" | ")}; scaffold trail (after each call: placed, left standing, admitted blocks carried) ${trail.join(" | ") || "none"}`);
     trail.push(`${index + 1}: ${scaffoldPlaced(call)}, ${structureOf(call)?.scaffold?.leftCount ?? 0} left standing, ${admittedCarried(context)}`);
     const structure = structureOf(call);
@@ -205,7 +210,7 @@ function standingCount(context: ScenarioContext, part: PartInput): number {
  * and up to one world-age packet more, `waitServerTicks`: the server paces the placing; a stopped server ends it after
  * `DRIVER_CLOCK_STOPPED_MS`), cancels it and checks it stopped midway: some of its cells stand, some do not.
  */
-async function interruptNext(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], after: number, cut: { cancelAfterCells: number; cancelWithinTicks: number }): Promise<string> {
+async function interruptNext(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], after: number, cut: { cancelAfterCells: number; cancelWithinTicks: number }, region?: number): Promise<string> {
   const { cancelAfterCells, cancelWithinTicks } = cut;
   const index = callAfter(inputs, after);
   if (index === -1) throw new Failed(`interruptAfterBatch ${after}: no call follows it (${plan.batches.length} calls)`);
@@ -213,7 +218,7 @@ async function interruptNext(context: ScenarioContext, plan: HousePlan, inputs: 
   const startedAge = context.bot.time.age;
   // Cells that already hold what the call asks (a doorway's air, a cell an earlier call set) are not this call's placing.
   const alreadyStanding = standingCount(context, next);
-  const pending = context.call("build_structure", buildInput(next, false));
+  const pending = context.call("build_structure", buildInput(next, false, region));
   pending.catch(() => undefined);
   const waited = await waitServerTicks(context.bot, cancelWithinTicks, { until: () => standingCount(context, next) - alreadyStanding >= cancelAfterCells });
   const cutTicks = context.bot.time.age - startedAge;
@@ -337,6 +342,19 @@ async function setScaffoldListKeepingBill(context: ScenarioContext, plan: HouseP
   return set.result.status === "succeeded" ? undefined : `set_survival_policy read ${set.result.status}: ${set.summary}`;
 }
 
+const protectAnswerSchema = z.object({ region: z.object({ regionId: z.number().int().positive() }).nullable().optional() });
+
+/**
+ * `protect_region` over the house's box, as `build-house.ts` protects it before its first block (`houseBox`): the region's id
+ * for `keep_region`, or the failure text.
+ */
+async function protectHouse(context: ScenarioContext, plan: HousePlan): Promise<number | string> {
+  const box = houseBox(plan.batches.flat());
+  const answer = await context.call("protect_region", { corner_a: box.min, corner_b: box.max, label: plan.template.id, reason: "Keep my own digging out of the house I am building." });
+  const region = protectAnswerSchema.safeParse(answer.result).data?.region;
+  return region ? region.regionId : `protect_region read ${answer.result.status}, no region: ${answer.summary}`;
+}
+
 /** What the runtime says when a route could not reach a high cell and no scaffold block is carried (`describeNoScaffold`, src/actions/build-structure/contract.ts). */
 const NO_SCAFFOLD_CLAUSE = "no scaffold block carried to stand on";
 
@@ -345,14 +363,14 @@ const NO_SCAFFOLD_CLAUSE = "no scaffold block carried to stand on";
  * 6 failed): its calls are sent in order up to the first one that fails, which must be `[BUILD_INCOMPLETE]` with the
  * runtime's clause. Every call succeeding means the rule overflagged the stage.
  */
-async function expectScaffoldStop(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], flagged: { stage: Stage; need: ScaffoldNeed }): Promise<string> {
+async function expectScaffoldStop(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], flagged: { stage: Stage; need: ScaffoldNeed }, region?: number): Promise<string> {
   const { stage, need } = flagged;
   const built: string[] = [];
   const carriedAtStart = carried(context);
   for (let index = stage.first; index <= stage.last; index += 1) {
     const part = inputs[index];
     if (part === null || part === undefined) continue;
-    const { call, highestFeetY } = await sendCall(context, part, false);
+    const { call, highestFeetY } = await sendCall(context, part, false, region);
     if (call.result.status === "succeeded" && structureOf(call)?.complete === false) throw new Failed(`stage ${stage.name} call ${index + 1}/${plan.batches.length} succeeded with an incomplete audit: ${call.summary}`);
     if (call.result.status === "succeeded") { built.push(`${index + 1} (${scaffoldPlaced(call)}, feet up to y ${highestFeetY.toFixed(1)})`); continue; }
     const text = `${call.summary} ${JSON.stringify(call.result)}`;
@@ -363,22 +381,24 @@ async function expectScaffoldStop(context: ScenarioContext, plan: HousePlan, inp
 }
 
 /** Builds the stages in order, every call succeeding, up to the first flagged stage, which must stop for want of scaffold. */
-async function buildUntilScaffoldStop(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], walkingY: number): Promise<string> {
+async function buildUntilScaffoldStop(context: ScenarioContext, plan: HousePlan, inputs: readonly (PartInput | null)[], walkingY: number, region?: number): Promise<string> {
   const flagged = flaggedStages(plan, walkingY);
   if (flagged.length === 0) throw new Failed(`expectScaffoldStop is set but the reach rule flags no stage of ${plan.template.id} from y ${walkingY}: pick a template with a stage out of reach, or check the door's y in the scenario`);
   const first = flagged[0]!;
   const unflagged = plan.stages.slice(0, plan.stages.indexOf(first.stage));
   for (const stage of unflagged) {
-    const built = await sendAll(context, inputs.map((part, index) => (index >= stage.first && index <= stage.last ? part : null)), false, `stage ${stage.name}`);
+    const built = await sendAll(context, inputs.map((part, index) => (index >= stage.first && index <= stage.last ? part : null)), false, `stage ${stage.name}`, region);
     if (built.scaffold.length > 0) throw new Failed(`scaffold stands after the unflagged stage ${stage.name}: ${built.scaffold.join(", ")}`);
   }
-  const stop = await expectScaffoldStop(context, plan, inputs, first);
+  const stop = await expectScaffoldStop(context, plan, inputs, first, region);
   return `${unflagged.length} stages with no need built whole; ${stop}`;
 }
 
 /**
  * Builds one house template call by call, as `build` does (`buildParts`), then reads every cell: the support rules of
- * the engine (support.ts) against the real placement rules, which no unit test can show. With `interruptAfterBatch` a
+ * the engine (support.ts) against the real placement rules, which no unit test can show. The house's box is protected
+ * first and every call of both passes names that region as `keep_region` (`protectHouse`, `buildInput`), so no call
+ * sends a keep list: what earlier calls built stays because the region keeps it, as the brain's build keeps it. With `interruptAfterBatch` a
  * call is cancelled mid-way and the whole plan is sent again, as a resumed build does. Nothing is asserted from a
  * result's wording: the cells are read back, the audit's status and its scaffold count are checked. The one wording
  * checked is the `expectScaffoldStop` run's: the runtime gives no structured field for "no scaffold block carried to
@@ -398,22 +418,25 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const refused = await setScaffoldListKeepingBill(context, plan);
     if (refused !== undefined) return { status: "failed", detail: refused };
   }
+  const protection = await protectHouse(context, plan);
+  if (typeof protection === "string") return { status: "failed", detail: protection };
+  const region = protection;
   const inputs = partInputs(plan, params.scaffoldCarried !== undefined);
   const started = performance.now();
   const notes: string[] = [];
   try {
     if (params.expectScaffoldStop) {
-      const detail = await buildUntilScaffoldStop(context, plan, inputs, params.door.y);
+      const detail = await buildUntilScaffoldStop(context, plan, inputs, params.door.y, region);
       return { status: "succeeded", detail: `${template.id} (${params.facing}): ${detail} in ${seconds(started)} s` };
     }
     if (params.interruptAfterBatch !== undefined) {
       const stage = stageOfCutCall(plan, params.interruptAfterBatch);
       if (params.interruptStage !== undefined && stage !== params.interruptStage) throw new Failed(`the cut call is in stage "${stage}", not "${params.interruptStage}": move interruptAfterBatch`);
-      await sendAll(context, inputs.slice(0, params.interruptAfterBatch + 1), false, "before the cut");
-      notes.push(await interruptNext(context, plan, inputs, params.interruptAfterBatch, params));
+      await sendAll(context, inputs.slice(0, params.interruptAfterBatch + 1), false, "before the cut", region);
+      notes.push(await interruptNext(context, plan, inputs, params.interruptAfterBatch, params, region));
     }
-    const first = await sendAll(context, inputs, false, "build");
-    const final = await sendAll(context, inputs, true, "final check");
+    const first = await sendAll(context, inputs, false, "build", region);
+    const final = await sendAll(context, inputs, true, "final check", region);
     const wrong = await readBox(context, plan);
     const scaffold = [...first.scaffold, ...final.scaffold];
     if (wrong.length > 0) throw new Failed(`${wrong.length} of the box's cells are wrong after the build: ${wrong.slice(0, 8).join("; ")}; scaffold the audits reported: ${scaffold.join(", ") || "none"}`);

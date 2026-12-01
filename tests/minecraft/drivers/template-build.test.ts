@@ -210,3 +210,20 @@ test("a run with no scaffold carried sends no reserve, and the final check never
   assert.equal("reserve_items" in buildInput(reserving, true), false, "the audit pass sends none");
   assert.equal("reserve_items" in buildInput(partInputs(plan, false).find((call) => call !== null)!, false), false, "an empty reserve is not sent");
 });
+
+test("with the house's protected region every call of both passes sends keep_region and no keep; without one the keep is sent as before", () => {
+  const plan = planTemplate(templateFor("saltbox")!, { door: DOOR, facing: "north" });
+  const calls = partInputs(plan, false).filter((call) => call !== null);
+  assert.ok(calls.some((call) => call.keep.length > 0), "a later call keeps cells (else this test checks nothing)");
+  for (const call of calls) {
+    for (const auditing of [false, true]) {
+      const input: Record<string, unknown> = buildInput(call, auditing, 7);
+      assert.equal(input.keep_region, 7, "the region's id");
+      assert.equal("keep" in input, false, "the region replaces the keep list, both passes");
+      assert.equal("keep_region" in buildInput(call, auditing), false, "no region, no keep_region");
+    }
+  }
+  const keeping = calls.find((call) => call.keep.length > 0)!;
+  const sent: Record<string, unknown> = buildInput(keeping, false);
+  assert.deepEqual(sent.keep, keeping.keep);
+});

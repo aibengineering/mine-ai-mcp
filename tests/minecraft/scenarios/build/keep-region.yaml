@@ -1,0 +1,51 @@
+template: ../../templates/flat-single-action.yaml
+name: keep-region
+tags: [acceptance]
+description: >-
+  A build keeps what stands in the protected region it names with keep_region (the house sends its own region, as
+  build-house does, instead of listing every earlier cell). The room is the one of keep-built-cells: eight-high
+  cobblestone walls around an air interior, a stone floor, the actor inside and no scaffold carried. Here the room is
+  protected first (protect_region) and the build names that region. The cell to build lies eight blocks beyond the
+  east wall: digging through a wall is the only way there. The build must give up, saying so, and every wall cell
+  must still be cobblestone. The control without keep_region (not committed) digs through and fails the wall goal.
+
+geometry:
+  - fill: { block: stone, from: [-12, -60, -12], to: [16, -60, 12] }
+  # The room: walls eight high around x -2..2, z -2..2, closed, and no scaffold carried: the only way out is through a wall.
+  - fill: { block: cobblestone, from: [-2, -59, -2], to: [2, -52, 2] }
+  - fill: { block: air, from: [-1, -59, -1], to: [1, -52, 1] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: oak_planks, count: 4 }
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/signs.ts] }
+params:
+  steps:
+    # The room (its floor and walls, every cell) is the bot's protected region: the build names it instead of listing its cells.
+    - call: protect_region
+      input: { corner_a: { x: -2, y: -60, z: -2 }, corner_b: { x: 2, y: -52, z: 2 }, label: room, reason: the room built by earlier calls }
+      save: room
+    # The only way to the cell is through a kept wall, so the build must give up rather than dig it.
+    - call: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: 10, y: -59, z: 0, block_name: oak_planks }
+        keep_region: "$room.region.regionId"
+      expect: { status: failed, errorContains: "[BUILD_" }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: cobblestone
+      positions: [[-2, -59, -2], [-2, -59, -1], [-2, -59, 0], [-2, -59, 1], [-2, -59, 2], [-1, -59, -2], [-1, -59, 2], [0, -59, -2], [0, -59, 2], [1, -59, -2], [1, -59, 2], [2, -59, -2], [2, -59, -1], [2, -59, 0], [2, -59, 1], [2, -59, 2], [-2, -58, -2], [-2, -58, -1], [-2, -58, 0], [-2, -58, 1], [-2, -58, 2], [-1, -58, -2], [-1, -58, 2], [0, -58, -2], [0, -58, 2], [1, -58, -2], [1, -58, 2], [2, -58, -2], [2, -58, -1], [2, -58, 0], [2, -58, 1], [2, -58, 2]]
+    - kind: blocksAt
+      block: stone
+      positions: [[-2, -60, -2], [-2, -60, -1], [-2, -60, 0], [-2, -60, 1], [-2, -60, 2], [-1, -60, -2], [-1, -60, -1], [-1, -60, 0], [-1, -60, 1], [-1, -60, 2], [0, -60, -2], [0, -60, -1], [0, -60, 0], [0, -60, 1], [0, -60, 2], [1, -60, -2], [1, -60, -1], [1, -60, 0], [1, -60, 1], [1, -60, 2], [2, -60, -2], [2, -60, -1], [2, -60, 0], [2, -60, 1], [2, -60, 2]]
