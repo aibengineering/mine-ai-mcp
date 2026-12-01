@@ -67,6 +67,8 @@ import { tossedItemKeptBeforeDelay } from "./checks/tossed-item-kept-before-dela
 import { itemsMatchSlots } from "./checks/items-match-slots.ts";
 import { itemVariantComponents } from "./checks/item-variant-components.ts";
 import { placeBlockWithOptions } from "./checks/place-block-with-options.ts";
+import { doorHingeAndUse } from "./checks/door-hinge-and-use.ts";
+import { slabMerge } from "./checks/slab-merge.ts";
 import { signEdit } from "./checks/sign-edit.ts";
 import { placementBlockUpdate } from "./checks/placement-block-update.ts";
 import { rainAndThunderState } from "./checks/rain-and-thunder-state.ts";
@@ -212,6 +214,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   attackMobKnockbackSprint,
   bucketPourAndFill,
   placeBlockWithOptions,
+  doorHingeAndUse,
+  slabMerge,
   signEdit,
   lavaBesideHead,
   lavaOverHole,
