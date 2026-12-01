@@ -50,3 +50,26 @@ test("kept supports are refused to the movement policy", () => {
   assert.notEqual(createMovements(bot, options).evaluateBreak(dirt, support, flatWorld()).decision.kind, "prohibited");
   assert.equal(createMovements(bot, { ...options, protectedCells: new Set([packKey(1, 64, 2)]) }).evaluateBreak(dirt, support, flatWorld()).decision.kind, "prohibited", "production policy protects a keep cell even when its replacement is requested");
 });
+
+// A house with a region names it in every call and lists no earlier part; with none, every earlier part is listed, as before.
+for (const region of [12, undefined] as const) test(`a house ${region === undefined ? "with no region lists every earlier part in its calls, as before" : "with a region names it in every call and lists no earlier part"}`, async () => {
+  const support = { x: 1, y: 64, z: 2 };
+  const runtime = new FakeRuntime();
+  runtime.world.set("1,64,2", "oak_planks");
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const result = await buildParts(contextFor(runtime), plan, "my house", { reserved: [], keepAlways: [support], leave: () => undefined, again: "; resume here", remadeNotes: [], ...(region !== undefined && { region }) });
+  assert.equal(result, null);
+  const inputs = runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[]; keep_region?: number });
+  assert.ok(inputs.length > 2);
+  if (region === undefined) {
+    assert.equal(inputs.some((input) => input.keep_region !== undefined), false, "no region, no keep_region");
+    const firstPart = inputs[0]!.blocks.filter((cell) => cell.block_name !== "air").map(({ x, y, z }) => ({ x, y, z }));
+    assert.deepEqual(inputs[1]!.keep, [support, ...firstPart], "the second part keeps the claim and the first part's built cells");
+    return;
+  }
+  for (const input of inputs) {
+    assert.equal(input.keep_region, region);
+    assert.deepEqual(input.keep, [support], "only the claim cells are listed: the runtime keeps the earlier parts by the region");
+    assert.equal(parseBuildStructureRequest(input).keepRegion, region);
+  }
+});

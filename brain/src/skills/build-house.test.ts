@@ -341,7 +341,7 @@ test("a house levels its site first, keeps what earlier parts built, and checks 
   assert.equal(facts[0], "leveling the site of a small medieval house: digging what stands above it");
   assert.match(facts[1] ?? "", /^building a small medieval house, part 1\/\d+$/u);
   assert.ok(facts.includes("checking every block of a small medieval house is right"));
-  const calls = builds(runtime) as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[] }[];
+  const calls = builds(runtime) as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[]; keep_region?: number }[];
   // The bump is dug before any block of the house; the hole is left to the floor that goes there.
   assert.deepEqual(calls[0]!.blocks, [{ x: -4, y: 64, z: 0, block_name: "air" }]);
   assert.ok(!calls.flatMap((call) => call.blocks).some((cell) => cell.block_name === "dirt"));
@@ -349,9 +349,11 @@ test("a house levels its site first, keeps what earlier parts built, and checks 
   const half = house.length / 2;
   assert.equal(house.length % 2, 0);
   const claimCells = [{ x: -1, y: 64, z: 1 }, { x: -1, y: 63, z: 1 }];
+  // Every house call names the house's protected region: the runtime keeps the earlier parts by its bounds, so no call lists them.
+  const houseRegion = runtime.areas.find((area) => area.owner === "self")!.regionId;
+  assert.ok(house.every((call) => call.keep_region === houseRegion), "every house call names the house's region");
   assert.deepEqual(house[0]!.keep, claimCells, "the first part keeps the claim cells");
-  const firstPart = house[0]!.blocks.filter((cell) => cell.block_name !== "air").map(({ x, y, z }) => ({ x, y, z }));
-  assert.deepEqual(house[1]!.keep, [...claimCells, ...firstPart], "the second part keeps the claim and first part");
+  assert.deepEqual(house[1]!.keep, claimCells, "the second part keeps the claim cells: the region keeps the first part");
   assert.ok(house.slice(half).every((call) => JSON.stringify(call.keep) === JSON.stringify(claimCells)), "the final check keeps the claim cells");
   assert.deepEqual(house.slice(half).map((call) => call.blocks), house.slice(0, half).map((call) => call.blocks));
 });
@@ -548,6 +550,24 @@ test("improving a house not carried the blocks for names only what is missing", 
   assert.equal(runtime.submitted.length, 0);
 });
 
+test("a house whose region the runtime refuses is kept, and its next build names the region protected again (plan 2026-11-29-build-scale T3 next action)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const building = { unfinished: null as UnfinishedHouse | null };
+  runtime.failNext.build_structure = { error: "[BUILD_KEEP_REGION] There is no protected region #1 of this bot in this dimension; protect the site first or leave keep_region out." };
+  const first = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
+  assert.equal(first.status, "failed");
+  assert.match(first.status === "failed" ? first.detail : "", /\[BUILD_KEEP_REGION\]/u);
+  assert.ok(building.unfinished !== null, "the house is kept to be resumed");
+  runtime.submitted.length = 0;
+  const second = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
+  assert.equal(second.status, "done", second.status === "failed" ? second.detail : "");
+  const region = runtime.areas.find((area) => area.owner === "self")!.regionId;
+  const calls = builds(runtime) as { keep_region?: number }[];
+  assert.ok(calls.length > 0 && calls.every((call) => call.keep_region === region), "every call of the next build names the region protected again");
+  assert.equal(building.unfinished, null);
+});
+
 test("improving the walls sends the style's blocks for them, remembers the roof as still temporary, then the roof finishes it", async () => {
   const places: KnownPlace[] = [];
   const runtime = new FakeRuntime();
@@ -558,6 +578,8 @@ test("improving the walls sends the style's blocks for them, remembers the roof 
   assert.deepEqual(walls, { status: "done", detail: "improved your small medieval house: wall now oak_planks; still temporary: roof dirt" });
   const sent = builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name));
   assert.ok(sent.includes("oak_planks") && sent.includes("dirt") && !sent.includes("spruce_stairs"), "the roof is still dirt");
+  const wallsRegion = runtime.areas.find((area) => area.owner === "self")!.regionId;
+  assert.ok((builds(runtime) as { keep_region?: number }[]).every((call) => call.keep_region === wallsRegion), "every improve call names the region improve_house protected");
   assert.deepEqual(places.at(-1)!.house?.materials, { roof: "dirt" });
   assert.equal(places.at(-1)!.name, TEMPORARY_HOUSE.name);
   runtime.submitted.length = 0;

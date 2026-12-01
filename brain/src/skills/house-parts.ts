@@ -17,6 +17,8 @@ interface PartsOptions {
   readonly reserved: readonly MaterialCount[];
   /** Claim cells stay protected during construction and the final audit alike. */
   readonly keepAlways?: readonly Position[];
+  /** The house's protected region: every call names it as `keep_region`, so the runtime keeps the earlier parts by its bounds. */
+  readonly region?: number;
   /** Told the part (batch index) to start again from when the work stops before the end, and the cells the runtime refused (none given: the stop was not a refusal). */
   readonly leave: (part: number, refused?: readonly Cell[]) => void;
   /** The cells refused when the house was last left: refused again, the house is given up. */
@@ -97,9 +99,10 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
     context.progress?.(auditing ? `checking every block of ${what} is right` : `building ${what}, ${part}`);
-    // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug).
-    const keep = [...(options.keepAlways ?? []), ...(auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = { blocks, remove_wrong_blocks: true, ...(keep.length > 0 && { keep }) };
+    // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
+    // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
+    const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
+    const input = { blocks, remove_wrong_blocks: true, ...(keep.length > 0 && { keep }), ...(options.region !== undefined && { keep_region: options.region }) };
     const outcome = await recordingThrows(index, () => sendPart(context, input, auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
     if (context.signal.aborted) {
       options.leave(Math.min(index, plan.batches.length - 1));

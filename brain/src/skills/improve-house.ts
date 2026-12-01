@@ -76,7 +76,7 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
     ? { ...claim.position, x: claim.position.x - fx, z: claim.position.z - fz }
     : { ...claim.position, y: claim.position.y - 1 }];
   const remadeNotes: { readonly item: string; readonly note: string }[] = [];
-  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, leave: () => undefined, again: "; improve your house again", remadeNotes });
+  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, region: protection.area.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes });
   if (stopped !== null) return noted(stopped, remadeClause(remadeNotes));
   context.remember?.({ ...place, house: { ...house, materials: rest } });
   const swapped = roles.map((role) => template.palette[role] ?? "nothing"); // a role the house has no block for has nothing to swap back

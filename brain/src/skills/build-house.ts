@@ -228,7 +228,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   }
   const remadeNotes: { readonly item: string; readonly note: string }[] = [];
   const keepAlways = plan.sign === null ? [] : [plan.sign.position, plan.sign.support, ...(claimRecord?.attach === "wall" || claim?.status === "unknown" || claim?.status === "taken" ? [plan.sign.wall] : [])];
-  const stopped = await buildStages(context, { plan, what, resumed, house, remaining, remadeNotes, keepAlways, again });
+  const stopped = await buildStages(context, { plan, what, resumed, house, remaining, remadeNotes, keepAlways, region: protection.area.regionId, again });
   if (stopped !== null) return noted(stopped, `${stopped.status === "failed" ? claimClause(claim, identity.owner) : ""}${replaced}${remadeClause(remadeNotes)}`);
   if (!claimWritten(claim)) {
     claim = await claimHouse(context, { plan, identity, what }, claimRecord);
@@ -299,13 +299,14 @@ async function prepareSite(context: SkillContext, site: { plan: HousePlan; what:
  * next. A resumed house bills its current stage by the cells not yet right. Null once every stage is built and the
  * final check of all parts has passed. `keepAlways`: the claim cells, kept during every stage and the final check.
  */
-async function buildStages(context: SkillContext, run: { plan: HousePlan; what: string; resumed: UnfinishedHouse | null; house: HouseRecord; remaining: readonly MaterialCount[]; remadeNotes: { readonly item: string; readonly note: string }[]; keepAlways: readonly Position[]; again: FirstStepChoices }): Promise<SkillResult | null> {
-  const { plan, what, resumed, house, remaining, remadeNotes, keepAlways, again } = run;
+async function buildStages(context: SkillContext, run: { plan: HousePlan; what: string; resumed: UnfinishedHouse | null; house: HouseRecord; remaining: readonly MaterialCount[]; remadeNotes: { readonly item: string; readonly note: string }[]; keepAlways: readonly Position[]; region: number; again: FirstStepChoices }): Promise<SkillResult | null> {
+  const { plan, what, resumed, house, remaining, remadeNotes, keepAlways, region, again } = run;
   const start = resumed === null ? 0 : stageAt(plan, resumed.part);
   const options = {
     reserved: remaining,
     remadeNotes,
     keepAlways,
+    region,
     leave: (part: number, refused?: readonly Cell[]) => house.leave(part, true, refused),
     refusedBefore: resumed?.refused,
     again: context.building === undefined ? "" : `; ${buildAgain(plan, again)} resumes it`,
