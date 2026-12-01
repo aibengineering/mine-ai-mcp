@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials } from "./building/blueprint.ts";
+import { STRUCTURE_IDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { FAR_TRIES } from "./gathering/limits.ts";
@@ -103,7 +104,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   }).refine((step) => [step.x, step.y, step.z].every((axis) => axis === undefined) || [step.x, step.y, step.z].every((axis) => axis !== undefined), "give x, y and z together, or none"),
   z.strictObject({
     skill: z.literal("build"),
-    structure: z.literal("house").default("house"),
+    structure: z.enum(STRUCTURE_IDS).default("house"),
     /** The house to build, any template of any family. */
     template: z.enum(TEMPLATE_IDS).optional(),
     /** Short for the persona's own classic house of that size; with no template and no size it is the small one (`build` applies it, so a template and a size can be told apart). */

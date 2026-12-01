@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeStep, describeStepError, skillUsage, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { STRUCTURE_IDS } from "./building/structures.ts";
 import { templateFor, type Template } from "./building/templates.ts";
 
 /** The templates of two families, as a fixture registry: two of the medieval persona's own, one of another family. */
@@ -84,4 +85,27 @@ test("build accepts ignore_claims and its line does not name it", () => {
   const step = stepSchema.parse({ skill: "build", size: "small", ignore_claims: true });
   assert.equal(step.skill === "build" && step.ignore_claims, true);
   assert.doesNotMatch(skillUsage("build", "europe", fixture), /ignore_claims/u);
+});
+
+// The structure registry (plan 2026-11-29-build-engine-stages-order-registry T4): the step's words and refusals stay
+// those taken on the code before it (1eb0273f), so a house build reads the same to the model.
+// The step's words read the structure too: "build the japanese-small house for yourself" and "build a small house" above.
+test("a build step names a structure of the registry, house by default, and its key keeps it", () => {
+  assert.deepEqual(STRUCTURE_IDS, ["house"]);
+  assert.equal(stepKey(stepSchema.parse({ skill: "build", template: "rondavel" })), '{"skill":"build","structure":"house","template":"rondavel"}');
+});
+
+test("an unknown structure is refused with today's words", () => {
+  const raw = { skill: "build", structure: "tower" };
+  const parsed = stepSchema.safeParse(raw);
+  assert.equal(parsed.success, false, "tower is no structure of the registry");
+  assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid input: expected "house"\n  → at structure');
+});
+
+test("a build step with an unknown field names the fields build takes", () => {
+  const raw = { skill: "build", style: "x" };
+  const parsed = stepSchema.safeParse(raw);
+  assert.equal(parsed.success, false, "build has no style field");
+  assert.equal(describeStepError(raw, parsed.error!),
+    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "materials", "own", "for", "ignore_claims"');
 });

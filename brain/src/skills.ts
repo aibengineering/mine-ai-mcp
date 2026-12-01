@@ -2,6 +2,7 @@ import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { Variants } from "./building/blueprint.ts";
+import type { StructureId } from "./building/structures.ts";
 import type { Template } from "./building/templates.ts";
 import { abandonHouse } from "./building/abandon-house.ts";
 import type { Body } from "./body.ts";
@@ -134,6 +135,11 @@ export type SkillResult =
   /** Aborted by the agent (a new order or "stop"); nothing to report. */
   | { readonly status: "stopped" };
 
+type BuildStep = Extract<Step, { skill: "build" }>;
+
+/** The builder of each structure `build` knows (`building/structures.ts`): an id without one fails the type check. */
+const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: BuildStep) => Promise<SkillResult>>> = { house: build };
+
 /**
  * Brain-level skills: short programs over atomic actions, one per step the model chooses (ADR-011). Following is done
  * here with repeated `navigate` rather than a new runtime action; if that proves too jerky it becomes a
@@ -164,7 +170,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);
       case "release_area": return await releaseArea(context, step.area);
-      case "build": return await build(context, step);
+      case "build": return await BUILDERS[step.structure](context, step);
       case "list_houses": return listHouses(step);
       case "improve_house": return await improveHouse(context, step);
       case "abandon_house": return await abandonHouse(context);
