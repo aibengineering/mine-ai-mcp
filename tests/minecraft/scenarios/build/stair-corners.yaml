@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+name: stair-corners
+tags: [acceptance]
+description: >-
+  Two corners of spruce_stairs, asked with no shape field (plan 2026-11-29-build-block-states T6a, Q3):
+  an outer corner (a bottom stair facing east with a bottom stair facing north in front of it) and an
+  inner corner (a bottom stair facing north with a bottom stair facing east against its east side). The
+  server must give each corner stair the shape vanilla derives from its neighbours' facings. A guard:
+  it passes on the base, because a structure asking facings gets the corners from vanilla alone.
+
+# Expected shapes, from V4 (StairBlock.getStairsShape, unverified until this run; spec
+# 2026-11-29-build-block-states.md V4). The stair's FRONT neighbour (the facing direction) is a perpendicular
+# stair: OUTER, left when that facing is the counter-clockwise turn of the stair's own facing (east's
+# counter-clockwise turn is north). A stair whose BACK neighbour (the opposite of its facing) is a
+# perpendicular stair: INNER, left by the same turn rule. Otherwise straight.
+#   outer corner: stair at 3,-59,-3 facing east; its front neighbour 4,-59,-3 faces north -> outer_left.
+#                 the north-facing stair 4,-59,-3 has nothing in front or behind it -> straight.
+#   inner corner: stair at 8,-59,-3 facing east; its back neighbour 7,-59,-3 faces north -> inner_left.
+#                 the north-facing stair 7,-59,-3 has nothing in front or behind it -> straight.
+# A run whose shapes differ from these (a straight corner included) is a MEASURED finding for the master:
+# the expected values stay as written here; the shapes read go in the report.
+
+geometry:
+  # A stone floor under the stairs (y -60); the stairs stand on y -59.
+  - fill: { block: stone, from: [-2, -60, -6], to: [10, -60, 2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_stairs, count: 4 }
+      - { item: dirt, count: 8 }
+
+params:
+  action: build_structure
+  input:
+    blocks:
+      # Outer corner: the stair facing east, then the stair in front of it facing north.
+      - { x: 3, y: -59, z: -3, block_name: spruce_stairs, facing: east, half: bottom }
+      - { x: 4, y: -59, z: -3, block_name: spruce_stairs, facing: north, half: bottom }
+      # Inner corner: the stair facing north, then the stair facing east against its east side.
+      - { x: 7, y: -59, z: -3, block_name: spruce_stairs, facing: north, half: bottom }
+      - { x: 8, y: -59, z: -3, block_name: spruce_stairs, facing: east, half: bottom }
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blockAt, block: "spruce_stairs[facing=east,half=bottom,shape=outer_left]", pos: [3, -59, -3] }
+    - { kind: blockAt, block: "spruce_stairs[facing=north,half=bottom,shape=straight]", pos: [4, -59, -3] }
+    - { kind: blockAt, block: "spruce_stairs[facing=north,half=bottom,shape=straight]", pos: [7, -59, -3] }
+    - { kind: blockAt, block: "spruce_stairs[facing=east,half=bottom,shape=inner_left]", pos: [8, -59, -3] }
