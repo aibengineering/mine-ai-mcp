@@ -8,7 +8,7 @@ import { checkMaterials, shapesForMaterials } from "../building/materials.ts";
 import { replacedHouseNote, siteRefusal } from "../building/new-site.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, type HousePlan } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffoldReserve, stageAt, stageCells, stageCellsNow, stagesBuilt } from "../building/stage-progress.ts";
-import { classicTemplate, familiesOf, templateFor, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
+import { classicTemplate, familiesOf, housesOf, templateFor, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
@@ -119,7 +119,7 @@ function resumable(unfinished: UnfinishedHouse | null | undefined, template: Tem
 
 /** Why `build` has no template to build: the id the step gave is unknown, or no classic file of her style and size exists. */
 function noTemplate(id: string | undefined, templates: ReadonlyMap<string, Template>): string {
-  const known = [...templates.keys()].sort().join(", ");
+  const known = housesOf(templates).map((template) => template.id).sort().join(", ");
   return id === undefined
     ? `no small or medium house of your own style is known: build one of these with "template": ${known}`
     : `no house template "${id}": the ones you know are ${known} (families: ${familiesOf(templates).join(", ")})`;

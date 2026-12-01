@@ -3,10 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
 import { stackSizeOf } from "../newest-registry.ts";
-import { anchorOf, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
 import { blockId, DEFAULT_STYLE, findDataDirectory, kebabId, STYLES, variantsSchema } from "./styles.ts";
 import { groupEntryOf, supportGroups, validateBlueprint, type SupportGroup } from "./support.ts";
+import { STRUCTURE_IDS, type StructureId } from "./structures.ts";
 
 // check-reads: brain/building-templates/*.json
 
@@ -27,6 +28,8 @@ export interface Stage {
 /** A house the bots can build: its shape and palette, from one JSON file. */
 export interface Template {
   readonly id: string;
+  /** What the template builds: a house (its door, sign and catalogue line) or a wall (its declared anchor, no sign). */
+  readonly structure: StructureId;
   readonly family: string;
   readonly name: string;
   readonly description: string;
@@ -51,12 +54,17 @@ const cellKind = z.strictObject({
 
 const templateFileSchema = z.strictObject({
   id: kebabId,
+  /** Absent: a house. */
+  structure: z.enum(STRUCTURE_IDS).optional(),
   family: kebabId,
   name: z.string().trim().min(1).max(40),
   description: z.string().trim().min(1).max(200),
   palette: z.strictObject(Object.fromEntries(BUILD_ROLES.map((role) => [role, blockId.optional()])) as Record<BlockRole, z.ZodOptional<typeof blockId>>),
   variants: variantsSchema.optional(),
-  sign: signCellSchema,
+  /** A house's claim sign (required by a house, refused by a wall). */
+  sign: signCellSchema.optional(),
+  /** A wall's cell that its step's x y z names; a house is placed by its door and has none. */
+  anchor: anchorSchema.optional(),
   key: z.record(z.string().length(1), cellKind),
   layers: z.array(z.array(z.string().min(1)).min(1)).min(1),
   stages: z.array(z.strictObject({ name: z.string().trim().min(1).max(20), top: z.number().int().min(0) })).min(1).optional(),
@@ -79,6 +87,31 @@ function signProblem(blueprint: Blueprint): string | null {
   return null;
 }
 
+const WALL_NEEDS_ANCHOR = 'no "anchor": a wall declares the cell its step\'s x y z names, {"x","y","z"} in the layers\' frame: its first block at walking level (layer 1), in its front row.';
+
+/** A wall's rules, the first failing one winning: its anchor on walking level, in its first column and in the front row; no door, sign or classic. */
+function wallProblem(blueprint: Blueprint, data: TemplateFile): string | null {
+  // parseTemplateFile refuses a wall with no anchor before it builds the blueprint (WALL_NEEDS_ANCHOR), so the anchor is set here.
+  const anchor = blueprint.anchor!;
+  const at = `(${anchor.x},${anchor.y},${anchor.z})`;
+  if (anchor.y !== 1) return `anchor ${at} is not at walking level: it goes on layer 1 (layer 0 is the ground its lowest blocks replace).`;
+  const firstColumn = Math.min(...blueprint.cells.map((cell) => cell.x));
+  if (anchor.x !== firstColumn) return `anchor ${at} is not the wall's first column: it goes at column ${firstColumn}, where its first block stands.`;
+  const inFront = blueprint.cells.find((cell) => cell.z < anchor.z);
+  if (inFront !== undefined) return `cell (${inFront.x},${inFront.y},${inFront.z}) is in front of the anchor's row ${anchor.z}: every cell is in that row or behind it (the builder stands two rows in front).`;
+  const door = blueprint.cells.find((cell) => cell.role === "door");
+  if (door !== undefined) return `cell (${door.x},${door.y},${door.z}) is a door: a wall has no door cell.`;
+  if (data.sign !== undefined) return '"sign": a wall has no claim sign.';
+  if (data.classic !== undefined) return '"classic": only a house is a classic house.';
+  return null;
+}
+
+/** The entry rules of each structure: a file of that structure that breaks one is refused with its text. */
+const ENTRY_RULES: Readonly<Record<StructureId, (blueprint: Blueprint, data: TemplateFile) => string | null>> = {
+  house: (blueprint, data) => (data.anchor !== undefined ? '"anchor": a house is placed by its door; remove "anchor".' : signProblem(blueprint)),
+  wall: wallProblem,
+};
+
 /** The blueprint a file's layers write: `layers[y][z][x]`, `.` and a space are no cell, any other character is a `key` entry. */
 function blueprintOfLayers(file: string, data: TemplateFile): Blueprint {
   for (const char of Object.keys(data.key)) if (char === "." || char === " ") throw invalid(file, `key "${char}": a key character is neither "." nor a space, those are no cell`);
@@ -97,7 +130,7 @@ function blueprintOfLayers(file: string, data: TemplateFile): Blueprint {
       });
     });
   });
-  const parsed = blueprintSchema.safeParse({ name: data.name, size: { x: width, y: data.layers.length, z: rows }, sign: data.sign, cells });
+  const parsed = blueprintSchema.safeParse({ name: data.name, size: { x: width, y: data.layers.length, z: rows }, sign: data.sign, anchor: data.anchor, cells });
   if (!parsed.success) throw invalid(file, z.prettifyError(parsed.error));
   return parsed.data;
 }
@@ -127,20 +160,23 @@ function parseTemplateFile(file: string, text: string): Template {
   } catch (error) {
     throw invalid(file, `not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (typeof json === "object" && json !== null && !("sign" in json)) throw invalid(file, SIGN_REQUIRED);
+  if (typeof json === "object" && json !== null && (!("structure" in json) || json.structure === "house") && !("sign" in json)) throw invalid(file, SIGN_REQUIRED);
   const parsed = templateFileSchema.safeParse(json);
   if (!parsed.success) throw invalid(file, z.prettifyError(parsed.error));
   const data = parsed.data;
   if (`${data.id}.json` !== file) throw invalid(file, `id "${data.id}" does not match the file name.`);
+  const structure = data.structure ?? "house";
+  // Before the blueprint: a wall with no door and no anchor would fail the blueprint's one-door rule first.
+  if (structure === "wall" && data.anchor === undefined) throw invalid(file, WALL_NEEDS_ANCHOR);
   const blueprint = blueprintOfLayers(file, data);
-  const signIssue = signProblem(blueprint);
-  if (signIssue !== null) throw invalid(file, signIssue);
+  const entryIssue = ENTRY_RULES[structure](blueprint, data);
+  if (entryIssue !== null) throw invalid(file, entryIssue);
   const problems = validateBlueprint(blueprint, data.palette, data.variants ?? {});
   if (problems.length > 0) throw invalid(file, problems.join(" "));
   const staging = stageProblem(blueprint, data);
   if (staging !== null) throw invalid(file, staging);
   return {
-    id: data.id, family: data.family, name: data.name, description: data.description, kind: data.name,
+    id: data.id, structure, family: data.family, name: data.name, description: data.description, kind: data.name,
     blueprint, palette: data.palette, variants: data.variants ?? {},
     ...(data.stages !== undefined && { stages: data.stages }),
     ...(data.classic !== undefined && { classic: data.classic }),
@@ -216,9 +252,14 @@ export interface FirstStepChoices {
   readonly materials?: Materials;
 }
 
-/** The families of `templates`, sorted. */
+/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall is none of them. */
+export function housesOf(templates: ReadonlyMap<string, Template>): Template[] {
+  return [...templates.values()].filter((template) => template.structure === "house");
+}
+
+/** The families of `templates`' houses, sorted. */
 export function familiesOf(templates: ReadonlyMap<string, Template>): string[] {
-  return [...new Set([...templates.values()].map((template) => template.family))].sort();
+  return [...new Set(housesOf(templates).map((template) => template.family))].sort();
 }
 
 /** Whether a call is the closing pass: the air clearing or the door's. */

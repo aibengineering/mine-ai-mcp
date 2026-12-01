@@ -1,7 +1,7 @@
 // Reading the houses of one family (list_houses): their catalogue lines, each with the step that builds it.
 import type { Step } from "../actions.ts";
 import { catalogueLine } from "../building/plan.ts";
-import { familiesOf, TEMPLATES, type Template } from "../building/templates.ts";
+import { familiesOf, housesOf, TEMPLATES, type Template } from "../building/templates.ts";
 import type { SkillResult } from "../skills.ts";
 
 /**
@@ -10,7 +10,7 @@ import type { SkillResult } from "../skills.ts";
  * starts with "built": the run analysis counts `done` + "built..." as a house.
  */
 export function listHouses(step: Extract<Step, { skill: "list_houses" }>, templates: ReadonlyMap<string, Template> = TEMPLATES): SkillResult {
-  const houses = [...templates.values()].filter((template) => template.family === step.family);
+  const houses = housesOf(templates).filter((template) => template.family === step.family);
   if (houses.length === 0) return { status: "failed", detail: `no houses of the family ${JSON.stringify(step.family)};the families you know: ${familiesOf(templates).join(", ")}` };
   return { status: "done", detail: houses.map(listedLine).join("\n") };
 }

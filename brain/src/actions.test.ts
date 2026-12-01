@@ -91,7 +91,7 @@ test("build accepts ignore_claims and its line does not name it", () => {
 // those taken on the code before it (1eb0273f), so a house build reads the same to the model.
 // The step's words read the structure too: "build the japanese-small house for yourself" and "build a small house" above.
 test("a build step names a structure of the registry, house by default, and its key keeps it", () => {
-  assert.deepEqual(STRUCTURE_IDS, ["house"]);
+  assert.deepEqual(STRUCTURE_IDS, ["house", "wall"]);
   assert.equal(stepKey(stepSchema.parse({ skill: "build", template: "rondavel" })), '{"skill":"build","structure":"house","template":"rondavel"}');
 });
 
@@ -99,7 +99,8 @@ test("an unknown structure is refused with today's words", () => {
   const raw = { skill: "build", structure: "tower" };
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "tower is no structure of the registry");
-  assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid input: expected "house"\n  → at structure');
+  // The registry holds two structures since T6a (a wall): zod words the enum as a choice of both (was `expected "house"`).
+  assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid option: expected one of "house"|"wall"\n  → at structure');
 });
 
 test("a build step with an unknown field names the fields build takes", () => {

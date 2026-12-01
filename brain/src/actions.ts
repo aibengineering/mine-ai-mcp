@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials } from "./building/blueprint.ts";
 import { STRUCTURE_IDS } from "./building/structures.ts";
-import { CLASSIC_SIZES, familiesOf, TEMPLATES, type Template } from "./building/templates.ts";
+import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { FAR_TRIES } from "./gathering/limits.ts";
 
@@ -165,7 +165,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
  * reads their houses. The details are not in this line: one line per house made the work tier over its budget.
  */
 function buildUsage(family: string, templates: ReadonlyMap<string, Template>): string {
-  const own = [...templates.values()].filter((template) => template.family === family);
+  const own = housesOf(templates).filter((template) => template.family === family);
   const others = familiesOf(templates).filter((other) => other !== family);
   const lookup = (lead: string) => `${lead} house families you know: ${others.join(", ")}: {"skill":"list_houses","family":"<family>"} shows their houses.`;
   const details = `{"skill":"list_houses","family":"<family>"} gives each one's size, materials, what its first stage takes and description.`;

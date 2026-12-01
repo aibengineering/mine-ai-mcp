@@ -138,7 +138,7 @@ export type SkillResult =
 type BuildStep = Extract<Step, { skill: "build" }>;
 
 /** The builder of each structure `build` knows (`building/structures.ts`): an id without one fails the type check. */
-const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: BuildStep) => Promise<SkillResult>>> = { house: build };
+const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: BuildStep) => Promise<SkillResult>>> = { house: build, wall: build };
 
 /**
  * Brain-level skills: short programs over atomic actions, one per step the model chooses (ADR-011). Following is done

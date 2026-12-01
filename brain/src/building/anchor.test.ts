@@ -59,7 +59,7 @@ test("the schema's anchor bounds, both sides", () => {
 
 /** The fixture made 4 layers high (foundation at 0, wall at 1-3), with declared stages `low` (to 1) and `high` (to 3). */
 const tall: Template = {
-  id: "tall-wall", family: "test-land", name: "tall-wall", description: "d", kind: "tall-wall",
+  id: "tall-wall", structure: "wall", family: "test-land", name: "tall-wall", description: "d", kind: "tall-wall",
   blueprint: {
     name: "tall-wall",
     size: { x: 3, y: 4, z: 1 },

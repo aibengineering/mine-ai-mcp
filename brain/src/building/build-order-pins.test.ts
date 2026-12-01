@@ -5,7 +5,7 @@ import { skillUsage } from "../actions.ts";
 import type { Facing, WorldCell } from "./blueprint.ts";
 import { projectCells } from "./cells-hash.ts";
 import { catalogueLine, planTemplate, type HousePlan } from "./plan.ts";
-import { familiesOf, TEMPLATES } from "./templates.ts";
+import { familiesOf, housesOf, TEMPLATES } from "./templates.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
 const DOOR = { x: 0, y: 64, z: 0 };
@@ -25,7 +25,7 @@ function planRecord(plan: HousePlan) {
   };
 }
 
-/** The hashes below were taken at commit 608ad01f with a clean tree: `PINNED_PLANS` for every template at every facing, door at 0 64 0. */
+/** The hashes below were taken at commit 608ad01f with a clean tree: `PINNED_PLANS` for every house at every facing, door at 0 64 0. The two walls (stone-wall, log-palisade) were added at the T6a commit (59265e6f), their anchor on the same site cell. */
 const PINNED_PLANS: Readonly<Record<string, string>> = {
   "adobe-pueblo north": "6cb59c4acc662e4f2c76a7f27287ece63d97b4c41cc30faaa3902ff549a68f68",
   "adobe-pueblo south": "e536afebde11e54c2c36d84cfe4821d052c3e136266a5e329eb85c4b035a58fe",
@@ -87,9 +87,17 @@ const PINNED_PLANS: Readonly<Record<string, string>> = {
   "saltbox south": "4ff980b1f27645f387eff9c02acc9b9d309ae911f6014d0c9ec382c1ceeebc60",
   "saltbox east": "945a6d826a76df34f617cb7935dbe5065dbfeb4097d59541ed791bca6674a483",
   "saltbox west": "9c36529fa4dac095e096d5ededfa1285d708002e8edbc42083b58087041b9a75",
+  "stone-wall north": "edd69ebc6229ef60eedc685f7c321e6c54467c25e9c38187bcd1cd8047f92230",
+  "stone-wall south": "2e4219721c8e07e652b5140e967aaf507c869033327d162bf385872e7a1b54f0",
+  "stone-wall east": "8b7dbe00dd4a4125e1c31908bcd0735e9acfab7065fe4c5c6d1f1ad6ba3f2d6d",
+  "stone-wall west": "dbd87a5ea11b9fb264cf35887ac5c6527aad46e62675e3d6860acc6d91d353ec",
+  "log-palisade north": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
+  "log-palisade south": "fc0fe51486a463ae92c1f15c6be5de863d7a8e3e63d71de80b7baab1cce13f59",
+  "log-palisade east": "84ed8afc8cb632c9a9b193147f3529b7c9e26a4fc826310f2547a709710b7a92",
+  "log-palisade west": "36f0a9879b0de8e91b3712db1c3aef2868b0cabe811c16ea44683e752fd1276b",
 };
 
-/** `PINNED_MATERIALS`: every template built with cobblestone walls and roof (`materials`), facing north, at 608ad01f. */
+/** `PINNED_MATERIALS`: every template built with cobblestone walls and roof (`materials`), facing north: the houses at 608ad01f, the two walls at the T6a commit. */
 const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "adobe-pueblo": "238029827f86a75cef37eeba1d896d6dd49e552e730413b49b378742cd405b39",
   "hanok": "ca0e72da9c12ff55c09248dee898d6e57dc0af9c1f77a34c1c546c53695efeda",
@@ -106,6 +114,8 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "rustic-small": "736379665cc7078a97614fbdf2b2a12ce75232753d59cfd0f356d3742d96b97d",
   "sahel-mud-house": "36ceb9de63c7cfd68860554831a3b85380f8ec2b7a421d9c495e7b48ba81a35e",
   "saltbox": "c58dbc00b7dd984c47788526fc699dbbbf8b2cb62d1b7e1908c5d075fc269b8c",
+  "stone-wall": "edd69ebc6229ef60eedc685f7c321e6c54467c25e9c38187bcd1cd8047f92230",
+  "log-palisade": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
 };
 
 /** `PINNED_USAGE`: the build usage line of each family, at 608ad01f. */
@@ -116,7 +126,7 @@ const PINNED_USAGE: Readonly<Record<string, string>> = {
   "north-america": "c19def7454fab9103dbdef4b6a8fbf3908d5fcb067cf4e632dfb0439941d9f02",
 };
 
-/** `PINNED_CATALOGUE`: the catalogue line of each shipped template, at 608ad01f. */
+/** `PINNED_CATALOGUE`: the catalogue line of each shipped house, at 608ad01f (walls have no catalogue line in the house lists). */
 const PINNED_CATALOGUE: Readonly<Record<string, string>> = {
   "adobe-pueblo": "2e8ab8e7ec1c8bcc66bd15eac495f025f3f644111d694021c932210e59afe9c7",
   "hanok": "38c3d2fd20898535a5f5228a1f01ff299554ae89f264343c17f0b6a34713221f",
@@ -167,10 +177,11 @@ test("every family's build usage line is pinned", () => {
   }
 });
 
-test("every shipped template's catalogue line is pinned", () => {
-  assert.equal(Object.keys(PINNED_CATALOGUE).length, TEMPLATES.size);
-  for (const id of templateIds) {
-    assert.ok(id in PINNED_CATALOGUE, id);
-    assert.equal(hashOf(catalogueLine(TEMPLATES.get(id)!)), PINNED_CATALOGUE[id], id);
+test("every shipped house's catalogue line is pinned", () => {
+  const houses = housesOf(TEMPLATES);
+  assert.equal(Object.keys(PINNED_CATALOGUE).length, houses.length);
+  for (const house of houses) {
+    assert.ok(house.id in PINNED_CATALOGUE, house.id);
+    assert.equal(hashOf(catalogueLine(house)), PINNED_CATALOGUE[house.id], house.id);
   }
 });

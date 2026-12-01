@@ -4,7 +4,7 @@ import { billOfMaterials, blueprintSchema, describeMaterials, placeBlueprint, pl
 import { houseBox } from "./house-site.ts";
 import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
 import minecraftData from "minecraft-data";
-import { TEMPLATES, templateFor, type Template } from "./templates.ts";
+import { housesOf, TEMPLATES, templateFor, type Template } from "./templates.ts";
 
 const site = chooseSite({ x: 0, y: 64, z: 0 }, null);
 const medieval = templateFor("medieval-small")!;
@@ -29,7 +29,7 @@ test("sign spot rotates with the door and stays outside the build", () => {
 });
 
 test("every plan carries the sign spot of its template's sign cell", () => {
-  for (const template of TEMPLATES.values()) assert.notEqual(planTemplate(template, site).sign, null, template.id);
+  for (const template of housesOf(TEMPLATES)) assert.notEqual(planTemplate(template, site).sign, null, template.id);
 });
 
 test("blueprint sign validates bounds, occupancy and both doorway walk cells", () => {
