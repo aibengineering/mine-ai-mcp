@@ -209,6 +209,15 @@ export function packKey(x: number, y: number, z: number): number {
   return px * X_STRIDE + py * Y_STRIDE + pz;
 }
 
+/** The cell a packed key names: the inverse of `packKey`, for a view that receives keys and asks where they lie. */
+export function unpackKey(key: number): BlockPosition {
+  const px = Math.floor(key / X_STRIDE);
+  const rest = key - px * X_STRIDE;
+  const py = Math.floor(rest / Y_STRIDE);
+  const pz = rest - py * Y_STRIDE;
+  return { x: px - HORIZONTAL_OFFSET, y: py - VERTICAL_OFFSET, z: pz - HORIZONTAL_OFFSET };
+}
+
 /** The integer that names this cell in maps and sets. */
 export function blockKey(position: BlockPosition): number {
   return packKey(position.x, position.y, position.z);

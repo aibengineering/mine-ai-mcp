@@ -76,6 +76,12 @@ export const buildStructureInputSchema = z.strictObject({
     .max(MAX_KEEP_CELLS)
     .optional()
     .describe("Cells routes must not dig while this call works: what earlier calls of the same structure already built. The structure's own correct cells are always kept."),
+  keep_region: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("The id of this bot's own protected region the structure stands in: routes dig no block standing inside it except this call's own cells and the scaffold its routes placed, so what earlier calls built stays without listing it in keep."),
   reserve_items: reserveItemsInputSchema,
 });
 
@@ -102,6 +108,8 @@ export interface BuildStructureRequest {
   readonly onToolLoss?: "stop" | "continue";
   /** Cells routes must not dig: earlier parts of the structure. */
   readonly keep?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  /** This bot's own protected region the structure stands in: routes keep what stands in its box but the request's own cells and scaffold. */
+  readonly keepRegion?: number;
   /** Counts the routes keep back of a scaffold item (blocks kept for later work): placed only above the count. Absent: none. */
   readonly reserveItems?: ReadonlyMap<string, number>;
 }
@@ -162,6 +170,7 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
     removeWrongBlocks: value.remove_wrong_blocks,
     onToolLoss: value.on_tool_loss,
     ...(value.keep !== undefined && value.keep.length > 0 && { keep: value.keep }),
+    ...(value.keep_region !== undefined && { keepRegion: value.keep_region }),
     ...(value.reserve_items.length > 0 && { reserveItems: reserveCountsOf(value.reserve_items) }),
   };
 }
@@ -271,4 +280,6 @@ export const buildStructureOutcomes = {
     `[BUILD_STOPPED] The build stopped: ${noScaffold ? `${describeNoScaffold(noScaffold)}; last route: ${reason}` : reason}.`,
   protectedRegion: (cells: number, region: string) =>
     `[BUILD_PROTECTED_REGION] ${cells} cell${cells === 1 ? " lies" : "s lie"} inside ${region}, which this bot does not own; unprotect it or build elsewhere.`,
+  keepRegionMissing: (id: number) =>
+    `[BUILD_KEEP_REGION] There is no protected region #${id} of this bot in this dimension; protect the site first or leave keep_region out.`,
 } as const;

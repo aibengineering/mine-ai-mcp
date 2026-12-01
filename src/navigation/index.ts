@@ -78,7 +78,7 @@ export {
   inEntityStance,
   stanceBesideEntityGoal,
 } from "./goals/index.js";
-export { packKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
+export { packKey, unpackKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
 
 // Movement policy: what a route may do, and what it costs.
 export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/movement-policy.js";

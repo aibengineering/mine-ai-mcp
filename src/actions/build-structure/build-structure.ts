@@ -23,6 +23,7 @@ import {
   BuildProgress,
   keptWith,
   type BuildCell,
+  type CellKeys,
   type BuildCellState,
   type BuildRequest,
   type BuildResult,
@@ -36,7 +37,8 @@ import { placeBlock } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
-import { describeProtectedRegion, protectedRegionAt, readProtectedRegions } from "../../world/protected-regions.js";
+import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
+import { ownKeepRegion, regionKeep } from "./keep-region.js";
 import {
   buildStructureAnnotations,
   buildStructureOutcomes,
@@ -267,10 +269,25 @@ interface BuildRun {
   readonly dimension: string;
   readonly progress: BuildProgress;
   readonly kept: ReadonlySet<number>;
+  /** The box of the own region the request names (`keep_region`), read once at its start; null without one or when it is not found. */
+  readonly keepBox: Pick<ProtectedRegion, "min" | "max"> | null;
+  /** Every cell the request asks for: the box keeps none of them. */
+  readonly requestKeys: ReadonlySet<number>;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss> | null;
 }
 
-/** Why the request cannot start at all (a block the game lacks, a region someone else owns), else null. */
+/**
+ * What the routes of an attempt may not dig: the build's live protected cells, the `keep` cells, and, with a region
+ * named, what stands in its box but the request's own cells and the scaffold any attempt of it placed (the live map, so
+ * the takedown can still dig it).
+ */
+function keptCells(run: BuildRun, protectedCells: CellKeys): CellKeys {
+  const { kept, keepBox, requestKeys, progress } = run;
+  const withKeep = kept.size === 0 ? protectedCells : keptWith(protectedCells, kept);
+  return keepBox === null ? withKeep : keptWith(withKeep, regionKeep(keepBox, requestKeys, progress.scaffold));
+}
+
+/** Why the request cannot start at all (a block the game lacks, a region someone else owns, a `keep_region` not its own here), else null. */
 function requestRefusal(run: BuildRun): BuildStructureResult | null {
   const { bot, request, dimension } = run;
   for (const cell of request.cells) {
@@ -284,22 +301,28 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
     const region = protectedRegionAt(regions, dimension, cell.x, cell.y, cell.z, bot.username);
     return region === null ? [] : [region];
   });
-  if (foreign[0] === undefined) return null;
-  return {
-    status: "failed",
-    error: buildStructureOutcomes.protectedRegion(foreign.length, describeProtectedRegion(foreign[0])),
-    structure: null,
-  };
+  if (foreign[0] !== undefined) {
+    return {
+      status: "failed",
+      error: buildStructureOutcomes.protectedRegion(foreign.length, describeProtectedRegion(foreign[0])),
+      structure: null,
+    };
+  }
+  // A named region that is not this bot's own here would keep nothing: the earlier parts would be open to the routes.
+  if (request.keepRegion !== undefined && run.keepBox === null) {
+    return { status: "failed", error: buildStructureOutcomes.keepRegionMissing(request.keepRegion), structure: null };
+  }
+  return null;
 }
 
 /** One attempt: build what is still wrong with the request's shared progress, then settle the whole request's audit. */
 async function buildAttempt(run: BuildRun, context: ActionContext): Promise<BuildStructureResult> {
-  const { bot, request, physics, progress, kept, toolLoss } = run;
+  const { bot, request, physics, progress, toolLoss } = run;
   const result = await build(bot, {
     ...physics,
-    // Its own correct cells, and what earlier calls of the same structure built (`keep`): a route to the roof must
-    // not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
-    movements: (protectedCells) => physics.movements(kept.size === 0 ? protectedCells : keptWith(protectedCells, kept)),
+    // Its own correct cells, and what earlier calls of the same structure built (`keep`, `keep_region`): a route to the
+    // roof must not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
+    movements: (protectedCells) => physics.movements(keptCells(run, protectedCells)),
     route: (options) => physics.route({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     breakInPlace: (options) => physics.breakInPlace({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     cells: request.cells.map(toBuildCell),
@@ -343,6 +366,9 @@ export function beginBuildStructure(
     bot, request, physics, dimension, toolLoss,
     progress: new BuildProgress(),
     kept: new Set((request.keep ?? []).map((cell) => packKey(cell.x, cell.y, cell.z))),
+    // Read once: a region released mid-request changes nothing until the next call.
+    keepBox: request.keepRegion === undefined ? null : ownKeepRegion(readProtectedRegions(bot), request.keepRegion, dimension, bot.username),
+    requestKeys: new Set(request.cells.map((cell) => packKey(cell.x, cell.y, cell.z))),
   };
   observe(() => ({ baseline: { correct: initial },
     checkpoint: { phase: "building", correct: correct(), requested: request.cells.length, remaining: request.cells.length - correct(), placed: run.progress.placed },

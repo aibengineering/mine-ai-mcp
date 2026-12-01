@@ -15,16 +15,25 @@ const keyOf = (position: BlockPosition) => packKey(position.x, position.y, posit
 /** Whether the scaffold block placed at a cell still stands there. */
 const standsStill = (bot: Bot, placed: PlacedScaffold): boolean => bot.blockAt(asVec3(placed.position))?.stateId === placed.stateId;
 
-/** One round's digs: the build's own loop with `before` as air; what its routes placed to reach them goes into `known`, abort or not. */
+/**
+ * One round's digs: the build's own loop with `before` as air; what its routes placed to reach them goes into `known`
+ * as it is placed, abort or not: a caller's view of the request's scaffold (`keep_region`'s box keeps all but it) must
+ * let the round's own routes dig down through the pillar they just put up.
+ */
 async function digRound(bot: Bot, request: BuildRequest, before: readonly PlacedScaffold[], known: Map<number, PlacedScaffold>): Promise<void> {
   const takedown = new BuildProgress();
+  const route: BuildRequest["route"] = (options) => request.route({
+    ...options,
+    onPlacement: (placed) => {
+      options.onPlacement?.(placed);
+      known.set(keyOf(placed.position), placed);
+    },
+  });
   try {
-    await build(bot, { ...request, removeWrongBlocks: true, cells: [...request.cells, ...before.map(({ position }) => ({ position, blockName: DIG_CLEAR_BLOCK }))] }, true, takedown);
+    await build(bot, { ...request, route, removeWrongBlocks: true, cells: [...request.cells, ...before.map(({ position }) => ({ position, blockName: DIG_CLEAR_BLOCK }))] }, true, takedown);
   } catch (error) {
     request.signal?.throwIfAborted();
     void error;
-  } finally {
-    for (const [key, placed] of takedown.scaffold) known.set(key, placed);
   }
 }
 
