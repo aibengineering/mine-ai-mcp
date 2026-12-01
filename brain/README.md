@@ -85,7 +85,7 @@ round restarts from the real inventory; crafting and smelting happen back where 
 a clearing pass that re-digs the room (navigation scaffolding), and the door last. Before the first block it
 levels its site (`src/building/terrain.ts`: holes under the floor filled from the bottom up, everything above it dug
 from the top down, water displaced first, with the right tool for every block it digs: stone tools when it can spare
-the cobblestone, else wood); every later part keeps what the earlier parts built (`build_structure` `keep`), and a
+the cobblestone, else wood); every later part keeps what the earlier parts built (`build_structure` `keep_region`: the house's protected box), and a
 final pass checks every part again. The `level_area` skill uses the same engine on request: between the players'
 marker blocks, around a player, or between corners, at most 64 by 64, a 32 by 32 tile a step. The site is not surveyed. A house
 left unfinished (a refused cell, the step set aside) is resumed at the same site and part by the next build step.
