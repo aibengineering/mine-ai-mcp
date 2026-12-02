@@ -1,5 +1,5 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
-import { billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
 import { DEFAULT_STYLE, STYLES, type Style } from "./styles.ts";
 import { supportGroups, withStatesItHas } from "./support.ts";
 import { stagesOf, type Stage, type Template } from "./templates.ts";
@@ -38,8 +38,23 @@ export function builderStand(site: Site): Position {
 
 /** How a wall runs from its start: the way its file's +x turns at the site, and how many blocks long the columns it fills are. */
 export function wallRun(plan: HousePlan): { readonly toward: Facing; readonly length: number } {
-  const columns = plan.template.blueprint.cells.filter((cell) => cell.role !== DIG_ROLE).map((cell) => cell.x);
-  return { toward: turnFacing("east", plan.site.facing), length: Math.max(...columns) - Math.min(...columns) + 1 };
+  return { toward: turnFacing("east", plan.site.facing), length: wallLength(plan.template) };
+}
+
+/** A wall's length in blocks: the columns its built cells (not the dig-clear ones) span. */
+function wallLength(template: Template): number {
+  const columns = template.blueprint.cells.filter((cell) => cell.role !== DIG_ROLE).map((cell) => cell.x);
+  return Math.max(...columns) - Math.min(...columns) + 1;
+}
+
+/** A wall's entry in the build line: its length, its height above its anchor's level, and its block count. */
+export function wallLine(template: Template): string {
+  const anchor = anchorOf(template.blueprint)!;
+  const height = Math.max(...template.blueprint.cells.filter((cell) => cell.role !== DIG_ROLE).map((cell) => cell.y)) - anchor.y + 1;
+  // Placed at the origin, as catalogueLine places it: the built cells carry their blocks, so the bill counts them.
+  const built = planTemplate(template, { door: { x: 0, y: 0, z: 0 }, facing: "north" }).cells.filter((cell) => cell.role !== DIG_ROLE);
+  const blocks = billOfMaterials(built).reduce((sum, material) => sum + material.count, 0);
+  return `${template.id} (${wallLength(template)} long, ${height} high, ${blocks} blocks)`;
 }
 
 /** The side `toward` lies on, seen from `from` (north when nobody is given). */

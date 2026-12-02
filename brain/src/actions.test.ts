@@ -56,6 +56,11 @@ test("the build line of a family the registry lacks says so instead of listing n
   assert.match(skillUsage("build", "atlantis", fixture), /You know no atlantis houses; other house families you know: east-asia, europe:/u);
 });
 
+test("the build line of a registry with walls keeps the house line, then names the wall step, its facings and the walls it knows (plan 2026-11-29-build-engine-stages-order-registry-a1 T10)", () => {
+  const walls: ReadonlyMap<string, Template> = new Map([...fixture, ...["stone-wall", "log-palisade"].map((id) => [id, templateFor(id)!] as const)]);
+  assert.equal(skillUsage("build", "europe", walls), `${skillUsage("build", "europe", fixture)}. Walls: {"skill":"build","structure":"wall","template":"<id>","x","y","z","facing":"<north|south|east|west>"} builds a straight wall whose first block stands at x y z (walking level), its front toward facing: "north" runs it east, "south" runs it west, "east" runs it south, "west" runs it north from there. Walls you know: stone-wall (9 long, 4 high, 41 blocks), log-palisade (9 long, 3 high, 27 blocks)`);
+});
+
 test("the list_houses line says each house line ends with the step that builds it", () => {
   assert.match(skillUsage("list_houses", "europe", fixture), /each line ends with the step that builds it/u);
   assert.doesNotMatch(skillUsage("list_houses", "europe", fixture), /then build any of them with its id/u);

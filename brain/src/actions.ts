@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { BUILD_ROLES, describeMaterials, FACINGS } from "./building/blueprint.ts";
+import { BUILD_ROLES, describeMaterials, FACINGS, turnFacing } from "./building/blueprint.ts";
+import { wallLine } from "./building/plan.ts";
 import { STRUCTURE_IDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
@@ -167,6 +168,14 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, farm: {},
 };
 
+/** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
+function wallsUsage(templates: ReadonlyMap<string, Template>): string {
+  const walls = [...templates.values()].filter((template) => template.structure === "wall");
+  if (walls.length === 0) return "";
+  const facings = FACINGS.map((facing) => `"${facing}" runs it ${turnFacing("east", facing)}`).join(", ");
+  return `. Walls: {"skill":"build","structure":"wall","template":"<id>","x","y","z","facing":"<${FACINGS.join("|")}>"} builds a straight wall whose first block stands at x y z (walking level), its front toward facing: ${facings} from there. Walls you know: ${walls.map(wallLine).join(", ")}`;
+}
+
 /**
  * The `build` line: the ids of the character's own family's houses, then the step that gives each one's details
  * (`list_houses`, which reads any family, the character's own included), then the other families and the step that
@@ -207,7 +216,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "protect_area": return `{"skill":"protect_area","player":"<username>","radius":8,"label":"<short name>"}  never dig or place blocks within radius (1-${MAX_AREA_RADIUS}) of where that player stands, or give "x","y","z" instead of "player"; omit "player" (or give your own name) for the area around yourself, never the speaker's name for "around you"; e.g. around a build someone asked you to respect; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting one of your protected areas, so you may dig and place blocks there again: whatever it protects can then be dug up (leveling over your own house digs the house); an area owned by another player is theirs, released only when they say so`;
     case "farm": return `{"skill":"farm","crop":"<item to plant>","size":<3|5|7|9>}  make a crop farm like a player: a size x size plot right behind you (away from whoever asked; or add "x","y","z" for its middle, y at walking level), leveled, water poured in its middle, tilled and planted with the crop item (wheat_seeds, carrot, potato, beetroot_seeds); needs a hoe, some of the crop item and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle) harvests what is ripe and replants it; crops take a while to ripen near the water`;
-    case "build": return buildUsage(family, templates);
+    case "build": return buildUsage(family, templates) + wallsUsage(templates);
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished house for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;

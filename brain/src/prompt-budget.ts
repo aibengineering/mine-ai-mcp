@@ -22,8 +22,12 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 6750 for whom the character trusts with what it has, in the persona prompt: the worst case measured 6586 against 6540
   // at 6690 (6531 before the line), then 6591 against 6590 at 6740 once the house clause named whose house it is
   // (plan 2026-11-29-destructive-orders-rest T1b step 4 and its review item 1).
-  work: 6750,
-  goal: 6000,
+  // 6870 for the walls clause of the build line: 406 characters (about 119 tokens) measured the work worst case 6710
+  // against 6600 (6750 less 150 reserved), so the allowance is 6720 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
+  work: 6870,
+  // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
+  // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
+  goal: 6090,
   narrate: 6000,
   sign: 6000,
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.

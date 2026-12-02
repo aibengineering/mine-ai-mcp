@@ -5,7 +5,7 @@ import { skillUsage } from "../actions.ts";
 import type { Facing, WorldCell } from "./blueprint.ts";
 import { projectCells } from "./cells-hash.ts";
 import { catalogueLine, planTemplate, type HousePlan } from "./plan.ts";
-import { familiesOf, housesOf, TEMPLATES } from "./templates.ts";
+import { familiesOf, housesOf, TEMPLATES, type Template } from "./templates.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
 const DOOR = { x: 0, y: 64, z: 0 };
@@ -118,8 +118,16 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "log-palisade": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
 };
 
-/** `PINNED_USAGE`: the build usage line of each family, at 608ad01f. */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken with the walls clause (T10). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
+  "africa": "d1249f068613ada2280f7af71eccc76a445aff915d89070d400996ddd9107ef6",
+  "east-asia": "57e240ff110d3517b705e537ee61b144d0737fe29b505276e84c8e6192fcbba4",
+  "europe": "15c21415b3da3b6a70613fddbfc3d1723c148b77b47de7093498670d51c7e8cc",
+  "north-america": "168fd712470d28d3ddb6d44fda4cce4c2c9a92a366a0725a25ab6d2f8c83544b",
+};
+
+/** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, at 608ad01f: the house text the walls clause leaves as it was. */
+const PINNED_HOUSE_USAGE: Readonly<Record<string, string>> = {
   "africa": "647c71af4ac48220796a9e02a01cd82bb9eaf1fea514e3066c0071fe86326901",
   "east-asia": "08912462c800aeee42f1c3020c10c93cae6511cc99f6b44fac4d7fbff3e554fd",
   "europe": "d5085150b1b8617c6040ad9e3cbe3022224dcbce2fc547d2e63464b6ae2aa7b9",
@@ -168,12 +176,29 @@ test("a house built with other blocks keeps its pinned calls", () => {
   }
 });
 
+/** The shipped houses alone: the pinned build lines are the houses' lines, the walls clause (T10) comes after them. */
+const HOUSES_ONLY: ReadonlyMap<string, Template> = new Map([...TEMPLATES].filter(([, template]) => template.structure === "house"));
+
 test("every family's build usage line is pinned", () => {
   const families = familiesOf(TEMPLATES);
   assert.equal(Object.keys(PINNED_USAGE).length, families.length);
   for (const family of families) {
     assert.ok(family in PINNED_USAGE, family);
     assert.equal(hashOf(skillUsage("build", family)), PINNED_USAGE[family], family);
+  }
+});
+
+test("every family's houses-only build line is unchanged by the walls clause", () => {
+  for (const family of familiesOf(TEMPLATES)) {
+    assert.ok(family in PINNED_HOUSE_USAGE, family);
+    assert.equal(hashOf(skillUsage("build", family, HOUSES_ONLY)), PINNED_HOUSE_USAGE[family], family);
+  }
+});
+
+test("every family's build line is its pinned houses' line, then the walls clause (plan 2026-11-29-build-engine-stages-order-registry-a1 T10)", () => {
+  for (const family of familiesOf(TEMPLATES)) {
+    const line = skillUsage("build", family);
+    assert.ok(line.startsWith(`${skillUsage("build", family, HOUSES_ONLY)}. Walls: {"skill":"build","structure":"wall"`), family);
   }
 });
 
