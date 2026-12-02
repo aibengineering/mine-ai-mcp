@@ -18,7 +18,7 @@ interface PlacementOptionsBot extends Bot {
   _placeBlockWithOptions?: (
     support: WorldBlock,
     face: Vec3,
-    options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf },
+    options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf; delta?: Vec3 },
   ) => Promise<void>;
 }
 
@@ -29,12 +29,18 @@ interface PlacementOptionsBot extends Bot {
  * the head turns toward it over several ticks. For a face directly beneath the
  * feet that yaw is arbitrary, which spun the bot on every pillar block.
  */
-export function placeWithoutLooking(bot: Bot, support: WorldBlock, face: Vec3, half?: BlockHalf): Promise<void> {
+export function placeWithoutLooking(bot: Bot, support: WorldBlock, face: Vec3, half?: BlockHalf, click?: Position3): Promise<void> {
   const placementBot = bot as PlacementOptionsBot;
   // A side face clicked above or below its middle gives stairs and slabs their half (ADR-013); mineflayer turns
-  // `half` into that click position and ignores it on a top or bottom face.
+  // `half` into that click position and ignores it on a top or bottom face. `click` is its `delta`, the exact point
+  // inside the clicked block (a door's hinge side), which overrides the half's.
   return placementBot._placeBlockWithOptions
-    ? placementBot._placeBlockWithOptions(support, face, { forceLook: "ignore", swingArm: "right", ...(half !== undefined && { half }) })
+    ? placementBot._placeBlockWithOptions(support, face, {
+        forceLook: "ignore",
+        swingArm: "right",
+        ...(half !== undefined && { half }),
+        ...(click !== undefined && { delta: asVec3(click) }),
+      })
     : bot.placeBlock(support, face);
 }
 
@@ -48,6 +54,8 @@ export interface BlockPlacement {
   readonly lookDirection?: Position3;
   /** For stairs and slabs: the half a side-face click must give (ADR-013). */
   readonly half?: BlockHalf;
+  /** The exact point to click inside the support block, 0 to 1 on each axis, when the block's state follows it (a door's hinge). */
+  readonly click?: Position3;
   readonly signal?: AbortSignal;
   /**
    * Asked once at the instant of the send, after the equip and the turn have given the body time to move: false means the
@@ -116,16 +124,17 @@ function observedCells(bot: Bot, placement: BlockPlacement): string {
     .join(", ");
 }
 
+/** Whether a state's collision shapes are the one whole cube of its cell. */
+export function isFullCube(shapes: readonly (readonly number[])[]): boolean {
+  return shapes.length === 1 && shapes[0]!.every((value, index) => value === (index < 3 ? 0 : 1));
+}
+
 /** Only an unambiguous full cube permits a cell-sized clearance test before placement. */
 function fullCubeCell(bot: Bot, placement: BlockPlacement): Position3 | null {
   if (placement.expectedCells.length !== 1) return null;
   const candidate = bot.registry?.blocksByName[placement.item.name];
   if (!candidate || candidate.minStateId !== candidate.maxStateId) return null;
-  const shapes = blockClass(bot).fromStateId(candidate.defaultState, 0).shapes;
-  const box = shapes[0];
-  return shapes.length === 1 && box && box.every((value, index) => value === (index < 3 ? 0 : 1))
-    ? placement.expectedCells[0]
-    : null;
+  return isFullCube(blockClass(bot).fromStateId(candidate.defaultState, 0).shapes) ? placement.expectedCells[0] : null;
 }
 
 /** Shared full-cell occupancy check for planning and the final placement attempt. */
@@ -194,7 +203,7 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
       for (const cell of placement.expectedCells) recordLifeSavingPlacement(bot, asVec3(cell), "block", placement.item.name);
     }
     placement.onSent?.();
-    await raceSignal(placeWithoutLooking(bot, placement.support, face, placement.half), placement.signal);
+    await raceSignal(placeWithoutLooking(bot, placement.support, face, placement.half, placement.click), placement.signal);
   } catch (cause) {
     if (placement.signal?.aborted) throw cause;
     if (!isBlockUpdateTimeout(cause)) return { kind: "failed", error: message(cause) };

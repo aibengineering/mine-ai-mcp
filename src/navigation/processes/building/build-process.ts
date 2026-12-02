@@ -55,15 +55,15 @@ import {
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
-import { facingVector } from "../../../world/facing.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
-import { described, digsClear, faceFits, holdsCell, unplaceableStateOf, type BuildCell } from "./build-cell.js";
+import { described, digsClear, faceFits, hingeHold, holdsCell, unplaceableStateOf, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { placeCell } from "./place-cell.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs } from "./build-enclosure.js";
 
-export { faceFits, holdsCell, type BuildCell } from "./build-cell.js";
+export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
 export type { CellKeys } from "../../mineflayer/movement-policy.js";
 
@@ -91,27 +91,6 @@ const REFRESH_MS = 250;
 
 /** The states of a cell that still asks for a block of its own from the bot (not given up, not one only digging serves). */
 const OWED_KINDS: ReadonlySet<BuildCellState["kind"]> = new Set(["placeable", "unsupported", "not_carried", "would_enclose", "occupied"]);
-
-/** What one cell of the structure is, as of the last look at the world. */
-export type BuildCellState =
-  | { readonly kind: "correct" }
-  /** Empty enough, something solid beside it, its block carried, and safe to fill. */
-  | { readonly kind: "placeable"; readonly support: WorldBlock; readonly face: Vec3 }
-  /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
-  | { readonly kind: "diggable"; readonly holds: string }
-  /** Holds another block, and the request leaves such cells alone. */
-  | { readonly kind: "blocked"; readonly holds: string }
-  /** Not loaded, so nothing is known until the bot is nearer. */
-  | { readonly kind: "unloaded" }
-  /** Nothing solid on any side to place against. */
-  | { readonly kind: "unsupported" }
-  | { readonly kind: "not_carried" }
-  /** Filling it would leave the bot's feet with no way out. */
-  | { readonly kind: "would_enclose" }
-  /** The bot's own feet or head. */
-  | { readonly kind: "occupied" }
-  /** A failed placement, dig or route whose refusal still applies. */
-  | { readonly kind: "refused"; readonly reason: string; readonly cause: RefusalCause };
 
 export interface BuildRequest {
   readonly cells: readonly BuildCell[];
@@ -313,7 +292,7 @@ export class BuildTargeting {
     if (digsClear(cell)) return { kind: "diggable", holds: block.name };
     if (!isReplaceableForPlacement(block, this.bot.version)) {
       return this.request.removeWrongBlocks
-        ? { kind: "diggable", holds: described(block, cell) }
+        ? this.unlessHingeHeld(cell, { kind: "diggable", holds: described(block, cell) })
         : { kind: "blocked", holds: described(block, cell) };
     }
     if (position.equals(feet) || position.equals(head)) return { kind: "occupied" };
@@ -323,13 +302,20 @@ export class BuildTargeting {
     const under = this.bot.blockAt(position.offset(0, -1, 0));
     if (under !== null && !isAir(under) && this.awaitsFinalBlock(under)) return { kind: "unsupported" };
     const clings = clingsBehindFacing(this.bot.registry, cell.blockName);
-    const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support), (face) => faceFits(face, cell, clings));
+    const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support), (face) => faceFits(face, withoutForeignHinge(this.bot.registry, cell), clings));
     if (!placement) return { kind: "unsupported" };
     if ((carried.get(cell.blockName) ?? 0) === 0) return { kind: "not_carried" };
     const after = new Set(this.#obstructingCells);
     if (!clings) after.add(keyOf(cell.position));
     if (enclosesBot(this.bot, feet, after, this.#bounds)) return { kind: "would_enclose" };
-    return { kind: "placeable", support: placement.support, face: placement.face };
+    return this.unlessHingeHeld(cell, { kind: "placeable", support: placement.support, face: placement.face });
+  }
+
+  /** `work` (a dig or a placement), unless a door's hinge cannot be had (`hingeHold`): a refusal is given for the whole run. */
+  private unlessHingeHeld(cell: BuildCell, work: BuildCellState): BuildCellState {
+    const held = hingeHold(this.bot, cell, (side) => (this.awaitsFinalBlock(side) && !this.progress.refused.has(keyOf(side.position)) ? this.#cellAt.get(keyOf(side.position)) : undefined));
+    if (held?.kind === "refused") this.refuse(cell, held.reason, held.cause);
+    return held ?? work;
   }
 
   /**
@@ -552,46 +538,6 @@ async function digCell(
     else targeting.refuse(target, `${holds} there could not be cleared: ${dug.reason}`, dug.cause === "policy" ? "policy" : "placement");
   } catch (error) {
     if (bot.blockAt(asVec3(target.position))?.name !== heldBefore) targeting.progress.dug += 1;
-    throw error;
-  }
-}
-
-/**
- * Put the cell's block down; an abort after the block landed still counts the placement (same rule as `digCell`). The
- * reach was judged before the placement's equip and turn: it is judged again at the send (`stillInReach`), and a body that
- * moved off leaves the cell as it was, to be worked again from where the route puts the bot, not refused. Returns whether
- * the call changed anything (a placement or a refusal), which the idle-pass count needs.
- */
-async function placeCell(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  target: BuildCell,
-  state: Extract<BuildCellState, { kind: "placeable" }>,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const item = bot.inventory.items().find((candidate) => candidate.name === target.blockName)!;
-  try {
-    const placed = await request.place({
-      item,
-      support: state.support,
-      face: state.face,
-      expectedCells: [target.position],
-      matches: (block) => holdsCell(block, target),
-      stillInReach: () => targeting.reaches(target.position),
-      ...(target.facing !== undefined && { lookDirection: facingVector(target.facing) }), ...(target.half !== undefined && target.half !== "double" && { half: target.half }),
-      signal,
-    });
-    if (placed.kind === "placed") {
-      targeting.progress.placed += 1;
-      return true;
-    }
-    if (placed.cause === "moved") return false;
-    targeting.refuse(target, placed.error, placed.cause ?? "placement");
-    return true;
-  } catch (error) {
-    const block = bot.blockAt(asVec3(target.position));
-    if (block !== null && holdsCell(block, target)) targeting.progress.placed += 1;
     throw error;
   }
 }

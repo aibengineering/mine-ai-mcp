@@ -1,21 +1,65 @@
-// One cell of a structure to build, and whether a block or a placement face gives it its asked states.
-import type { WorldBlock } from "../../../world/index.js";
+// One cell of a structure to build, what state it is in, and whether a block or a placement face gives it its asked states.
+import type { IndexedData } from "minecraft-data";
+import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
+import { isAir, type RefusalCause, type WorldBlock } from "../../../world/index.js";
 import type { BlockPosition } from "../../index.js";
+import type { Position3 } from "../../world/world.js";
 import { facingVector, type HorizontalFacing } from "../../../world/facing.js";
 import type { BlockAxis, CellHalf, DoorHinge } from "../../../world/block-states.js";
+import { forcedHinge, hingeNeighbours, hingeSideOffset, isDoorBlock } from "../../../world/door-hinge.js";
 
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 /**
- * The named limit of a cell asking a state placement cannot give yet (a double slab, a door's hinge, an open or closed
- * door, trapdoor or gate: their clicks are later tasks), or null. Refused before any dig or placement, so no block is
- * placed wrong and then dug again.
+ * The named limit of a cell asking a state placement cannot give yet (a double slab, an open or closed door, trapdoor or
+ * gate: their clicks are later tasks), or null. Refused before any dig or placement, so no block is placed wrong and
+ * then dug again.
  */
 export function unplaceableStateOf(cell: BuildCell): string | null {
   if (cell.half === "double") return `placing a ${cell.blockName} double is not supported yet`;
-  if (cell.hinge !== undefined) return `placing a ${cell.blockName} with a hinge is not supported yet`;
   if (cell.open !== undefined) return `placing a ${cell.blockName} open or closed is not supported yet`;
   return null;
+}
+
+/** The cell with only a hinge its block can have: one asked of a block with no hinge state is free, as `holdsCell` reads it. */
+export function withoutForeignHinge(registry: IndexedData, cell: BuildCell): BuildCell {
+  if (cell.hinge === undefined || isDoorBlock(registry, cell.blockName)) return cell;
+  const { hinge: _free, ...rest } = cell;
+  return rest;
+}
+
+/**
+ * Where on the top face of the block under it a door facing `facing` is clicked to get this hinge: a quarter block from
+ * the middle toward the hinge's side (spec D2; the game reads the click only when its neighbours leave a tie).
+ */
+export function hingeClick(facing: HorizontalFacing, hinge: DoorHinge): Position3 {
+  const side = hingeSideOffset(facing, hinge);
+  return { x: 0.5 + 0.25 * side.x, y: 1, z: 0.5 + 0.25 * side.z };
+}
+
+/**
+ * What keeps a door cell from being dug or placed because the blocks beside it set the other hinge than it asks, or null.
+ * Refused (the caller records it for the run), or waiting as for a support while one of those blocks is one the request
+ * still takes away: `replacedBy` gives the cell that replaces such a block. A cell asking a door is not waited for (two
+ * doors would each wait for the other).
+ */
+export function hingeHold(
+  bot: Bot,
+  cell: BuildCell,
+  replacedBy: (block: WorldBlock) => BuildCell | undefined,
+): Extract<BuildCellState, { kind: "refused" | "unsupported" }> | null {
+  const { position, facing, hinge } = withoutForeignHinge(bot.registry, cell);
+  if (hinge === undefined || facing === undefined) return null;
+  const forced = forcedHinge(bot, { position, facing });
+  if (forced === null || forced === hinge) return null;
+  const goes = hingeNeighbours(bot, { position, facing }).some((block) => {
+    const next = isAir(block) ? undefined : replacedBy(block);
+    return next !== undefined && !isDoorBlock(bot.registry, next.blockName);
+  });
+  if (goes) return { kind: "unsupported" };
+  const reason = `lasting while the blocks beside it stay: they set its hinge ${forced}; ask hinge ${forced}, or place the door before them; if this call was still building the other side of the doorway, send the same structure again`;
+  return { kind: "refused", cause: "placement", reason };
 }
 
 /** Whether the request asks this cell dug clear, not a block placed. */
@@ -47,14 +91,37 @@ export interface BuildCell {
   readonly open?: boolean;
 }
 
+/** What one cell of the structure is, as of the last look at the world. */
+export type BuildCellState =
+  | { readonly kind: "correct" }
+  /** Empty enough, something solid beside it, its block carried, and safe to fill. */
+  | { readonly kind: "placeable"; readonly support: WorldBlock; readonly face: Vec3 }
+  /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
+  | { readonly kind: "diggable"; readonly holds: string }
+  /** Holds another block, and the request leaves such cells alone. */
+  | { readonly kind: "blocked"; readonly holds: string }
+  /** Not loaded, so nothing is known until the bot is nearer. */
+  | { readonly kind: "unloaded" }
+  /** Nothing solid on any side to place against. */
+  | { readonly kind: "unsupported" }
+  | { readonly kind: "not_carried" }
+  /** Filling it would leave the bot's feet with no way out. */
+  | { readonly kind: "would_enclose" }
+  /** The bot's own feet or head. */
+  | { readonly kind: "occupied" }
+  /** A failed placement, dig or route whose refusal still applies. */
+  | { readonly kind: "refused"; readonly reason: string; readonly cause: RefusalCause };
+
 /**
  * Whether placing against this face (pointing from the support into the cell) can give the cell its asked states
  * (ADR-013): an axis comes from the face's own axis; a top half never rests on the block below, a bottom half never
- * hangs from the block above, and a side face takes either half from where it is clicked. A block that clings
+ * hangs from the block above, and a side face takes either half from where it is clicked; a hinge comes from the point
+ * clicked on the top of the block below, so no other face gives it (the caller drops a hinge its block cannot have:
+ * `withoutForeignHinge`). A block that clings
  * (`clings`, a ladder: `clingsBehindFacing`) is placed against the face behind its facing only, the face that points
  * the way it faces: the server refuses its click on any other.
  */
-export function faceFits(face: { readonly x: number; readonly y: number; readonly z: number }, cell: Pick<BuildCell, "facing" | "half" | "axis">, clings = false): boolean {
+export function faceFits(face: { readonly x: number; readonly y: number; readonly z: number }, cell: Pick<BuildCell, "facing" | "half" | "axis" | "hinge">, clings = false): boolean {
   if (clings && cell.facing !== undefined) {
     const way = facingVector(cell.facing);
     if (face.x !== way.x || face.y !== way.y || face.z !== way.z) return false;
@@ -62,6 +129,7 @@ export function faceFits(face: { readonly x: number; readonly y: number; readonl
   if (cell.axis !== undefined && (cell.axis === "x" ? face.x : cell.axis === "y" ? face.y : face.z) === 0) return false;
   if (cell.half === "top" && face.y > 0) return false;
   if (cell.half === "bottom" && face.y < 0) return false;
+  if (cell.hinge !== undefined && face.y <= 0) return false;
   return true;
 }
 
