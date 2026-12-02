@@ -57,7 +57,7 @@ test("a wall short of its blocks says what to fetch and the step to repeat", asy
   const runtime = new FakeRuntime();
   const result = await runStep(STEP, contextFor(runtime, { requester: "Steve" }));
   assert.equal(result.status, "failed");
-  assert.equal(detailOf(result), 'missing 9 cobblestone for stage 1 of 2 (floor) of a stone wall (the rest is carried): fetch exactly the missing items with get_items, then {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east","for":"Steve"} again; or build that stage from blocks you carry with "materials", or choose another house');
+  assert.equal(detailOf(result), 'missing 9 cobblestone for stage 1 of 2 (floor) of a stone wall (the rest is carried): fetch exactly the missing items with get_items, then {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east","for":"Steve"} again; or build that stage from blocks you carry with "materials", or choose another wall');
   assert.deepEqual(stepSchema.parse(JSON.parse(buildStepIn(detailOf(result)) ?? "")), { ...STEP, for: "Steve" });
   assert.deepEqual(builds(runtime), []);
 });

@@ -4,7 +4,7 @@ import test from "node:test";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../testing.ts";
 import type { WorldCell } from "./blueprint.ts";
 import { planTemplate } from "./plan.ts";
-import { fetchClause, missingForStage, scaffoldNeed, scaffoldReserve, callWorks, stageCells } from "./stage-progress.ts";
+import { fetchClause, missingForStage, scaffoldNeed, scaffoldReserve, callWorks, stageCells, stagesBuilt } from "./stage-progress.ts";
 import { templateFor } from "./templates.ts";
 
 const DOOR_Y = 76;
@@ -96,6 +96,15 @@ test("a new house's refusal offers 'materials' only for items: other blocks do n
   assert.match(missingForStage(plan, 0, "a house", items, { fresh: true }), /or build that stage from blocks you carry with "materials"/u);
   assert.doesNotMatch(missingForStage(plan, 0, "a house", { ...items, scaffold: standOn }, { fresh: true }), /"materials"/u);
   assert.match(missingForStage(plan, 0, "a house", { missing: [], owedNote: "", scaffold: standOn }, { fresh: true }), /^missing about 4 blocks to stand on for its cells 5 above the ground .*; or choose another house/u);
+});
+
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): a wall's stops name its start and offer another wall.
+test("a wall's stops say 'start' and 'choose another wall'", () => {
+  const wall = planTemplate(templateFor("stone-wall")!, { door: { x: 10, y: 64, z: 3 }, facing: "east" });
+  const items = { missing: [{ item: "cobblestone", count: 9 }], owedNote: "", scaffold: null };
+  assert.equal(missingForStage(wall, 0, "a stone wall", items, { fresh: true }), 'missing 9 cobblestone for stage 1 of 2 (floor) of a stone wall (the rest is carried): fetch exactly the missing items with get_items, then {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east"} again; or build that stage from blocks you carry with "materials", or choose another wall');
+  assert.equal(missingForStage(wall, 0, "a stone wall", items, { fresh: false }).endsWith('; or choose another wall ({"skill":"abandon_house"} gives this one up)'), true, "a resumed wall offers the abandon step");
+  assert.match(stagesBuilt(wall, 0, 1, items), /^stages 1-1 of 2 of the stone wall are built \(start at 10 64 3\): the [^(]+ \(stage 2\) needs .*; or choose another wall \(\{"skill":"abandon_house"\} gives this one up\)$/u);
 });
 
 test("scaffoldReserve counts the blocks a walk must keep of every admitted kind: what the cells out of reach take, whatever is carried", () => {

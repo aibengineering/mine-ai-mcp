@@ -131,6 +131,12 @@ test("the drawn activities keep their seats: a farming lover's no-farm line is n
   assert.match(drawn[3]!.text, /^you have no farm yet/u);
 });
 
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): an unfinished wall is named by its start.
+test("an unfinished wall is named by its start in the opportunities, with the step that resumes it", () => {
+  const wall = { kind: "stone wall", template: "stone-wall", structure: "wall" as const, site: { door: { x: 10, y: 64, z: 3 }, facing: "east" as const }, part: 1, stage: 0, stages: 2, stageName: "floor" };
+  assert.deepEqual(texts(settled({ ownHome: false, unfinished: wall })), ['(building) your unfinished stone wall (stage 1 of 2, floor), start at 10 64 3: {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east"}']);
+});
+
 test("an unfinished house comes before having no home; a home's materials are one building line, by the work that gets them", () => {
   const unfinished = { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" as const }, part: 3 };
   assert.deepEqual(texts(settled({ ownHome: false, unfinished })), ['(building) your unfinished small medieval house, door at 4 64 2: {"skill":"build","template":"medieval-small","x":4,"y":64,"z":2}'], "an old note without a template resumes the classic house of its kind");

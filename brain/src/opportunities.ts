@@ -1,5 +1,6 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import type { BlockRole } from "./building/blueprint.ts";
+import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
@@ -178,7 +179,7 @@ function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
   if (house === null) return [];
   const { x, y, z } = house.site.door;
   const stage = house.stage === undefined || house.stages === undefined ? "" : ` (stage ${house.stage + 1} of ${house.stages}${house.stageName === undefined ? "" : `, ${house.stageName}`})`;
-  return [{ activities: ["building"], text: `your unfinished ${house.kind}${stage}, door at ${x} ${y} ${z}: ${resumeStep(house)}` }];
+  return [{ activities: ["building"], text: `your unfinished ${house.kind}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${resumeStep(house)}` }];
 }
 
 /**

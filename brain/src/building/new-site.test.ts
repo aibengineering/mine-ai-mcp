@@ -2,14 +2,14 @@
 // the claim and the nearest site clear of it, and the steps it names start.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { earlierProtections, overlapsBox, PEER_AREA_RADIUS, type Box } from "../protected-areas.ts";
+import { describeSiteBlocker, earlierProtections, newSiteNote, overlapsBox, PEER_AREA_RADIUS, type Box } from "../protected-areas.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
-import { classicTemplate } from "./templates.ts";
+import { classicTemplate, templateFor } from "./templates.ts";
 
 /** The box a small medieval house built from 0.5 64 0.5 protects: where a claim or an area is put in the way. */
 async function defaultHouseBox(): Promise<Box> {
@@ -70,6 +70,26 @@ test("the nearest clear site keeps the step's facing", async () => {
   const template = classicTemplate("medieval", "small")!;
   const south = siteBox(planTemplate(template, siteAt({ x: Number(x), y: 64, z: Number(z) }, null, "south")));
   assert.equal(overlapsBox(south, claim), false, "the suggested door's box, planned facing south as the step asks, keeps clear of the claim");
+});
+
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): a wall's site is named by its start, never a door.
+test("a wall's site in a protected area is refused naming its start, and the nearest clear start", async () => {
+  const plan = planTemplate(templateFor("stone-wall")!, siteAt({ x: 10, y: 64, z: 3 }, null, "east"));
+  const box = siteBox(plan);
+  const runtime = botAtOrigin([]);
+  runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
+  const detail = failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
+  assert.match(detail, /^the site of a stone wall \(start at 10 64 3\) overlaps protected area #7 'Mira's garden'/u);
+  assert.match(detail, /the nearest site clear of them has its start /u);
+  assert.doesNotMatch(detail, /door/u, "a wall has no door in its refusal");
+});
+
+// T9: a wall's record, in the note of a new site and in the blocker's heading, is named by its start.
+test("a new site over an unfinished wall names its start in the note and the blocker", () => {
+  const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
+  assert.match(newSiteNote(wall, "2 blocks east"), /your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
+  const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
+  assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): /u);
 });
 
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {

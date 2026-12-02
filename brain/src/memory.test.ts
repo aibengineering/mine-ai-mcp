@@ -96,6 +96,14 @@ test("a house place keeps its materials; an older note without them recalls unch
   assert.deepEqual(recall([memoryNote({ kind: "place", place: older }).context], LIMITS).places, [older]);
 });
 
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): the note of a wall left unfinished names its start, a house its door.
+test("the note of an unfinished wall names its start, and a house's still its door", () => {
+  const wall = { kind: "stone wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" as const }, part: 1, structure: "wall" as const };
+  assert.equal(memoryNote({ kind: "unfinished_house", house: wall }).note, "I left a stone wall unfinished at part 2, start 10 64 3 facing east.");
+  const house = { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" as const }, part: 0 };
+  assert.equal(memoryNote({ kind: "unfinished_house", house }).note, "I left a small medieval house unfinished at part 1, door 4 64 2 facing north.");
+});
+
 test("an unfinished house keeps its materials; an older note has none", () => {
   const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
   const withMaterials = { kind: "small medieval house", site, part: 2, prepared: true, materials: { roof: "dirt" } };

@@ -3,6 +3,7 @@ import { forgetOldActivityNotes } from "../activity-note-rotation.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
+import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { resumeStep } from "../building/templates.ts";
 import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
 import type { KnownPlace } from "../mind.ts";
@@ -95,7 +96,7 @@ export class AgentMemory {
     const house = this.building.unfinished;
     if (house === null) return [...this.places, ...farms];
     const { x, y, z } = house.site.door;
-    return [...this.places, ...farms, { name: `your unfinished ${house.kind}`, detail: `door ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
+    return [...this.places, ...farms, { name: `your unfinished ${house.kind}`, detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
   }
 
   /** Its latest own house that still has temporary parts: the latest note of each place name counts, an improved one no longer. */

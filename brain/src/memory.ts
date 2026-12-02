@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
-import { STRUCTURE_IDS } from "./building/structures.ts";
+import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
@@ -217,7 +217,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
       const { house } = memory;
       return house === null
         ? "I have no unfinished house any more."
-        : `I left a ${house.kind} unfinished at part ${house.part + 1}, door ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
+        : `I left a ${house.kind} unfinished at part ${house.part + 1}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${house.site.door.x} ${house.site.door.y} ${house.site.door.z} facing ${house.site.facing}.`;
     }
     case "farm": {
       const { farm } = memory;

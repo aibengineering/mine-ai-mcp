@@ -14,6 +14,16 @@ async function clockTo(clock: FakeClock, ms: number): Promise<void> {
   await clock.advance(ms - clock.now(), 1_000);
 }
 
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): an unfinished wall is named by its start, not a door.
+test("an unfinished wall is named in the places by its start, and its step resumes it", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  memory.building.unfinished = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {} };
+  const place = memory.knownPlaces().find((known) => known.name === "your unfinished stone wall");
+  assert.equal(place?.detail, 'start 10 64 3; {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east"} walks there and goes on with it');
+});
+
 test("a second shelter replaces the first: one hole is kept, and no place line names it", async () => {
   const runtime = new FakeRuntime();
   const log = () => undefined;

@@ -5,6 +5,7 @@ import { areaKey, BodyDown, type BotRuntime, type ItemCount } from "../runtime-c
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
+import { STRUCTURE_WORDS } from "./structures.ts";
 import { resumeStep, TEMPLATES, type FirstStepChoices, type Stage } from "./templates.ts";
 
 /**
@@ -172,10 +173,10 @@ export function fetchClause({ missing, scaffold }: Pick<StageShortfall, "missing
 /** The phrase naming stage `index` ("the walls (stage 2)"). */
 const stageName = (plan: HousePlan, index: number) => `the ${plan.stages[index]!.name} (stage ${index + 1})`;
 
-/** The other ways out of a stop besides fetching: another house, which a resumed house's record the model gives up first. */
-const OTHER_HOUSE = '; or choose another house ({"skill":"abandon_house"} gives this one up)';
-/** A new house's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed house). */
-const OTHER_BLOCKS = '; or build that stage from blocks you carry with "materials", or choose another house';
+/** The other ways out of a stop besides fetching: another structure of its noun, which a resumed one's record the model gives up first. */
+const otherChoice = (noun: string) => `; or choose another ${noun} ({"skill":"abandon_house"} gives this one up)`;
+/** A new structure's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed one). */
+const otherBlocksChoice = (noun: string) => `; or build that stage from blocks you carry with "materials", or choose another ${noun}`;
 
 /**
  * The failure of a stage whose blocks are not carried and no stage was built by this step. `fresh`: the first stage of a
@@ -187,7 +188,8 @@ const OTHER_BLOCKS = '; or build that stage from blocks you carry with "material
  */
 export function missingForStage(plan: HousePlan, index: number, what: string, shortfall: StageShortfall, how: { readonly fresh: boolean; readonly newSite?: string; readonly again?: FirstStepChoices }): string {
   const { owedNote } = shortfall;
-  return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan, how.again)} again${how.fresh && shortfall.scaffold === null ? OTHER_BLOCKS : OTHER_HOUSE}`;
+  const noun = STRUCTURE_WORDS[plan.template.structure].noun;
+  return `missing ${describeShortfall(shortfall)} for stage ${index + 1} of ${plan.stages.length} (${plan.stages[index]!.name}) of ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`})${how.newSite ?? ""}: ${fetchClause(shortfall)}, then ${buildAgain(plan, how.again)} again${how.fresh && shortfall.scaffold === null ? otherBlocksChoice(noun) : otherChoice(noun)}`;
 }
 
 /**
@@ -198,5 +200,6 @@ export function missingForStage(plan: HousePlan, index: number, what: string, sh
 export function stagesBuilt(plan: HousePlan, from: number, index: number, shortfall: StageShortfall, again?: FirstStepChoices): string {
   const { door } = plan.site;
   const { owedNote } = shortfall;
-  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (door at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${OTHER_HOUSE}`;
+  const { entry, noun } = STRUCTURE_WORDS[plan.template.structure];
+  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(noun)}`;
 }
