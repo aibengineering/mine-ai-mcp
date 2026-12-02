@@ -1,5 +1,5 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
-import { billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
+import { billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
 import { DEFAULT_STYLE, STYLES, type Style } from "./styles.ts";
 import { supportGroups, withStatesItHas } from "./support.ts";
 import { stagesOf, type Stage, type Template } from "./templates.ts";
@@ -34,6 +34,12 @@ export function siteAt(door: Position, toward: Position | null, given?: Facing):
 export function builderStand(site: Site): Position {
   const [fx, fz] = FACING_VECTOR[site.facing];
   return { x: site.door.x + fx * DOOR_DISTANCE, y: site.door.y, z: site.door.z + fz * DOOR_DISTANCE };
+}
+
+/** How a wall runs from its start: the way its file's +x turns at the site, and how many blocks long the columns it fills are. */
+export function wallRun(plan: HousePlan): { readonly toward: Facing; readonly length: number } {
+  const columns = plan.template.blueprint.cells.filter((cell) => cell.role !== DIG_ROLE).map((cell) => cell.x);
+  return { toward: turnFacing("east", plan.site.facing), length: Math.max(...columns) - Math.min(...columns) + 1 };
 }
 
 /** The side `toward` lies on, seen from `from` (north when nobody is given). */

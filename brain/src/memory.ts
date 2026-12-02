@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
 import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
+import { STRUCTURE_IDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
@@ -150,6 +151,7 @@ const memorySchema = z.discriminatedUnion("kind", [
       refused: z.array(position).optional(),
       template: z.string().min(1).optional(),
       family: z.string().min(1).optional(),
+      structure: z.enum(STRUCTURE_IDS).optional(),
       stage: z.number().int().min(0).optional(),
       stages: z.number().int().positive().optional(),
       stageName: z.string().min(1).optional(),

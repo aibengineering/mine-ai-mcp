@@ -100,6 +100,8 @@ export interface UnfinishedHouse {
   /** The template's id and family (an older note has none: the template is the one whose name is `kind`). */
   readonly template?: string;
   readonly family?: string;
+  /** What is being built when it is not a house (absent: a house). */
+  readonly structure?: StructureId;
   /** The stage reached (0-based index of the stage now being built or next), how many there are and its name: for the model's lines and the monitor; `part` is what resumes. */
   readonly stage?: number;
   readonly stages?: number;

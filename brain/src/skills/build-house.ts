@@ -6,7 +6,7 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import { checkMaterials, shapesForMaterials } from "../building/materials.ts";
 import { replacedHouseNote, siteRefusal } from "../building/new-site.ts";
-import { builderStand, chooseSite, planTemplate, siteAt, type HousePlan } from "../building/plan.ts";
+import { builderStand, chooseSite, planTemplate, siteAt, wallRun, type HousePlan } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffoldReserve, stageAt, stageCells, stageCellsNow, stagesBuilt } from "../building/stage-progress.ts";
 import { classicTemplate, familiesOf, housesOf, templateFor, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
@@ -207,7 +207,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   const leaveUnfinished = (part: number, prepared = true, refused = resumed?.refused) => {
     const stage = stageAt(plan, part);
     record({
-      kind, template: template.id, family: template.family, site: plan.site, part, prepared, materials: plan.materials,
+      kind, template: template.id, family: template.family, ...(template.structure !== "house" && { structure: template.structure }), site: plan.site, part, prepared, materials: plan.materials,
       ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }),
       stage, stages: plan.stages.length, stageName: plan.stages[stage]!.name,
       ...(refused !== undefined && refused.length > 0 && { refused }),
@@ -239,11 +239,14 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
     }
   }
   house.forget();
+  const name = `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
+  const clauses = `${claimClause(claim, identity.owner)}${replaced}${remadeClause(remadeNotes)}`;
+  if (template.structure !== "house") return rememberFinishedWall(context, plan, name, clauses);
   const { door, facing } = plan.site;
   const roof = plan.roofTop;
   const memory = { door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }) };
   context.remember?.({
-    name: `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`,
+    name,
     detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`,
     ...(own && { own: true }),
     // A classic file is remembered by its size and style as before; any other template by its id and family.
@@ -251,7 +254,20 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
       ? { template: template.id, family: template.family, ...memory }
       : { size: template.classic.size, style: template.classic.style, ...memory },
   });
-  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}${replaced}${remadeClause(remadeNotes)}` };
+  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${clauses}` };
+}
+
+/**
+ * Remembers a finished wall as a place to go back to, never a house or a home (spec build-engine-stages-order-registry-a1
+ * Q-W5): no `house`, and no `own` either, which alone counts as having a home (`homeOf`, the no-home opportunity). The
+ * result it gives never starts with "built": the run analysis counts those as houses.
+ */
+function rememberFinishedWall(context: SkillContext, plan: HousePlan, name: string, clauses: string): SkillResult {
+  const { door: start, facing } = plan.site;
+  const { toward, length } = wallRun(plan);
+  const where = `${start.x} ${start.y} ${start.z} facing ${facing}, running ${toward} for ${length} blocks`;
+  context.remember?.({ name, detail: `start ${where}` });
+  return { status: "done", detail: `finished a ${plan.template.kind}, start at ${where}${clauses}` };
 }
 
 /**
