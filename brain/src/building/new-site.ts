@@ -4,6 +4,7 @@ import { describeWay } from "../gathering/fetch-farther.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
+import type { Facing } from "./blueprint.ts";
 import { groundedDoor, nearestClearSite, SITE_SEARCH, siteBox } from "./house-site.ts";
 import type { HousePlan } from "./plan.ts";
 import type { Template } from "./templates.ts";
@@ -14,15 +15,15 @@ import type { Template } from "./templates.ts";
  * and a default, never a protection: when claims alone are in the way, the refusal names `ignore_claims` (spec
  * 2026-11-25-sign-claims D6).
  */
-export async function siteRefusal(context: SkillContext, site: { template: Template; plan: HousePlan; what: string; areas: readonly ProtectedArea[]; claims: readonly SignClaimFact[]; unfinished: UnfinishedHouse | null | undefined; untracked: string; toward: Position | null; from: Position }): Promise<SkillResult | null> {
-  const { template, plan, what, areas, claims, unfinished, untracked, toward, from } = site;
+export async function siteRefusal(context: SkillContext, site: { template: Template; plan: HousePlan; what: string; areas: readonly ProtectedArea[]; claims: readonly SignClaimFact[]; unfinished: UnfinishedHouse | null | undefined; untracked: string; toward: Position | null; facing?: Facing; from: Position }): Promise<SkillResult | null> {
+  const { template, plan, what, areas, claims, unfinished, untracked, toward, facing, from } = site;
   const box = siteBox(plan);
   const blocked = overlapsOf(areas, box);
   const claimed = claimsOver(claims, box);
   if (blocked.length === 0 && claimed.length === 0) return null;
   // The unfinished house's own area among the blockers is described with its step already (`describeSiteBlocker`): no second note.
   const ownArea = unfinished !== null && unfinished !== undefined && earlierProtections(context, unfinished.kind, unfinished.site.door, -1, blocked).length > 0;
-  const found = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward);
+  const found = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing);
   const clear = found === null ? null : await groundedDoor(context.runtime, found);
   const where = clear === null
     ? `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`

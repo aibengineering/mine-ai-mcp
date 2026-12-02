@@ -31,6 +31,9 @@ function botAtOrigin(inventory = SMALL_MEDIEVAL): FakeRuntime {
   return runtime;
 }
 
+/** The door the refusal of the south-facing step suggests, pasted from the run (checked by hand against `siteBox`: the south box shifted there clears the claim). */
+const PASTED_SOUTH_SPOT = { x: 0, z: -3 }; // the default facing's search gives z -7: this is what turns red if the step's facing is not passed on
+
 const failure = (result: Awaited<ReturnType<typeof runStep>>) => result.status === "failed" ? result.detail : "";
 
 test("a house site overlapping a claim is refused with the claim named and the nearest clear site; a build there, or with ignore_claims here, passes the site check", async () => {
@@ -55,6 +58,18 @@ test("a house site overlapping a claim is refused with the claim named and the n
     assert.match(stopped, /get_items/u, `${JSON.stringify(step)} stops at the first stage's shortfall`);
     assert.deepEqual(next.submitted, [], "nothing protected or dug before the blocks are carried");
   }
+});
+
+// T7 (plan 2026-11-29-build-engine-stages-order-registry-a1): the nearest clear site is searched for the step's facing.
+test("the nearest clear site keeps the step's facing", async () => {
+  const claim = claimOver(await defaultHouseBox());
+  const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim] })));
+  assert.match(detail, /^the site of a small medieval house \(door at 0 64 -2\) overlaps a place claimed by a sign/u, "the south-facing house stands north of the builder: its door at -2");
+  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  assert.deepEqual([Number(x), Number(z)], [PASTED_SOUTH_SPOT.x, PASTED_SOUTH_SPOT.z]);
+  const template = classicTemplate("medieval", "small")!;
+  const south = siteBox(planTemplate(template, siteAt({ x: Number(x), y: 64, z: Number(z) }, null, "south")));
+  assert.equal(overlapsBox(south, claim), false, "the suggested door's box, planned facing south as the step asks, keeps clear of the claim");
 });
 
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {

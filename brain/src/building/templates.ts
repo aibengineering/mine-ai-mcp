@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { z } from "zod";
 import { stackSizeOf } from "../newest-registry.ts";
-import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Variants, type WorldCell } from "./blueprint.ts";
+import { anchorOf, anchorSchema, billOfMaterials, blueprintSchema, BUILD_ROLES, cellsCountedOnce, DIG_ROLE, FACINGS, placeBlueprint, ROLES, SHAPES, signCellSchema, type BlockRole, type Blueprint, type Facing, type Variants, type WorldCell } from "./blueprint.ts";
 import type { Materials } from "./plan.ts";
 import { blockId, DEFAULT_STYLE, findDataDirectory, kebabId, STYLES, variantsSchema } from "./styles.ts";
 import { groupEntryOf, supportGroups, validateBlueprint, type SupportGroup } from "./support.ts";
@@ -234,7 +234,7 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * true, else `for` when given, `materials` when any), which the repeat would otherwise lose (live 2026-11-27: Bruno's own house, ordered by
  * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
  */
-export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number } } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
+export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number }; readonly facing?: Facing } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
   const template = house.template === undefined ? templateOfKind(house.kind, templates) : (templateFor(house.template, templates) ?? { id: house.template, structure: "house" as const });
   const { x, y, z } = house.site.door;
   if (template === undefined) return '{"skill":"abandon_house"}';
@@ -244,11 +244,16 @@ export function resumeStep(house: { readonly kind: string; readonly template?: s
   // One owner part: the schema refuses "own":true with "for".
   const owner = again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
   const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
-  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${owner}${materials}}`;
+  // The side the structure faces: the step's own when it gave one, else a wall's site (no player side to fall back on); a house keeps choosing its own.
+  const side = again.facing ?? (template.structure === "house" ? undefined : house.site.facing);
+  const facing = side === undefined ? "" : `,"facing":"${side}"`;
+  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${facing}${owner}${materials}}`;
 }
 
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */
 export interface FirstStepChoices {
+  /** The side the step asked the structure to face, so a repeat with no record keeps it. */
+  readonly facing?: Facing;
   readonly own?: boolean;
   /** The player an ordered house is for, so a repeat with no order running keeps them (plan sign-claims-a5 T21). */
   readonly for?: string;

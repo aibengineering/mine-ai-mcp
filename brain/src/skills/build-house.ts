@@ -57,13 +57,13 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const materials = resumed === null ? step.materials ?? {} : resumed.materials ?? {};
   // The step each refusal tells the model to repeat keeps this step's choices while the house has no record to keep
   // them (live 2026-11-27), its player too: repeated with no order running, it stays theirs (plan sign-claims-a5 T21).
-  const again: FirstStepChoices = resumed === null ? { own, materials, ...(!own && asker !== undefined && { for: asker }) } : {};
+  const again: FirstStepChoices = resumed === null ? { own, materials, ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) } : {};
   if (resumed === null && Object.keys(materials).length > 0) {
     const refusal = checkMaterials(materials, template, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== DIG_CLEAR_BLOCK)));
     if (refusal !== null) return { status: "failed", detail: `cannot build ${what} with those materials: ${refusal}` };
   }
   const shapes = resumed === null ? shapesForMaterials(template, materials) : resumed.shapes ?? {};
-  const plan = planTemplate(template, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward) : siteAt(at, toward)), materials, shapes);
+  const plan = planTemplate(template, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing)), materials, shapes);
   let replaced = "";
   if (resumed === null) {
     // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
@@ -74,7 +74,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.templates);
     // Others' sign claims are kept clear of too unless the step says otherwise.
     const claims = claimsToKeepOff(context, step.ignore_claims);
-    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, from: snapshot.position });
+    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing, from: snapshot.position });
     if (refused !== null) return refused;
     // Only what the first stage needs, named as the step that fetches it: get_items adds to what she carries, so asking
     // for the whole bill fetched it twice and filled her inventory (live 2026-10-02).

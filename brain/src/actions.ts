@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BUILD_ROLES, describeMaterials } from "./building/blueprint.ts";
+import { BUILD_ROLES, describeMaterials, FACINGS } from "./building/blueprint.ts";
 import { STRUCTURE_IDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
@@ -112,6 +112,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
     x: coordinate.optional(),
     y: z.number().int().min(-64).max(320).optional(),
     z: coordinate.optional(),
+    /** The side the structure faces (a house's door looks out of it, a wall's start side), whatever side the player is on; a repeat step carries it. */
+    facing: z.enum(FACINGS).optional(),
     /** Other blocks than the template's for some roles (a full block for each but window, door, accent and railing; a door block for the door; window, accent and railing may be "air"): the house is temporary. */
     materials: z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1)).optional(),
     /** The house is the bot's own (it was asked to build itself one, or it is for its own goal), not the asker's. */

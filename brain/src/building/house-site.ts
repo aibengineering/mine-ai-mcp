@@ -1,6 +1,7 @@
 // Where a house goes: the box it protects, the box its site touches, and the nearest clear site when a protected area or
 // another's sign claim is in the way (also used by farm plots through `nearestClearSpot`).
 import { isCanopy } from "../block-kinds.ts";
+import type { Facing } from "./blueprint.ts";
 import { areaKey, type BotRuntime, type Position } from "../runtime-client.ts";
 import { overlapsBox, type Box } from "../protected-areas.ts";
 import { planTemplate, siteAt, type HousePlan, type Site } from "./plan.ts";
@@ -40,11 +41,11 @@ export function siteBox(plan: HousePlan): { readonly min: Position; readonly max
  * plan it (facing whoever it is for); null when none lies within {@link SITE_SEARCH} blocks. Geometry only: the ground
  * there is leveled by the build as usual.
  */
-export function nearestClearSite(blockers: readonly Box[], template: Template, refused: Site, toward: Position | null): Position | null {
+export function nearestClearSite(blockers: readonly Box[], template: Template, refused: Site, toward: Position | null, given?: Facing): Position | null {
   // One plan per facing, then moved: the box of a door elsewhere is the same box shifted.
   const boxes = new Map<string, { readonly min: Position; readonly max: Position }>();
   const boxFor = (door: Position) => {
-    const facing = siteAt(door, toward).facing;
+    const facing = siteAt(door, toward, given).facing;
     let box = boxes.get(facing);
     if (box === undefined) {
       box = siteBox(planTemplate(template, { door: refused.door, facing }));

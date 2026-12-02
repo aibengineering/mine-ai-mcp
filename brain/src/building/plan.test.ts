@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { billOfMaterials, blueprintSchema, describeMaterials, placeBlueprint, placeSign, type Facing } from "./blueprint.ts";
 import { houseBox } from "./house-site.ts";
-import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
+import { catalogueLine, chooseSite, planTemplate, siteAt } from "./plan.ts";
 import minecraftData from "minecraft-data";
 import { housesOf, TEMPLATES, templateFor, type Template } from "./templates.ts";
 
@@ -154,4 +154,12 @@ test("a substitute roof keeps the template's stair and slab cells when its shape
   assert.deepEqual(plan.bill.filter((entry) => ["oak_stairs", "oak_slab"].includes(entry.item)), [{ item: "oak_stairs", count: stairs }, { item: "oak_slab", count: slabs }]);
   assert.ok(plan.bill.every((entry) => !entry.item.startsWith("spruce_")));
   assert.deepEqual(plan.materials, { roof: "oak_planks" });
+});
+
+// T7 (plan 2026-11-29-build-engine-stages-order-registry-a1): the step chooses its facing.
+test("a given facing wins over the player's side", () => {
+  assert.equal(siteAt({ x: 0, y: 64, z: 0 }, { x: 10, y: 64, z: 0 }, "north").facing, "north");
+  const chosen = chooseSite({ x: 0.5, y: 64, z: 0.5 }, null, "east");
+  assert.deepEqual(chosen.door, { x: -2, y: 64, z: 0 });
+  assert.equal(chosen.facing, "east");
 });

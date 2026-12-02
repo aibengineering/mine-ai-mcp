@@ -125,5 +125,14 @@ test("a build step with an unknown field names the fields build takes", () => {
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "build has no style field");
   assert.equal(describeStepError(raw, parsed.error!),
-    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "materials", "own", "for", "ignore_claims"');
+    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "ignore_claims"');
+});
+
+// T7: the step's facing is one of the four sides; anything else is refused with the choices named.
+test("a build step's facing is a side of the compass: a valid one parses, another word is refused", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "build", template: "rondavel", facing: "west" }), { skill: "build", structure: "house", template: "rondavel", facing: "west" });
+  const raw = { skill: "build", template: "rondavel", facing: "up" };
+  const parsed = stepSchema.safeParse(raw);
+  assert.equal(parsed.success, false, "up is no side");
+  assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid option: expected one of "north"|"south"|"east"|"west"\n  → at facing');
 });

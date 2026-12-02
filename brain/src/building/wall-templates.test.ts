@@ -111,15 +111,27 @@ test("a house file is read as a house: every shipped house is a house, and house
 test("the resume step of a wall names its structure and parses with the step schema; a house's is unchanged", () => {
   const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
   const wall = resumeStep({ kind: "stone wall", template: "stone-wall", site });
-  assert.equal(wall, '{"skill":"build","structure":"wall","template":"stone-wall","x":1,"y":64,"z":2}');
-  assert.deepEqual(stepSchema.parse(JSON.parse(wall)), { skill: "build", structure: "wall", template: "stone-wall", x: 1, y: 64, z: 2 });
-  assert.equal(resumeStep({ kind: "small medieval house", template: "medieval-small", site }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2}');
+  // T7: a wall's repeat keeps the facing of its site, always: a wall has no player side to fall back on.
+  assert.equal(wall, '{"skill":"build","structure":"wall","template":"stone-wall","x":1,"y":64,"z":2,"facing":"north"}');
+  assert.deepEqual(stepSchema.parse(JSON.parse(wall)), { skill: "build", structure: "wall", template: "stone-wall", x: 1, y: 64, z: 2, facing: "north" });
+  assert.equal(resumeStep({ kind: "small medieval house", template: "medieval-small", site }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2}', "a house's repeat names a facing only when the step gave one");
+  const given = resumeStep({ kind: "small medieval house", template: "medieval-small", site }, TEMPLATES, { facing: "west" });
+  assert.equal(given, '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2,"facing":"west"}');
+  assert.deepEqual(stepSchema.parse(JSON.parse(given)), { skill: "build", structure: "house", template: "medieval-small", x: 1, y: 64, z: 2, facing: "west" });
+  // Each recorded facing is read from the site, never a constant (task review item 1).
+  for (const facing of ["north", "south", "east", "west"] as const) {
+    assert.match(resumeStep({ kind: "stone wall", template: "stone-wall", site: { ...site, facing } }), new RegExp(`"z":2,"facing":"${facing}"\\}$`, "u"));
+  }
+  // The step's own facing wins over the site's for a wall too (a first step with no record).
+  assert.match(resumeStep({ kind: "stone wall", template: "stone-wall", site }, TEMPLATES, { facing: "south" }), /"z":2,"facing":"south"\}$/u);
 });
 
 test("the step to repeat a wall of a registry outside TEMPLATES names its structure too", () => {
   const plan = planTemplate(loadWall().get("test-wall")!, SITE);
   const { x, y, z } = SITE.door;
-  assert.equal(buildAgain(plan), `{"skill":"build","structure":"wall","template":"test-wall","x":${x},"y":${y},"z":${z}}`);
+  assert.equal(buildAgain(plan), `{"skill":"build","structure":"wall","template":"test-wall","x":${x},"y":${y},"z":${z},"facing":"${SITE.facing}"}`);
+  const east = planTemplate(loadWall().get("test-wall")!, siteAt({ x, y, z }, null, "east"));
+  assert.match(buildAgain(east), /"facing":"east"\}$/u, "the plan's site facing, not a constant");
 });
 
 test("house lists hold no wall: the families and the europe list name houses only", () => {

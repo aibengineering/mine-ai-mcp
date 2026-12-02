@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { describeStep, stepSchema } from "../actions.ts";
+import { buildStepIn } from "../carried-now-note.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
@@ -412,6 +413,31 @@ test("a house at given coordinates has its door there and is built from in front
   const { keep_items: kept, ...walk } = runtime.submitted.find((call) => call.tool === "navigate")!.input;
   assert.deepEqual(walk, { x: 20, y: 64, z: 6, range: 1 });
   assert.deepEqual([...(kept as string[])].sort(), SMALL_MEDIEVAL.map((stack) => stack.name).sort(), "the walk keeps the house's bill");
+});
+
+// T7 (plan 2026-11-29-build-engine-stages-order-registry-a1): the step chooses its facing.
+test("a house with a facing is built facing it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30.5, y: 64, z: 30.5 }, inventory: SMALL_MEDIEVAL, players: [{ username: "Steve", position: { x: 40, y: 64, z: 4 } }] };
+  const building = { unfinished: null };
+  const result = await runStep(stepSchema.parse({ skill: "build", x: 20, y: 64, z: 4, facing: "west" }), contextFor(runtime, { requester: "steve", style: "medieval", building }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at 20 64 4 facing west/u, "Steve stands east, the step says west: the step wins");
+  // The door faces the opposite way of the site (the door looks out of the house), as the house with the site facing east has it.
+  const door = builds(runtime).flatMap((call) => call.blocks).find((cell) => cell.block_name === "oak_door" && cell.y === 64);
+  assert.equal(door?.facing, "east", "the door cell faces east");
+  const { keep_items: _kept, ...walk } = runtime.submitted.find((call) => call.tool === "navigate")!.input;
+  assert.deepEqual(walk, { x: 18, y: 64, z: 4, range: 1 }, "the builder starts west of the door, in front of it");
+});
+
+test("the repeat of a house refused for blocks keeps its facing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [] };
+  const result = await runStep(stepSchema.parse({ skill: "build", facing: "west" }), contextFor(runtime, { style: "medieval", building: { unfinished: null } }));
+  assert.equal(result.status, "failed");
+  const step = stepSchema.parse(JSON.parse(buildStepIn(result.status === "failed" ? result.detail : "") ?? "null"));
+  assert.equal(step.skill === "build" ? step.facing : undefined, "west");
 });
 
 test("a house's blocks carry their states to build_structure: stairs facing and half, beams along their wall", async () => {

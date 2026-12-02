@@ -16,18 +16,18 @@ export interface Site {
 /**
  * Puts the house right behind the bot, its door facing the player it is for (or north without one): the requester
  * sees the front, and the bot starts outside the footprint. The site is not surveyed yet (backlog): whatever stands
- * there is dug out.
+ * there is dug out. A `facing` the step gave wins over the player's side.
  */
-export function chooseSite(bot: Position, toward: Position | null): Site {
-  const facing = facingToward(bot, toward);
+export function chooseSite(bot: Position, toward: Position | null, given?: Facing): Site {
+  const facing = given ?? facingToward(bot, toward);
   const [fx, fz] = FACING_VECTOR[facing];
   const feet = { x: Math.floor(bot.x), y: Math.floor(bot.y), z: Math.floor(bot.z) };
   return { door: { x: feet.x - fx * DOOR_DISTANCE, y: feet.y, z: feet.z - fz * DOOR_DISTANCE }, facing };
 }
 
-/** A house whose door is at `door` (its lower cell, feet height), facing the player it is for (or north without one). */
-export function siteAt(door: Position, toward: Position | null): Site {
-  return { door: { x: Math.floor(door.x), y: Math.floor(door.y), z: Math.floor(door.z) }, facing: facingToward(door, toward) };
+/** A house whose door is at `door` (its lower cell, feet height), facing the side the step gave, else the player it is for (or north without one). */
+export function siteAt(door: Position, toward: Position | null, given?: Facing): Site {
+  return { door: { x: Math.floor(door.x), y: Math.floor(door.y), z: Math.floor(door.z) }, facing: given ?? facingToward(door, toward) };
 }
 
 /** Where the builder starts for `site`: in front of the door, clear of every cell, as {@link chooseSite} places it. */
