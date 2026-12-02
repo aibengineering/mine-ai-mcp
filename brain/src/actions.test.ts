@@ -103,6 +103,23 @@ test("an unknown structure is refused with today's words", () => {
   assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid option: expected one of "house"|"wall"\n  → at structure');
 });
 
+// T6b (plan 2026-11-29-build-engine-stages-order-registry-a1): a step whose template and structure disagree is refused at parse,
+// never built as the other kind.
+test("a wall step names its structure and its template, and a step whose template and structure disagree is refused", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "build", structure: "wall", template: "stone-wall" }), { skill: "build", structure: "wall", template: "stone-wall" });
+  const refusedWith = (raw: Record<string, unknown>) => {
+    const parsed = stepSchema.safeParse(raw);
+    assert.equal(parsed.success, false, JSON.stringify(raw));
+    return describeStepError(raw, parsed.error!);
+  };
+  assert.equal(refusedWith({ skill: "build", template: "stone-wall" }), '✖ the template stone-wall is a wall: give "structure":"wall"');
+  assert.equal(refusedWith({ skill: "build", structure: "wall" }), '✖ a wall names its template: "template":"<id>"');
+  // Both lines are true: the house rule (template or size) and the wall's (a size is a house's).
+  assert.equal(refusedWith({ skill: "build", structure: "wall", template: "stone-wall", size: "small" }), '✖ give template or size, not both\n✖ "size" is for a house: give "template"');
+  assert.equal(refusedWith({ skill: "build", structure: "wall", size: "small" }), '✖ a wall names its template: "template":"<id>"\n✖ "size" is for a house: give "template"');
+  assert.equal(refusedWith({ skill: "build", structure: "wall", template: "medieval-small" }), '✖ the template medieval-small is a house: give "structure":"house"');
+});
+
 test("a build step with an unknown field names the fields build takes", () => {
   const raw = { skill: "build", style: "x" };
   const parsed = stepSchema.safeParse(raw);

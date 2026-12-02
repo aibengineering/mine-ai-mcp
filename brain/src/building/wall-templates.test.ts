@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { listHouses } from "../skills/list-houses.ts";
 import { planTemplate, siteAt } from "./plan.ts";
-import { familiesOf, housesOf, loadTemplates, TEMPLATES, templateFor } from "./templates.ts";
+import { stepSchema } from "../actions.ts";
+import { buildAgain } from "./stage-progress.ts";
+import { familiesOf, housesOf, loadTemplates, resumeStep, TEMPLATES, templateFor } from "./templates.ts";
 
 const SITE = siteAt({ x: 0, y: 64, z: 0 }, null);
 const HOUSE_IDS = ["adobe-pueblo", "hanok", "japanese-medium", "japanese-small", "log-cabin", "medieval-medium", "medieval-small", "minka", "ndebele-house", "pagoda-house", "rondavel", "rustic-medium", "rustic-small", "sahel-mud-house", "saltbox"];
@@ -103,6 +105,21 @@ test("a house with an anchor is refused: a house is placed by its door", () => {
 test("a house file is read as a house: every shipped house is a house, and housesOf lists exactly the fifteen", () => {
   for (const template of housesOf(TEMPLATES)) assert.equal(template.structure, "house", template.id);
   assert.deepEqual(housesOf(TEMPLATES).map((template) => template.id).sort(), HOUSE_IDS);
+});
+
+// T6b: the repeat of a wall names its structure, or it parses as a house.
+test("the resume step of a wall names its structure and parses with the step schema; a house's is unchanged", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const wall = resumeStep({ kind: "stone wall", template: "stone-wall", site });
+  assert.equal(wall, '{"skill":"build","structure":"wall","template":"stone-wall","x":1,"y":64,"z":2}');
+  assert.deepEqual(stepSchema.parse(JSON.parse(wall)), { skill: "build", structure: "wall", template: "stone-wall", x: 1, y: 64, z: 2 });
+  assert.equal(resumeStep({ kind: "small medieval house", template: "medieval-small", site }), '{"skill":"build","template":"medieval-small","x":1,"y":64,"z":2}');
+});
+
+test("the step to repeat a wall of a registry outside TEMPLATES names its structure too", () => {
+  const plan = planTemplate(loadWall().get("test-wall")!, SITE);
+  const { x, y, z } = SITE.door;
+  assert.equal(buildAgain(plan), `{"skill":"build","structure":"wall","template":"test-wall","x":${x},"y":${y},"z":${z}}`);
 });
 
 test("house lists hold no wall: the families and the europe list name houses only", () => {

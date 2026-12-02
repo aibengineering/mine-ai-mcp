@@ -5,10 +5,15 @@ import { areaKey, BodyDown, type BotRuntime, type ItemCount } from "../runtime-c
 import { billOfMaterials, cellsCountedOnce, describeMaterials, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import type { HousePlan } from "./plan.ts";
 import { columnsForCells, outOfReachFromGround } from "./stand-columns.ts";
-import { resumeStep, type FirstStepChoices, type Stage } from "./templates.ts";
+import { resumeStep, TEMPLATES, type FirstStepChoices, type Stage } from "./templates.ts";
 
-/** The step that goes on with the house of `plan` at its door (`resumeStep`'s, given the template's own id, whatever registry it is in), carrying `again`, a first step's choices. */
-export const buildAgain = (plan: HousePlan, again?: FirstStepChoices): string => resumeStep({ kind: plan.template.kind, template: plan.template.id, site: plan.site }, undefined, again);
+/**
+ * The step that goes on with the house of `plan` at its door (`resumeStep`'s, given the template's own id and, when `TEMPLATES`
+ * lacks it (a test registry), the template itself, so a wall of that registry still names its structure), carrying `again`, a
+ * first step's choices.
+ */
+export const buildAgain = (plan: HousePlan, again?: FirstStepChoices): string =>
+  resumeStep({ kind: plan.template.kind, template: plan.template.id, site: plan.site }, TEMPLATES.has(plan.template.id) ? TEMPLATES : new Map([[plan.template.id, plan.template]]), again);
 
 /** The stage that holds call `part` (the last one when `part` is past the end). */
 export function stageAt(plan: HousePlan, part: number): number {

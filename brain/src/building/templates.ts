@@ -235,13 +235,16 @@ export function templateOfHouse(house: { readonly template?: string; readonly ki
  * Tester, was claimed for Tester on the repeat); a recorded house's step needs none, the record keeps them.
  */
 export function resumeStep(house: { readonly kind: string; readonly template?: string; readonly site: { readonly door: { readonly x: number; readonly y: number; readonly z: number } } }, templates: ReadonlyMap<string, Template> = TEMPLATES, again: FirstStepChoices = {}): string {
-  const id = house.template ?? templateOfKind(house.kind, templates)?.id;
+  const template = house.template === undefined ? templateOfKind(house.kind, templates) : (templateFor(house.template, templates) ?? { id: house.template, structure: "house" as const });
   const { x, y, z } = house.site.door;
-  if (id === undefined) return '{"skill":"abandon_house"}';
+  if (template === undefined) return '{"skill":"abandon_house"}';
+  const id = template.id;
+  // A wall's repeat says so: with no `structure` the step parses as a house and the template is refused (a record names no more than its template).
+  const structure = template.structure === "house" ? "" : `,"structure":"${template.structure}"`;
   // One owner part: the schema refuses "own":true with "for".
   const owner = again.own === true ? ',"own":true' : again.for === undefined ? "" : `,"for":${JSON.stringify(again.for)}`;
   const materials = again.materials !== undefined && Object.keys(again.materials).length > 0 ? `,"materials":${JSON.stringify(again.materials)}` : "";
-  return `{"skill":"build","template":"${id}","x":${x},"y":${y},"z":${z}${owner}${materials}}`;
+  return `{"skill":"build"${structure},"template":"${id}","x":${x},"y":${y},"z":${z}${owner}${materials}}`;
 }
 
 /** What a first build step chose that the step to repeat it must carry while the house has no record. */

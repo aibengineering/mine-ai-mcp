@@ -120,7 +120,13 @@ export const stepSchema = z.discriminatedUnion("skill", [
     for: playerName.optional(),
     ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both")
-    .refine((step) => !(step.own === true && step.for !== undefined), `give "own":true or "for", not both`),
+    .refine((step) => !(step.own === true && step.for !== undefined), `give "own":true or "for", not both`)
+    .superRefine((step, context) => {
+      const template = step.template === undefined ? undefined : TEMPLATES.get(step.template);
+      if (template !== undefined && template.structure !== step.structure) context.addIssue({ code: "custom", message: `the template ${template.id} is a ${template.structure}: give "structure":"${template.structure}"` });
+      if (step.structure !== "house" && step.template === undefined) context.addIssue({ code: "custom", message: `a ${step.structure} names its template: "template":"<id>"` });
+      if (step.structure !== "house" && step.size !== undefined) context.addIssue({ code: "custom", message: `"size" is for a house: give "template"` });
+    }),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
   z.strictObject({ skill: z.literal("list_houses"), family: z.string().trim().min(1).max(40) }),
