@@ -122,7 +122,10 @@ function stateIdOf(registry: Bot["registry"], Block: ReturnType<typeof blockClas
   const properties = Object.fromEntries(Object.entries(cell.properties).map(([key, value]) => [key, String(value)]));
   const known = new Set((registered.states ?? []).map((state) => state.name));
   for (const key of Object.keys(properties)) if (!known.has(key)) throw new Error(`${name} has no state ${key}`);
-  return Block.fromProperties(registered.id, properties, 0).stateId;
+  // A property the cell leaves out is the block's default, as every game block state has all of them (a partial cell read at index 0 is another state).
+  const defaults = Block.fromStateId(registered.defaultState!, 0).getProperties();
+  const full = Object.fromEntries(Object.entries({ ...defaults, ...properties }).map(([key, value]) => [key, String(value)]));
+  return Block.fromProperties(registered.id, full, 0).stateId;
 }
 
 /** Mineflayer's own registry (`loader.js`): minecraft-data plus Prismarine's indexes. */

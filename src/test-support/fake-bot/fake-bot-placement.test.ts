@@ -10,7 +10,8 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { watchServerTags } from "../../world/server-tags.js";
 import { type FakeBotOptions, type FakeHarness, createFakeBot } from "./fake-bot.js";
-import { blockUpdateEventOf } from "./fake-world.js";
+import { logAnswer } from "./fake-answer-log.js";
+import { type FakeCell, blockUpdateEventOf } from "./fake-world.js";
 
 const WEST = new Vec3(-1, 0, 0);
 const UP = new Vec3(0, 1, 0);
@@ -279,3 +280,174 @@ test("a bed whose head cell is taken is only acknowledged and nothing is taken (
   assert.equal(harness.bot.blockAt(BED_FOOT)!.name, "air");
   assert.equal(bedsCarried(harness), 2);
 });
+
+// Contract checks `door-hinge-and-use` (V1, V5) and `slab-merge` (V2) on the fake: the same answers, each click in its own world.
+
+const NORTH = new Vec3(0, 0, -1);
+const EAST = new Vec3(1, 0, 0);
+/** Mineflayer's yaws: the look a south-facing door and a trapdoor's east look read. */
+const YAW_SOUTH = Math.PI;
+const YAW_EAST = -Math.PI / 2;
+const DOOR_PLACED = ["block_change(0,-1,0 stone)", "block_change(0,0,0 oak_door)", "multi_block_change", "set_slot 36", "ack"];
+const LOG: FakeCell = { name: "oak_log", properties: { axis: "y" } };
+
+/** A door's two halves: name, hinge, open and facing, lower then upper. */
+function doorHalves({ bot }: FakeHarness, lower: Vec3): string[] {
+  return [lower, lower.offset(0, 1, 0)].map((cell) => {
+    const block = bot.blockAt(cell)!;
+    const { half, hinge, open, facing } = block.getProperties();
+    return `${block.name} ${half} ${hinge} open=${String(open)} ${facing}`;
+  });
+}
+
+/** One door put on the floor (0,-61,-3) looking south, clicked at `clickX` of the floor's top face; `left` is east of the door, `right` west. */
+interface DoorCase {
+  readonly label: string;
+  readonly clickX: number;
+  readonly hinge: "left" | "right";
+  readonly left?: FakeCell;
+  readonly right?: FakeCell;
+  readonly doorOn?: "left" | "right";
+}
+
+const DOOR_CASES: readonly DoorCase[] = [
+  { label: "no neighbour, click west", clickX: 0.25, hinge: "right" },
+  { label: "no neighbour, click east", clickX: 0.75, hinge: "left" },
+  { label: "doorway, click west", clickX: 0.25, left: "stone", right: "stone", hinge: "right" },
+  { label: "doorway, click east", clickX: 0.75, left: "stone", right: "stone", hinge: "left" },
+  { label: "stone on the left, click west", clickX: 0.25, left: "stone", hinge: "left" },
+  { label: "stone on the right, click east", clickX: 0.75, right: "stone", hinge: "right" },
+  { label: "log on the left, fence on the right, click west", clickX: 0.25, left: LOG, right: "oak_fence", hinge: "left" },
+  { label: "fence on the left, log on the right, click east", clickX: 0.75, left: "oak_fence", right: LOG, hinge: "right" },
+  { label: "door on the left, click east", clickX: 0.75, doorOn: "left", hinge: "right" },
+  { label: "door on the right, click west", clickX: 0.25, doorOn: "right", hinge: "left" },
+];
+
+/** A door's half, south-facing, `hinge` left, as the game states it. */
+const doorHalf = (half: "lower" | "upper", open = false): FakeCell => ({ name: "oak_door", properties: { half, facing: "south", hinge: "left", open, powered: false } });
+
+/** The neighbours of a door case, both heights each: a block on its left or right, or a door standing there. */
+function doorCells(door: DoorCase): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  const sides: [number, FakeCell | undefined][] = [[1, door.left], [-1, door.right]];
+  for (const [dx, block] of sides) {
+    if (block === undefined) continue;
+    cells[`${dx},-60,-3`] = block;
+    cells[`${dx},-59,-3`] = block;
+  }
+  if (door.doorOn !== undefined) {
+    const dx = door.doorOn === "left" ? 1 : -1;
+    cells[`${dx},-60,-3`] = doorHalf("lower");
+    cells[`${dx},-59,-3`] = doorHalf("upper");
+  }
+  return cells;
+}
+
+test("a door's hinge comes from full blocks or a door beside it, and only a tie follows the click (door-hinge-and-use V1)", async () => {
+  const lower = new Vec3(0, -60, -3);
+  for (const ticksPerSecond of [20, 10]) {
+    for (const door of DOOR_CASES) {
+      const harness = placer({ server: { ticksPerSecond }, cells: { "0,-61,-3": "stone", ...doorCells(door) }, carried: { oak_door: 1 } });
+      await harness.bot.look(YAW_SOUTH, 0, true);
+      const heard = logAnswer(harness, lower);
+      assert.equal(await settledPlacement(harness, { forceLook: "ignore", delta: new Vec3(door.clickX, 1, 0.5) }, UP, new Vec3(0, -61, -3)), null, `${ticksPerSecond} tps, ${door.label}`);
+      assert.deepEqual(heard, DOOR_PLACED, `${ticksPerSecond} tps, ${door.label}: the answer`);
+      assert.deepEqual(doorHalves(harness, lower), [`oak_door lower ${door.hinge} open=false south`, `oak_door upper ${door.hinge} open=false south`], `${ticksPerSecond} tps, ${door.label}: both halves`);
+    }
+  }
+});
+
+test("a trapdoor faces the side it is put on, and the opposite of the look on a top face (door-hinge-and-use V5)", async () => {
+  const trapdoorOf = ({ bot }: FakeHarness, cell: Vec3) => {
+    const block = bot.blockAt(cell)!;
+    const { facing, half, open } = block.getProperties();
+    return `${block.name} ${facing} ${half} open=${String(open)}`;
+  };
+  for (const ticksPerSecond of [20, 10]) {
+    const side = placer({ server: { ticksPerSecond }, cells: { "1,-60,5": "stone" }, carried: { oak_trapdoor: 1 } });
+    await side.bot.look(YAW_EAST, 0, true);
+    assert.equal(await settledPlacement(side, { forceLook: "ignore", delta: new Vec3(0.5, 0.25, 0) }, NORTH, new Vec3(1, -60, 5)), null);
+    assert.equal(trapdoorOf(side, new Vec3(1, -60, 4)), "oak_trapdoor north bottom open=false", `${ticksPerSecond} tps: a side face`);
+    const top = placer({ server: { ticksPerSecond }, carried: { oak_trapdoor: 1 } });
+    await top.bot.look(YAW_EAST, 0, true);
+    assert.equal(await settledPlacement(top, { forceLook: "ignore", delta: new Vec3(0.5, 1, 0.5) }, UP, new Vec3(4, -61, 5)), null);
+    assert.equal(trapdoorOf(top, new Vec3(4, -60, 5)), "oak_trapdoor west bottom open=false", `${ticksPerSecond} tps: a top face`);
+  }
+});
+
+/** One click of the slab-merge check: the single slab, its half, the block clicked and its face, the call and what it must answer. */
+interface Merge {
+  readonly label: string;
+  readonly slab: Vec3;
+  readonly half: "top" | "bottom";
+  readonly reference: Vec3;
+  readonly face: Vec3;
+  readonly delta?: Vec3;
+  readonly call: "options" | "generic";
+  readonly error?: RegExp;
+  readonly type: "double" | "top" | "bottom";
+  readonly packets: readonly string[];
+}
+
+/** The packets of a click that places a slab in the cell beyond the clicked face (the clicked block resent, the cell beyond twice). */
+const placedAt = (clicked: string, beyond: string) => [`block_change(${clicked})`, `block_change(${beyond})`, `block_change(${beyond})`, "set_slot 36", "ack"];
+/** The packets of a click that merges into the slab, the cell beyond the clicked face unchanged (air or the block there). */
+const mergedAt = (beyond: string) => ["block_change(0,0,0 spruce_slab)", `block_change(${beyond})`, "block_change(0,0,0 spruce_slab)", "set_slot 36", "ack"];
+
+const MERGES: readonly Merge[] = [
+  // The face each click names: the stone's face toward the cell it lands in, or the slab's own face clicked.
+  { label: "(a) the floor's top face under a bottom slab", slab: new Vec3(2, -60, -2), half: "bottom", reference: new Vec3(2, -61, -2), face: UP, call: "options", error: /did not fire within timeout of 5000ms/, type: "double", packets: placedAt("0,-1,0 stone", "0,0,0 spruce_slab") },
+  { label: "(b) a side neighbour's face into a bottom slab", slab: new Vec3(2, -60, 2), half: "bottom", reference: new Vec3(3, -60, 2), face: WEST, call: "generic", type: "double", packets: placedAt("1,0,0 stone", "0,0,0 spruce_slab") },
+  { label: "(c) the block above's bottom face into a top slab", slab: new Vec3(-2, -60, 2), half: "top", reference: new Vec3(-2, -59, 2), face: new Vec3(0, -1, 0), call: "generic", type: "double", packets: placedAt("0,1,0 stone", "0,0,0 spruce_slab") },
+  { label: "(d) a bottom slab's own top face", slab: new Vec3(-2, -60, -2), half: "bottom", reference: new Vec3(-2, -60, -2), face: UP, delta: new Vec3(0.5, 0.5, 0.5), call: "options", error: /Server processed placement, but block at .* is still air/u, type: "double", packets: mergedAt("0,1,0 air") },
+  { label: "(e) a bottom slab's own side face, low", slab: new Vec3(4, -60, 0), half: "bottom", reference: new Vec3(4, -60, 0), face: WEST, delta: new Vec3(0, 0.25, 0.5), call: "generic", type: "bottom", packets: placedAt("0,0,0 spruce_slab", "-1,0,0 spruce_slab") },
+  { label: "(f) a bottom slab's own side face, high", slab: new Vec3(-4, -60, 0), half: "bottom", reference: new Vec3(-4, -60, 0), face: EAST, delta: new Vec3(1, 0.75, 0.5), call: "generic", type: "double", packets: mergedAt("1,0,0 air") },
+  { label: "(g) a top slab's own bottom face", slab: new Vec3(0, -60, -4), half: "top", reference: new Vec3(0, -60, -4), face: new Vec3(0, -1, 0), delta: new Vec3(0.5, 0.5, 0.5), call: "generic", type: "double", packets: mergedAt("0,-1,0 stone") },
+  { label: "(h) a top slab's own side face, low", slab: new Vec3(0, -60, 4), half: "top", reference: new Vec3(0, -60, 4), face: WEST, delta: new Vec3(0, 0.25, 0.5), call: "generic", type: "double", packets: mergedAt("-1,0,0 air") },
+  { label: "(i) a top slab's own side face, high", slab: new Vec3(4, -60, -4), half: "top", reference: new Vec3(4, -60, -4), face: WEST, delta: new Vec3(0, 0.75, 0.5), call: "generic", type: "top", packets: placedAt("0,0,0 spruce_slab", "-1,0,0 spruce_slab") },
+];
+
+/** A slab-merge case's world: the single slab in its half, and the stone its click lands on when that is not the slab. */
+function mergeWorld(merge: Merge, ticksPerSecond: number): FakeHarness {
+  const cells: Record<string, FakeCell> = { [merge.slab.toArray().join(",")]: { name: "spruce_slab", properties: { type: merge.half, waterlogged: false } } };
+  if (!merge.slab.equals(merge.reference)) cells[merge.reference.toArray().join(",")] = "stone";
+  return placer({ cells, carried: { spruce_slab: 9 }, server: { ticksPerSecond } });
+}
+
+/** The case's Mineflayer call, as the contract check sends it; the error it threw, or null when it resolved. */
+function mergeCall({ bot, clock }: FakeHarness, merge: Merge): Promise<Error | null> {
+  const placing = bot as unknown as Placing;
+  const options = { forceLook: "ignore" as const, swingArm: "right" as const, ...(merge.delta && { delta: merge.delta }) };
+  const reference = bot.blockAt(merge.reference)!;
+  const call = merge.call === "options" ? placing._placeBlockWithOptions(reference, merge.face, options) : placing._genericPlace(reference, merge.face, options);
+  return clock.settle(call.then(() => null, (error: Error) => error), 6_000);
+}
+
+interface Placing {
+  _placeBlockWithOptions(reference: unknown, face: Vec3, options: object): Promise<void>;
+  _genericPlace(reference: unknown, face: Vec3, options: object): Promise<unknown>;
+}
+
+test("a slab put into a cell holding a single slab merges, or lands beside it when the click is in its filled half (slab-merge V2)", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    for (const merge of MERGES) {
+      const harness = mergeWorld(merge, ticksPerSecond);
+      const { bot, clock } = harness;
+      bot.setQuickBarSlot(0);
+      const label = `${ticksPerSecond} tps, ${merge.label}`;
+      const updates: string[] = [];
+      bot.on(blockUpdateEventOf(merge.slab), (_before, after) => void updates.push(String(after?.getProperties().type)));
+      const heard = logAnswer(harness, merge.slab);
+      const ended = await mergeCall(harness, merge);
+      await clock.advance(1_000);
+      if (merge.error === undefined) assert.equal(ended, null, `${label}: the call`);
+      else assert.match(String(ended?.message), merge.error, `${label}: the call`);
+      assert.deepEqual(heard, merge.packets, `${label}: the packets`);
+      assert.deepEqual(updates, merge.type === "double" ? ["double", "double"] : [merge.type], `${label}: the slab cell's updates`);
+      assert.equal(String(bot.blockAt(merge.slab)!.getProperties().type), merge.type, `${label}: the slab cell`);
+      assert.equal(bot.heldItem!.count, 8, `${label}: one slab taken`);
+    }
+  }
+});
+
+

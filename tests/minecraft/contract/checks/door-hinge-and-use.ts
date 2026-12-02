@@ -25,7 +25,7 @@ import type { Block } from "prismarine-block";
 import type { ContractCheck, ContractFixture } from "../checks.ts";
 import { type ContractSubject, settleWithin } from "../subject.ts";
 import { stackOf } from "../window-packets.ts";
-import { afterClientTicks, afterServerTicks, answerArrives } from "../server-answer.ts";
+import { ANSWER_WALL_MS, afterClientTicks, afterServerTicks, answerArrives } from "../server-answer.ts";
 import { type PacketLog, logPackets } from "./packet-log.ts";
 
 const { nextInteractionSequence } = createRequire(import.meta.url)("mineflayer/lib/interaction_sequence.js") as {
@@ -148,9 +148,18 @@ function doorAt(subject: ContractSubject, lower: Local): string[] {
   });
 }
 
+/**
+ * Teleport the body to `feet` (arena-local). The fake's teleport needs a held body, which stops its physics: the hold
+ * ends with the teleport, so the look after it is sent by the client's own physics (`afterClientTicks`).
+ */
+async function teleportHeld(subject: ContractSubject, feet: Local): Promise<void> {
+  using _body = subject.holdBodyStill();
+  await subject.teleportFeet(subject.world(feet));
+}
+
 /** Stand at `feet` (arena-local) looking at `yaw`, the look sent to the server. */
 async function standLooking(subject: ContractSubject, feet: Local, yaw: number): Promise<void> {
-  await subject.teleportFeet(subject.world(feet));
+  await teleportHeld(subject, feet);
   await subject.bot.look(yaw, 0, true);
   await afterClientTicks(subject, LOOK_CLIENT_TICKS, "the look");
 }
@@ -190,14 +199,25 @@ interface UseAnswer {
   readonly ticks: number;
 }
 
+/**
+ * The server's tick now, exact (`subject.serverGameTime`). On the fake that read is an answer the clock must run: it
+ * settles within the answer bound, or the check fails with what it said.
+ */
+export async function serverTimeNow(subject: ContractSubject, what: string): Promise<number> {
+  // wall bound: a time query is answered by the server's reply, not paced by its ticks; a stopped server fails after ANSWER_WALL_MS.
+  const settled = await settleWithin(subject, subject.serverGameTime(), ANSWER_WALL_MS);
+  if (settled?.value === undefined) throw new Error(`${what}: the server's time did not answer within ${ANSWER_WALL_MS} ms: ${settled?.error?.message ?? "no answer"}`);
+  return settled.value;
+}
+
 async function useAndHear(subject: ContractSubject, cell: Local, face: Vec3, cursor: Vec3, watchTicks = AFTER_ACK_TICKS): Promise<UseAnswer> {
   const heard = logPackets(subject, ANSWER_PACKETS);
   const names = () => answerPacketNames(subject, heard, subject.world(cell));
   try {
-    const before = await subject.serverGameTime();
+    const before = await serverTimeNow(subject, `the use of ${key(cell)}: before`);
     useBlock(subject, cell, face, cursor);
     await answerArrives(subject, () => names().includes(ACK), `the use of ${key(cell)}`, () => names().join(" "));
-    const after = await subject.serverGameTime();
+    const after = await serverTimeNow(subject, `the use of ${key(cell)}: after`);
     await afterServerTicks(subject, watchTicks, `the use of ${key(cell)}`);
     return { packets: names(), ticks: after - before };
   } finally {
@@ -312,10 +332,12 @@ export const doorHingeAndUse: ContractCheck = {
     },
     carried: { oak_door: DOOR_SETTINGS.length, oak_trapdoor: 2, cobblestone: 1 },
     position: [0.5, -60, 0.5],
+    // V3 measured the iron trapdoor shut by hand; iron doors are unmeasured, so no other block is named.
+    opensByHand: (name) => name !== "iron_trapdoor",
   },
   // Bare bot: our runtime would act on the blocks she places.
   withoutRuntime: true,
-  waitsForFake: "the fake puts a door in one cell with the default hinge and answers no use of a door, trapdoor or gate (plan 2026-11-29-build-block-states T2)",
+  fakeTickRates: [20, 10],
   async run(subject) {
     const ticks: number[] = [];
     await placeDoors(subject);

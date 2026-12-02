@@ -58,6 +58,7 @@ interface BlockPlaceClick {
   readonly location: Vec3;
   readonly direction: number;
   readonly hand: number;
+  readonly cursorX: number;
   readonly cursorY: number;
   readonly sequence?: number;
 }
@@ -68,7 +69,7 @@ type Outcome =
   | { readonly kind: "timeout" }
   | { readonly kind: "ended" };
 
-type PlacementParts = { clock: FakeClock; server: FakeServer; world: FakeWorld; inventory: FakeInventory; windows: FakeWindows; signs: FakeSigns };
+type PlacementParts = { clock: FakeClock; server: FakeServer; world: FakeWorld; inventory: FakeInventory; windows: FakeWindows; signs: FakeSigns; takesClick: (location: Vec3) => boolean };
 
 /** What `place_block.js` listens to while a placement runs, and what it learns from it. */
 interface PlacementWatch {
@@ -187,7 +188,7 @@ interface PlacedCell {
 }
 
 /** The side a look faces, as the game's `getDirection` names it: the nearest of the four (Mineflayer's yaw 0 faces north, a quarter turn left is west). */
-function facingOfYaw(yaw: number): { name: "north" | "south" | "west" | "east"; vector: Vec3 } {
+export function facingOfYaw(yaw: number): { name: "north" | "south" | "west" | "east"; vector: Vec3 } {
   const x = -Math.sin(yaw);
   const z = -Math.cos(yaw);
   if (Math.abs(x) > Math.abs(z)) return x > 0 ? { name: "east", vector: new Vec3(1, 0, 0) } : { name: "west", vector: new Vec3(-1, 0, 0) };
@@ -200,8 +201,56 @@ function blockWith(bot: FakeBot, name: string, states: Record<string, string>): 
   return { name, properties: { ...defaults, ...states } };
 }
 
-/** The cells a held block item fills at `destination`: a slab or stair in the half the click was in, a bed whole, any other block in its default state. */
-function placedCells(bot: FakeBot, name: string, destination: Vec3, face: Vec3, cursorY: number): PlacedCell[] {
+/** The compass name of a horizontal vector (the nearest of the four). */
+export function directionOf(vector: Vec3): "north" | "south" | "west" | "east" {
+  if (Math.abs(vector.x) > Math.abs(vector.z)) return vector.x > 0 ? "east" : "west";
+  return vector.z > 0 ? "south" : "north";
+}
+
+/** A block whose collision is the whole cube: a stone or a log counts for a door's hinge; a fence or a door does not. */
+function isFullBlock(block: MineflayerBlock | null): boolean {
+  return block !== null && block.shapes.length === 1 && block.shapes[0]!.join() === "0,0,0,1,1,1";
+}
+
+/**
+ * A door's two halves, facing the look. The hinge is on the side with more full blocks, where a door of its own name on the
+ * far side counts for the near hinge; a tie goes to the click's side of the cell (contract check `door-hinge-and-use` V1,
+ * measured for a door on a floor, south-facing; the rest is vanilla's rule, unmeasured).
+ */
+function doorCells(bot: FakeBot, world: FakeWorld, name: string, destination: Vec3, cursorX: number): PlacedCell[] {
+  const look = facingOfYaw(bot.entity.yaw);
+  const left = new Vec3(look.vector.z, 0, -look.vector.x);
+  const column = (side: Vec3) => [destination.plus(side), destination.plus(side).offset(0, 1, 0)];
+  const leftCells = column(left);
+  const rightCells = column(left.scaled(-1));
+  const count = (cells: Vec3[], matches: (block: MineflayerBlock | null) => boolean) => cells.filter((cell) => matches(world.blockAt(cell))).length;
+  const sameDoor = (block: MineflayerBlock | null) => block?.name === name;
+  const leftScore = count(leftCells, isFullBlock) + count(rightCells, sameDoor);
+  const rightScore = count(rightCells, isFullBlock) + count(leftCells, sameDoor);
+  let hinge: "left" | "right" = cursorX < UPPER_HALF ? "right" : "left";
+  if (leftScore !== rightScore) hinge = leftScore > rightScore ? "left" : "right";
+  const states = { facing: look.name, hinge };
+  return [
+    { cell: destination, block: blockWith(bot, name, { ...states, half: "lower" }) },
+    { cell: destination.offset(0, 1, 0), block: blockWith(bot, name, { ...states, half: "upper" }) },
+  ];
+}
+
+/** The cells a held block item fills at `destination`: a slab or stair in the half the click was in, a bed whole, a door both halves, a trapdoor turned, any other block in its default state. */
+/** Whether the block's registry states include `state`: a door has `hinge`, a trapdoor `open` and `half` without one. */
+function hasState(bot: FakeBot, name: string, state: string): boolean {
+  return (bot.registry.blocksByName[name]?.states ?? []).some((candidate: { name: string }) => candidate.name === state);
+}
+
+function isDoor(bot: FakeBot, name: string): boolean {
+  return hasState(bot, name, "hinge");
+}
+
+function isTrapdoor(bot: FakeBot, name: string): boolean {
+  return hasState(bot, name, "open") && hasState(bot, name, "half") && !hasState(bot, name, "hinge");
+}
+
+function placedCells(bot: FakeBot, world: FakeWorld, name: string, destination: Vec3, face: Vec3, cursor: { readonly x: number; readonly y: number }): PlacedCell[] {
   if (hasItemFamily(bot, name, "sign")) {
     // Underside refusal is unmeasured; T1 measured top and side only (2026-11-15).
     if (face.y < 0) return [];
@@ -211,8 +260,14 @@ function placedCells(bot: FakeBot, name: string, destination: Vec3, face: Vec3, 
     const rotation = String(((Math.round(-bot.entity.yaw * 8 / Math.PI) % 16) + 16) % 16);
     return [{ cell: destination, block: blockWith(bot, block, face.y > 0 ? { rotation } : { facing }) }];
   }
-  if (name.endsWith("_slab")) return [{ cell: destination, block: blockWith(bot, name, { type: halfClicked(face, cursorY) }) }];
-  if (name.endsWith("_stairs")) return [{ cell: destination, block: blockWith(bot, name, { half: halfClicked(face, cursorY) }) }];
+  if (name.endsWith("_slab")) return [{ cell: destination, block: blockWith(bot, name, { type: halfClicked(face, cursor.y) }) }];
+  if (name.endsWith("_stairs")) return [{ cell: destination, block: blockWith(bot, name, { half: halfClicked(face, cursor.y) }) }];
+  if (isDoor(bot, name)) return doorCells(bot, world, name, destination, cursor.x);
+  if (isTrapdoor(bot, name)) {
+    // A side face turns the trapdoor to that face; the top or bottom face to the side opposite the look (contract check `door-hinge-and-use` V5).
+    const facing = face.y === 0 ? directionOf(face) : directionOf(facingOfYaw(bot.entity.yaw).vector.scaled(-1));
+    return [{ cell: destination, block: blockWith(bot, name, { facing, half: halfClicked(face, cursor.y) }) }];
+  }
   if (name.endsWith("_bed")) {
     const facing = facingOfYaw(bot.entity.yaw);
     return [
@@ -234,6 +289,18 @@ export function sendBlockChange(bot: FakeBot, world: FakeWorld, cell: Vec3, repe
   bot._client.emit("block_change", { location: { x: cell.x, y: cell.y, z: cell.z }, type: world.getBlockStateId(cell) });
 }
 
+/**
+ * A `multi_block_change` for cells of one section (Mineflayer's `blocks.js` reads the section's coordinates and each record's
+ * y inside it). The cells' updates come from `setCell`, so the packet only tells the client what the world already holds.
+ */
+export function sendMultiBlockChange(bot: FakeBot, world: FakeWorld, cells: readonly Vec3[]): void {
+  const first = cells[0]!;
+  bot._client.emit("multi_block_change", {
+    chunkCoordinates: { x: Math.floor(first.x / 16), y: Math.floor(first.y / 16), z: Math.floor(first.z / 16) },
+    records: cells.map((cell) => ({ horizontalPos: ((cell.x & 15) << 4) | (cell.z & 15), y: cell.y & 15, blockId: world.getBlockStateId(cell) })),
+  });
+}
+
 /** Deliver the remaining sign packets on the next server tick, including through a stall. */
 function afterNextTick(server: FakeServer, answer: () => void): void {
   const remove = server.onTick(() => { remove(); answer(); });
@@ -252,6 +319,28 @@ function finishSignPlacement(bot: FakeBot, parts: PlacementParts, destination: V
   acknowledge();
 }
 
+/**
+ * A slab that takes the held one instead of filling the destination: `self` when the clicked single slab takes it (through its
+ * open face, or its side face in the half it does not fill), `neighbour` when the destination holds a single slab of the same name
+ * (contract check `slab-merge`, 1.21.4), else null.
+ */
+function mergeOf(world: FakeWorld, name: string, clicked: Vec3, destination: Vec3, face: Vec3, cursorY: number): "self" | "neighbour" | null {
+  if (!name.endsWith("_slab")) return null;
+  const single = (cell: Vec3): string | null => {
+    const block = world.blockAt(cell);
+    if (block?.name !== name) return null;
+    const type = block.getProperties().type as string;
+    return type === "double" ? null : type;
+  };
+  const half = single(clicked);
+  if (half !== null) {
+    const openFace = face.y !== 0 && (face.y > 0) === (half === "bottom");
+    const sideHalf = face.y === 0 && halfClicked(face, cursorY) !== half;
+    if (openFace || sideHalf) return "self";
+  }
+  return single(destination) !== null ? "neighbour" : null;
+}
+
 /** The server's side of a click on a block's face: the held block put in an empty destination, one taken from the stack outside creative, then the acknowledgement. */
 function answerPlacement(bot: FakeBot, parts: PlacementParts, click: BlockPlaceClick, face: Vec3): void {
   const { world, inventory } = parts;
@@ -267,15 +356,44 @@ function answerPlacement(bot: FakeBot, parts: PlacementParts, click: BlockPlaceC
     return afterNextTick(parts.server, acknowledge);
   }
   // 1.21.4 sends the cursor as a share of the face; older versions as sixteenths.
-  const cursorY = bot.supportFeature("blockPlaceHasHandAndIntCursor") ? click.cursorY / 16 : click.cursorY;
-  const placed = held === null || block === undefined ? [] : placedCells(bot, block.name, destination, face, cursorY);
+  const share = (value: number) => (bot.supportFeature("blockPlaceHasHandAndIntCursor") ? value / 16 : value);
+  const cursor = { x: share(click.cursorX), y: share(click.cursorY) };
+  if (held === null || block === undefined) return acknowledge();
+  const takeOne = () => {
+    if (bot.game.gameMode !== "creative") parts.windows.setPlayerSlot(held.slot, held.count > 1 ? itemOf(bot.registry, held.name, held.count - 1) : null);
+  };
+  const merge = mergeOf(world, block.name, click.location, destination, face, cursor.y);
+  if (merge !== null) {
+    const double = blockWith(bot, block.name, { type: "double" });
+    if (merge === "self") {
+      sendBlockChange(bot, world, click.location, false);
+      sendBlockChange(bot, world, destination, true);
+      world.setCell(click.location, double);
+      sendBlockChange(bot, world, click.location, true);
+    } else {
+      sendBlockChange(bot, world, click.location, true);
+      world.setCell(destination, double);
+      sendBlockChange(bot, world, destination, false);
+      sendBlockChange(bot, world, destination, true);
+    }
+    takeOne();
+    return acknowledge();
+  }
+  const placed = placedCells(bot, world, block.name, destination, face, cursor);
   const free = placed.length > 0 && placed.every(({ cell }) => {
     const there = world.blockAt(cell);
     return there !== null && there.shapes.length === 0;
   });
-  if (held === null || !free) return acknowledge();
+  if (!free) return acknowledge();
   sendBlockChange(bot, world, click.location, true);
   for (const { cell, block: placedBlock } of placed) world.setCell(cell, placedBlock);
+  if (isDoor(bot, block.name)) {
+    // Both halves go in one multi_block_change; the destination's block_change repeats the lower half (contract check `door-hinge-and-use` V1).
+    sendBlockChange(bot, world, destination, false);
+    sendMultiBlockChange(bot, world, placed.map(({ cell }) => cell));
+    takeOne();
+    return acknowledge();
+  }
   const isSign = parts.signs.isSign(destination);
   if (isSign) parts.signs.open(destination);
   // A block put alone is announced twice (the chunk's change and the click's resend), the cell hearing two `blockUpdate`s
@@ -288,7 +406,7 @@ function answerPlacement(bot: FakeBot, parts: PlacementParts, click: BlockPlaceC
     afterNextTick(parts.server, () => finishSignPlacement(bot, parts, destination, held, acknowledge));
     return;
   }
-  if (bot.game.gameMode !== "creative") inventory.updateSlot(held.slot, held.count > 1 ? itemOf(bot.registry, held.name, held.count - 1) : (null as never));
+  takeOne();
   acknowledge();
 }
 
@@ -306,6 +424,7 @@ export function attachFakePlacement(bot: FakeBot, parts: PlacementParts): void {
     const face = FACE_VECTORS[click.direction];
     // A block the server uses takes the click and nothing is placed against it: a bed (fake-bot-sleep.ts answers it) or a container (it opens its window, `fake-window-server.ts`).
     const clicked = parts.world.blockAt(click.location);
+    if (parts.takesClick(click.location)) return;
     if (clicked !== null && bot.isABed(clicked as never)) return;
     if (face !== undefined && !parts.windows.opensWindowAt(click.location)) parts.server.answer(() => answerPlacement(bot, parts, click, face));
   });

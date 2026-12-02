@@ -21,7 +21,7 @@ import type { ContractCheck } from "../checks.ts";
 import { type ContractSubject, settleWithin } from "../subject.ts";
 import { stackOf } from "../window-packets.ts";
 import { afterServerTicks, answerArrives } from "../server-answer.ts";
-import { ANSWER_PACKETS, answerPacketNames } from "./door-hinge-and-use.ts";
+import { ANSWER_PACKETS, answerPacketNames, serverTimeNow } from "./door-hinge-and-use.ts";
 import { logPackets } from "./packet-log.ts";
 
 /** Mineflayer's own wait for the block update is 5 s (`place_block.js`); a server on time answers in a tick or two. */
@@ -127,12 +127,12 @@ async function assertMerge(subject: ContractSubject, merge: MergeCase): Promise<
   const heard = logPackets(subject, ANSWER_PACKETS);
   const names = () => answerPacketNames(subject, heard, slab);
   try {
-    const before = await subject.serverGameTime();
+    const before = await serverTimeNow(subject, `${merge.label}: before`);
     const ended = await click(subject, merge, reference);
     if (merge.ended === "resolved") assert.equal(ended, "resolved", `${merge.label}: ${merge.call}`);
     else assert.match(ended, merge.ended, `${merge.label}: ${merge.call}`);
     await answerArrives(subject, () => names().includes(ACK), merge.label, () => names().join(" "));
-    const after = await subject.serverGameTime();
+    const after = await serverTimeNow(subject, `${merge.label}: after`);
     await afterServerTicks(subject, AFTER_ACK_TICKS, merge.label);
     assert.deepEqual(names(), merge.packets, `${merge.label}: the packets`);
     assert.deepEqual(updates, merge.type === "double" ? ["double", "double"] : [merge.type], `${merge.label}: the slab cell's updates`);
@@ -156,7 +156,7 @@ export const slabMerge: ContractCheck = {
   },
   // Bare bot: our runtime would act on the blocks she places.
   withoutRuntime: true,
-  waitsForFake: "the fake keeps a cell holding a slab taken: it merges no slab into a double one (plan 2026-11-29-build-block-states T2)",
+  fakeTickRates: [20, 10],
   async run(subject) {
     const { bot } = subject;
     bot.setQuickBarSlot(0);

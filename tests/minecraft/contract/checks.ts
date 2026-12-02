@@ -118,6 +118,8 @@ export interface ContractFixture {
    * `passengers` are entities (by name) that ride it from the start, on both sides: the server gets them as `Passengers` nbt.
    */
   readonly entities?: readonly { readonly name: string; readonly position: Cell; readonly nbt?: string; readonly passengers?: readonly string[] }[];
+  /** Whether a block with an `open` state is opened by a click in hand, by name (the fake's `opensByHand`; all open when omitted). A check names only the blocks its measurement shows shut. */
+  readonly opensByHand?: (name: string) => boolean;
 }
 
 export interface ContractCheck {

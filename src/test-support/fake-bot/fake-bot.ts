@@ -21,6 +21,7 @@ import { type FakeEntities, attachFakeItems, createFakeEntities } from "./fake-b
 import { attachFakeLavaFlow } from "./fake-bot-lava-flow.js";
 import { attachFakePhysics } from "./fake-bot-physics.js";
 import { type PlaceBlockWithOptions, attachFakePlacement } from "./fake-bot-placement.js";
+import { attachFakeBlockUse, usedKindAt } from "./fake-bot-block-use.js";
 import { type FakeSignsOptions, attachFakeSigns } from "./fake-bot-signs.js";
 import { attachFakePlugins, offlineUuidOf } from "./fake-bot-plugins.js";
 import { type FakePlayerSpec, attachFakeSleep, playersOf } from "./fake-bot-sleep.js";
@@ -82,6 +83,11 @@ export interface FakeBotOptions {
   readonly carried?: FakeInventoryOptions["carried"];
   /** The stacks the server keeps in the container blocks (a chest, a barrel) of `cells`, by `"x,y,z"`: item name to the number held, filling the slots from 0. */
   readonly containers?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /**
+   * Whether a block with an `open` state is opened by a click in hand, by its name (default: all are). A test names the blocks it measured
+   * as shut, e.g. `(name) => name !== "iron_trapdoor"` (contract check `door-hinge-and-use` V3).
+   */
+  readonly opensByHand?: (name: string) => boolean;
   /** Entities by id (not the bot's own, which is id 1). */
   readonly entities?: Readonly<Record<number, FakeEntitySpec>>;
   /** Other players by username; the bot's own entry is added. */
@@ -239,11 +245,15 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const swing = attachFakeSwing({ server, inventory });
   attachFakeBoatDamage(bot, { server, entities: serverEntities, inventory, swing });
   seatPassengersOfSpecs(bot, server, entities, options.entities ?? {});
-  const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn });
+  // A click on a door, trapdoor, gate or barrel is a use, not a placement: the windows and the placement leave it to the block use.
+  const opensByHand = options.opensByHand ?? (() => true);
+  const takesClick = (location: Vec3) => usedKindAt({ world, inventory, windows, opensByHand }, location) !== null;
+  const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn, takesClick });
+  attachFakeBlockUse(bot, { server, world, inventory, windows, opensByHand });
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const signs = attachFakeSigns(bot, server, world, options.signs);
-  attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
+  attachFakePlacement(bot, { clock, server, world, inventory, windows, signs, takesClick });
   const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing });
   attachFakeLavaFlow({ server, world });
   attachFakeFire(bot, server, combat.burn);
