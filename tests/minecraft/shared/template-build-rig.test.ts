@@ -9,7 +9,7 @@ import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
 import { loadScenarioServerConfig } from "./config.ts";
 import { exchange, type Exchange } from "./daemon-client.ts";
 import { type Daemon, startDaemon } from "./daemon.ts";
-import { FakeFactory } from "./fake-servers.ts";
+import { FakeFactory, type FakeServer } from "./fake-servers.ts";
 import { settlesWithin } from "./settles-within.ts";
 import { TemplateBuildRig } from "./template-build-rig.ts";
 
@@ -22,6 +22,7 @@ test("a pending build resident read holds neither successive daemon samples nor 
   await rig.startIfDue();
   await rig.calls[0]!.startServer();
   const factory = new FakeFactory();
+  const created = Promise.withResolvers<FakeServer>();
   factory.onCreate = server => {
     server.defaultReply = command => {
       if (!command.startsWith("gamerule ")) return "";
@@ -29,6 +30,7 @@ test("a pending build resident read holds neither successive daemon samples nor 
       const value = FRESH_SERVER_GAMERULES[rule];
       return value === undefined ? "Unknown or incomplete command" : `Gamerule ${rule} is currently set to: ${value}`;
     };
+    created.resolve(server);
   };
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
@@ -49,11 +51,11 @@ test("a pending build resident read holds neither successive daemon samples nor 
     });
     const path = fileURLToPath(new URL("../contract/scenarios/air-supply-under-water.yaml", import.meta.url));
     session = await exchange(socketPath, { type: "submit", paths: [path], out: dir, repeat: 1, lanes: 1, lock: false, env: {} }, () => {});
-    for (let turn = 0; factory.created.length === 0; turn++) {
-      assert.ok(turn < 10_000, "the submission starts the gamerule probe");
-      await nextTurn();
-    }
-    const probe = factory.created[0]!;
+    // The probe starts after the daemon read the scenario and its template: real file reads, wall time that no count of turns bounds (T2). A submission that ends first is a named failure here, not Bun's 30 s hang with the cleanup below skipped (T7).
+    const probe = await Promise.race([
+      created.promise,
+      session.closed.then((): never => { throw new Error("the submission ended without starting the gamerule probe"); }),
+    ]);
     for (let sample = 1; sample <= 2; sample++) {
       sampled = Promise.withResolvers<void>();
       await clock.advance(20, 20);
