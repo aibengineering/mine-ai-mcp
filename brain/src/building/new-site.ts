@@ -5,6 +5,7 @@ import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earli
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import type { Facing } from "./blueprint.ts";
+import { unfinishedName } from "./house-facts.ts";
 import { groundedDoor, nearestClearSite, SITE_SEARCH, siteBox } from "./house-site.ts";
 import type { HousePlan } from "./plan.ts";
 import { STRUCTURE_WORDS } from "./structures.ts";
@@ -41,5 +42,5 @@ export function replacedHouseNote(context: SkillContext, unfinished: UnfinishedH
   if (unfinished === null || unfinished === undefined) return "";
   const { door } = unfinished.site;
   const held = earlierProtections(context, unfinished.kind, door, -1, areas).map((id) => `#${id}`);
-  return `; your unfinished ${unfinished.kind} at ${door.x} ${door.y} ${door.z} is no longer tracked${held.length === 0 ? "" : `; its area ${held.join(", ")} stays protected until released (release_area)`}`;
+  return `; ${unfinishedName(unfinished, context.self)} at ${door.x} ${door.y} ${door.z} is no longer tracked${held.length === 0 ? "" : `; its area ${held.join(", ")} stays protected until released (release_area)`}`;
 }

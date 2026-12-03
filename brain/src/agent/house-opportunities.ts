@@ -38,7 +38,7 @@ export async function opportunitiesFor(source: OpportunitySource, snapshot: BotS
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, ownHome, houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse, ...trading }, drawn);
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, self: memory.username, ownHome, houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse, ...trading }, drawn);
 }
 
 /** The most carried blocks that fill a whole cell (what `build` may use for a wall, floor or roof), at most five. */

@@ -23,10 +23,20 @@ const TEST_HUT: Template = { ...templateFor("japanese-small")!, id: "test-hut", 
 const HUT_DOOR = { x: 0, y: 64, z: 2 };
 
 /** An unfinished house at door 0 64 2, with its record and the area it protects; `leaves` counts the saves. */
-function unfinishedAt(kind: string, template?: string): { building: { unfinished: UnfinishedHouse | null }; leaves: { count: number } } {
-  const unfinished: UnfinishedHouse = { kind, ...(template !== undefined && { template }), site: { door: HUT_DOOR, facing: "north" }, part: 2, prepared: true, materials: {} };
+function unfinishedAt(kind: string, template?: string, owner?: string): { building: { unfinished: UnfinishedHouse | null }; leaves: { count: number } } {
+  const unfinished: UnfinishedHouse = { kind, ...(template !== undefined && { template }), ...(owner !== undefined && { owner }), site: { door: HUT_DOOR, facing: "north" }, part: 2, prepared: true, materials: {} };
   return { building: { unfinished }, leaves: { count: 0 } };
 }
+
+// T2 (plan 2026-11-29-destructive-orders-rest-a2): the give-up result names the player a house was built for.
+test("abandon_house says whose house it gave up when it was built for another player", async () => {
+  const runtime = new FakeRuntime();
+  ownAreaAround(runtime, 5, "small medieval house", HUT_DOOR);
+  const { building, leaves } = unfinishedAt("small medieval house", undefined, "Tom");
+  const result = await runStep({ skill: "abandon_house" }, contextFor(runtime, { self: "self", building, saveBuilding: () => { leaves.count += 1; } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^gave up your unfinished small medieval house for Tom at \d+ \d+ \d+: it is no longer tracked/u);
+});
 
 test("improving the roof stops for want of blocks to stand on when its cells are out of reach, and goes on once they are carried", async () => {
   const roofStep = { skill: "improve_house" as const, roles: ["roof" as const] };

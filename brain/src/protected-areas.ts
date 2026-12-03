@@ -1,5 +1,6 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
+import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import type { KnownPlace } from "./mind.ts";
@@ -143,12 +144,13 @@ export const NEW_HOUSE_NOTE = "this would be a new house here";
  * What a new house here would do to the unfinished one: said, with the step that goes on with it, before anything is
  * replaced (live 2026-11-10: a step copied from 380 blocks away started a second house and left the first untracked).
  * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). Starting the new house stays the
- * model's choice: this only informs. Starts with "; " (it follows a sentence of the result).
+ * model's choice: this only informs. Starts with "; " (it follows a sentence of the result). `self` names whose house it is
+ * (an unfinished house of another player is named with him).
  */
-export function newSiteNote(unfinished: UnfinishedHouse, way: string, templates?: ReadonlyMap<string, Template>): string {
+export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, templates?: ReadonlyMap<string, Template>): string {
   const { door } = unfinished.site;
   const goesOn = templateOfHouse(unfinished, templates) === undefined ? "gives it up" : "goes on with it";
-  return `; ${NEW_HOUSE_NOTE}: your unfinished ${unfinished.kind} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new house here leaves it untracked`;
+  return `; ${NEW_HOUSE_NOTE}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new house here leaves it untracked`;
 }
 
 /**
@@ -160,7 +162,7 @@ export function describeSiteBlocker(houses: SiteHouses, area: ProtectedArea): st
   const holds = (label: string, door: Position) => earlierProtections(houses, label, door, -1, [area]).length > 0;
   const { unfinished } = houses;
   if (unfinished !== null && unfinished !== undefined && holds(unfinished.kind, unfinished.site.door)) {
-    const heading = `an area of yours, that is your unfinished ${unfinished.kind} (area #${area.regionId}, ${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} at ${coords(unfinished.site.door)})`;
+    const heading = `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (area #${area.regionId}, ${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} at ${coords(unfinished.site.door)})`;
     // A house whose template is gone has no step that goes on with it: only giving it up is left.
     if (templateOfHouse(unfinished, houses.templates) === undefined) return `${heading}: its template is no longer a house you know how to build: {"skill":"abandon_house"} gives it up`;
     return `${heading}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;

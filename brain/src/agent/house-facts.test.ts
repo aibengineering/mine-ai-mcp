@@ -1,7 +1,9 @@
 // Tests of the house facts the goal tier is told (temporary house, unfinished house, template bill) and of house notes saved.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { unfinishedName } from "../building/house-facts.ts";
 import { templateFor } from "../building/templates.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import type { KnownPlace } from "../mind.ts";
 import { memoryNote } from "../memory.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, until } from "../testing.ts";
@@ -43,6 +45,34 @@ test("an unfinished house is named in the places with the step that resumes it, 
   const request = planner.requests[0]?.[1]?.content ?? "";
   assert.match(request, /your unfinished small japanese house \(door 5 64 5; \{"skill":"build","template":"japanese-small","x":5,"y":64,"z":5\} walks there and goes on with it\)/u);
   assert.match(request, /- \(building\) your unfinished small japanese house \(stage 2 of 4, walls\), door at 5 64 5: \{"skill":"build","template":"japanese-small","x":5,"y":64,"z":5\}/u);
+});
+
+/** The goal tier's first request of an agent (persona Ayla) that holds `house` as its unfinished house. */
+async function unfinishedRequest(t: { after(fn: () => Promise<void>): void }, house: UnfinishedHouse): Promise<string> {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "unfinished_house", house })];
+  const { planner } = agentFor(t, runtime, { goal: "build yourself a base" });
+  planner.reply({ objective: "rest a while" });
+  await until(() => planner.requests.length === 1);
+  return planner.requests[0]?.[1]?.content ?? "";
+}
+
+// T2 (plan 2026-11-29-destructive-orders-rest-a2): a build for another player is named with him in every text that calls it unfinished.
+test("an unfinished house built for another player is named with him in the places and the goal hint; one built for the persona or with no owner is not", async (t) => {
+  const base = { kind: "small japanese house", template: "japanese-small", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" as const }, part: 2, prepared: true, stage: 1, stages: 4, stageName: "walls" };
+  const forTester = await unfinishedRequest(t, { ...base, owner: "Tester" });
+  assert.match(forTester, /your unfinished small japanese house for Tester \(door 5 64 5; /u);
+  assert.match(forTester, /- \(building\) your unfinished small japanese house for Tester \(stage 2 of 4, walls\)/u);
+  const ownBuild = await unfinishedRequest(t, { ...base, owner: "Ayla" });
+  assert.match(ownBuild, /your unfinished small japanese house \(door 5 64 5; /u);
+  assert.match(ownBuild, /- \(building\) your unfinished small japanese house \(stage 2 of 4, walls\)/u);
+});
+
+test("unfinishedName says the owner unless it is the persona (any case); no owner, no name", () => {
+  assert.equal(unfinishedName({ kind: "small rustic house", owner: "Tester" }, "Bruno"), "your unfinished small rustic house for Tester");
+  assert.equal(unfinishedName({ kind: "small rustic house", owner: "ayla" }, "Ayla"), "your unfinished small rustic house");
+  assert.equal(unfinishedName({ kind: "small rustic house" }, "Bruno"), "your unfinished small rustic house", "an older record with no owner");
+  assert.equal(unfinishedName({ kind: "small rustic house", owner: "Tester" }, undefined), "your unfinished small rustic house for Tester", "no persona name to compare: the owner is said");
 });
 
 test("an unfinished house of a template nobody has any more is dropped at the start and said", async (t) => {

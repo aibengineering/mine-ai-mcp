@@ -1,5 +1,6 @@
 // `abandon_house`: giving up the unfinished house for good (plan 2026-11-09-house-templates Task 4c).
 import { earlierProtections, ownLevelingOver } from "../protected-areas.ts";
+import { unfinishedName } from "./house-facts.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 
@@ -20,11 +21,11 @@ export async function abandonHouse(context: SkillContext): Promise<SkillResult> 
   const released: number[] = [];
   for (const regionId of [...leveling, ...house]) {
     const outcome = await releaseArea(context, regionId);
-    if (outcome.status === "failed") return { status: "failed", detail: `could not release area #${regionId}: ${outcome.detail}; your unfinished ${unfinished.kind} is still on record: abandon_house again` };
+    if (outcome.status === "failed") return { status: "failed", detail: `could not release area #${regionId}: ${outcome.detail}; ${unfinishedName(unfinished, context.self)} is still on record: abandon_house again` };
     released.push(regionId);
   }
   context.building.unfinished = null;
   context.saveBuilding?.();
   const areas = released.sort((a, b) => a - b).map((regionId) => `#${regionId}`).join(", ");
-  return { status: "done", detail: `gave up your unfinished ${unfinished.kind} at ${door.x} ${door.y} ${door.z}: it is no longer tracked${released.length === 0 ? "" : ` and its area${released.length === 1 ? "" : "s"} ${areas} ${released.length === 1 ? "is" : "are"} released`}; what stands stays` };
+  return { status: "done", detail: `gave up ${unfinishedName(unfinished, context.self)} at ${door.x} ${door.y} ${door.z}: it is no longer tracked${released.length === 0 ? "" : ` and its area${released.length === 1 ? "" : "s"} ${areas} ${released.length === 1 ? "is" : "are"} released`}; what stands stays` };
 }

@@ -1,5 +1,6 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import type { BlockRole } from "./building/blueprint.ts";
+import { unfinishedName } from "./building/house-facts.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import type { KnownFarm } from "./memory.ts";
@@ -35,6 +36,8 @@ export interface OpportunityFacts {
   readonly farms: readonly KnownFarm[];
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   readonly unfinished: UnfinishedHouse | null;
+  /** The persona's own username: an unfinished house built for another player is named with him (absent: no owner is compared). */
+  readonly self?: string;
   /** Whether she knows a house she built for herself. */
   readonly ownHome: boolean;
   /** What her style's small house needs beyond what she carries; looked up only while she has no home. */
@@ -179,7 +182,7 @@ function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
   if (house === null) return [];
   const { x, y, z } = house.site.door;
   const stage = house.stage === undefined || house.stages === undefined ? "" : ` (stage ${house.stage + 1} of ${house.stages}${house.stageName === undefined ? "" : `, ${house.stageName}`})`;
-  return [{ activities: ["building"], text: `your unfinished ${house.kind}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${resumeStep(house)}` }];
+  return [{ activities: ["building"], text: `${unfinishedName(house, facts.self)}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${resumeStep(house)}` }];
 }
 
 /**

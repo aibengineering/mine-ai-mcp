@@ -7,6 +7,7 @@ import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { contextFor, MEDIEVAL_SMALL_RECORD } from "../skills/skill-fixtures.test.ts";
+import { replacedHouseNote } from "./new-site.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import { classicTemplate, templateFor } from "./templates.ts";
@@ -87,9 +88,18 @@ test("a wall's site in a protected area is refused naming its start, and the nea
 // T9: a wall's record, in the note of a new site and in the blocker's heading, is named by its start.
 test("a new site over an unfinished wall names its start in the note and the blocker", () => {
   const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
-  assert.match(newSiteNote(wall, "2 blocks east"), /your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
+  assert.match(newSiteNote(wall, "2 blocks east", "Ayla"), /your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
   const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
   assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): /u);
+});
+
+// T2 (plan 2026-11-29-destructive-orders-rest-a2): a wall built for another player is named with him in the note, the blocker and the replaced record.
+test("an unfinished wall built for Tom is named with him in a new site's note, the blocker and the replaced record", () => {
+  const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Tom", dimension: "minecraft:overworld" };
+  assert.match(newSiteNote(wall, "2 blocks east", "Ayla"), /^; this would be a new house here: your unfinished stone wall for Tom is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
+  const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
+  assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall for Tom \(area #7, start at 10 64 3\): /u);
+  assert.equal(replacedHouseNote(contextFor(botAtOrigin(), { self: "Ayla" }), wall, []), "; your unfinished stone wall for Tom at 10 64 3 is no longer tracked");
 });
 
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {

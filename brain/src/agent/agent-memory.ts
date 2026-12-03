@@ -3,6 +3,7 @@ import { forgetOldActivityNotes } from "../activity-note-rotation.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
+import { unfinishedName } from "../building/house-facts.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { resumeStep } from "../building/templates.ts";
 import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
@@ -83,6 +84,11 @@ export class AgentMemory {
 
   constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body) {}
 
+  /** The persona's Minecraft username: the name its own builds are told by (an unfinished house for another player names him). */
+  get username(): string {
+    return this.options.persona.username;
+  }
+
   /**
    * The places shown to the models: the known ones, and the unfinished house with where to stand to resume it (live
    * 2026-10-02: asked to "go back and finish the house you started", she began a new one where she stood).
@@ -96,7 +102,7 @@ export class AgentMemory {
     const house = this.building.unfinished;
     if (house === null) return [...this.places, ...farms];
     const { x, y, z } = house.site.door;
-    return [...this.places, ...farms, { name: `your unfinished ${house.kind}`, detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
+    return [...this.places, ...farms, { name: unfinishedName(house, this.username), detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
   }
 
   /** Its latest own house that still has temporary parts: the latest note of each place name counts, an improved one no longer. */

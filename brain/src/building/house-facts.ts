@@ -3,6 +3,7 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import { BUILD_ROLES, shortfall, type MaterialCount, type Variants } from "./blueprint.ts";
 import { improvement, temporaryRoles } from "./materials.ts";
 import { chooseSite, planTemplate, type HousePlan, type Materials, type Site } from "./plan.ts";
@@ -19,6 +20,16 @@ export interface UnfinishedHouseRecord {
   readonly site: Site;
   readonly materials?: Materials;
   readonly shapes?: Variants;
+}
+
+/**
+ * How the texts name the unfinished build: "your unfinished <kind>", then "for <player>" when it was built for another
+ * player (`owner` set and not `self`, case-insensitive). An owner with no `self` to compare is said: `build` records
+ * one then only as the asker (`build-house.ts:103`). A build of its own, or an older record with no owner: no name.
+ */
+export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, self: string | undefined): string {
+  const forOther = house.owner !== undefined && house.owner.toLowerCase() !== self?.toLowerCase();
+  return `your unfinished ${house.kind}${forOther ? ` for ${house.owner}` : ""}`;
 }
 
 /**
