@@ -165,19 +165,21 @@ function leftReason(state: BuildCellState): LeftReason | null {
     case "refused":
       return "refused";
     case "placeable":
+    case "usable":
       // Still workable when the run ended, which the stop reason explains.
       return "not_reached";
   }
 }
 
 /**
- * How many of its block a wrong cell still takes (spec D3): one into the single slab of a double; none when a cell was
- * refused with its block standing there (a door the server hung the other way); two for an empty double; else one.
+ * How many of its block a wrong cell still takes (spec D3): one into the single slab of a double; none when its block
+ * stands there only to be used, or the cell was refused with its block standing there (a door the server hung the other
+ * way); two for an empty double; else one.
  */
 function itemsStillTaken(bot: Bot, cell: BuildCell, state: BuildCellState): number {
   const block = bot.blockAt(asVec3(cell.position));
   if (block !== null && singleOfDouble(block, cell)) return 1;
-  if (state.kind === "refused" && block?.name === cell.blockName) return 0;
+  if (state.kind === "usable" || (state.kind === "refused" && block?.name === cell.blockName)) return 0;
   return takesTwoSlabs(bot.registry, cell) ? 2 : 1;
 }
 
@@ -239,14 +241,15 @@ function audit(bot: Bot, result: BuildResult): StructureAudit {
  * is carried to stand on: the refusal is then the missing scaffold, not distance (live 2026-11-10: the model walked
  * nearer). A route refused at ground level (a pond, a lagged timeout) is no scaffold matter. Every cell of the result
  * is looked at, not the audit's named sample. After a route stop (`result.routeStop`: the idle-passes stop leaves its
- * high cells to do, not refused) a cell still to do (placeable, diggable) counts too; one wrong for another reason does not.
+ * high cells to do, not refused) a cell still to do (placeable, usable, diggable) counts too; one wrong for another reason
+ * does not.
  */
 function noScaffoldCarried(bot: Bot, request: BuildStructureRequest, result: BuildResult): NoScaffoldCarried | undefined {
   // The feet cell as the build process counts it (a floor lower than a full block lifts it by one), so a cell the build
   // judged within reach is never reported as out of it.
   const feetY = navigationFeet(bot.entity.position, bot.entity.onGround === true).y;
   const lacksRoute = (state: BuildCellState): boolean =>
-    state.kind === "refused" ? state.cause === "route" : result.routeStop === true && (state.kind === "placeable" || state.kind === "diggable");
+    state.kind === "refused" ? state.cause === "route" : result.routeStop === true && ["placeable", "usable", "diggable"].includes(state.kind);
   // Out of reach even from the cell's own column: its distance from the eye straight under it, as the build measures reach.
   const range = blockRangeOf(bot);
   const outOfReach = result.cells.some(

@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
 import { facingVector } from "../../../world/facing.js";
 import type { WorldBlock } from "../../../world/index.js";
-import { clickHalf, hingeClick, holdsCell, singleOfDouble, takesTwoSlabs, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { clickHalf, hingeClick, holdsCell, singleOfDouble, takesTwoSlabs, withoutForeignHinge, withoutOpen, type BuildCell, type BuildCellState } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
 
 /**
@@ -27,7 +27,8 @@ export async function placeCell(
   const there = bot.blockAt(asVec3(target.position));
   const merges = there !== null && singleOfDouble(there, target);
   const firstOfTwo = !merges && takesTwoSlabs(bot.registry, target);
-  const matches = (block: WorldBlock) => (firstOfTwo ? block.name === target.blockName : holdsCell(block, target));
+  // A block is put down closed and used afterwards (`useCell`): the placement is not judged on open or closed.
+  const matches = (block: WorldBlock) => (firstOfTwo ? block.name === target.blockName : holdsCell(block, withoutOpen(target)));
   const half = clickHalf(state.support, target);
   try {
     const placed = await request.place({

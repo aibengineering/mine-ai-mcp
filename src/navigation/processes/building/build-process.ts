@@ -2,8 +2,8 @@
  * Make every cell of a structure hold its block.
  *
  * This is Baritone's `BuilderProcess`, and it keeps that shape: every tick it
- * finds the cells that are wrong, breaks the wrong ones in reach, places the
- * placeable ones in reach without moving, and otherwise hands the pathing
+ * finds the cells that are wrong, breaks the wrong ones in reach, places or
+ * uses by hand the others in reach without moving, and otherwise hands the pathing
  * behaviour one composite goal of the cells it can work next, revalidated as
  * the world changes rather than reissued. So the goal here is the same kind of
  * continuously evaluated object `MineProcess` uses: every time the planner
@@ -56,8 +56,10 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
-import { described, digsClear, faceFits, hingeHold, holdsCell, singleOfDouble, supportTakesSlab, unplaceableStateOf, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { digCell } from "./dig-cell.js";
 import { placeCell } from "./place-cell.js";
+import { CellUses, stateToUse, useCell } from "./use-cell.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
@@ -88,9 +90,6 @@ const IDLE_PASSES = 2;
  * several block reads; the mine process throttles its rescan the same way.
  */
 const REFRESH_MS = 250;
-
-/** The states of a cell that still asks for a block of its own from the bot (not given up, not one only digging serves). */
-const OWED_KINDS: ReadonlySet<BuildCellState["kind"]> = new Set(["placeable", "unsupported", "not_carried", "would_enclose", "occupied"]);
 
 export interface BuildRequest {
   readonly cells: readonly BuildCell[];
@@ -146,6 +145,8 @@ export interface PlacedScaffold {
 export class BuildProgress {
   placed = 0;
   dug = 0;
+  /** Blocks opened or closed by hand: for the idle count and the one-use bound, never a credit for the audit. */
+  readonly uses = new CellUses();
   passes = 0;
   readonly refused = new Map<number, { readonly reason: string; readonly cause: RefusalCause; readonly stamp?: string }>();
   readonly scaffold = new Map<number, PlacedScaffold>();
@@ -211,7 +212,7 @@ export class BuildTargeting {
 
   /** Work done or given up on, whose standing still across passes means the run is idle. */
   get workDone(): number {
-    return this.progress.placed + this.progress.dug + this.progress.refused.size;
+    return this.progress.placed + this.progress.dug + this.progress.uses.landed.size + this.progress.refused.size;
   }
 
   refuse(cell: BuildCell, reason: string, cause: RefusalCause): void {
@@ -261,7 +262,7 @@ export class BuildTargeting {
     for (const cell of this.request.cells) {
       if (digsClear(cell)) continue;
       const block = bot.blockAt(asVec3(cell.position));
-      if (block === null || !(holdsCell(block, cell) || singleOfDouble(block, cell))) continue;
+      if (block === null || !(holdsCell(block, cell) || singleOfDouble(block, cell) || holdsButOpen(block, cell))) continue;
       this.protectedCells.add(keyOf(cell.position));
       if (obstructs(bot, block)) this.#obstructingCells.add(keyOf(cell.position));
     }
@@ -283,13 +284,13 @@ export class BuildTargeting {
     const block = this.bot.blockAt(position);
     if (block === null) return { kind: "unloaded" };
     if (holdsCell(block, cell) || (digsClear(cell) && isAir(block))) return { kind: "correct" };
-    if (unplaceableStateOf(cell) !== null) return { kind: "refused", cause: "policy", reason: unplaceableStateOf(cell)! };
     const refused = this.progress.refused.get(keyOf(cell.position));
     if (refused !== undefined && (refused.stamp === undefined || refused.stamp === routeStamp())) {
       return { kind: "refused", cause: refused.cause, reason: refused.reason };
     }
     // A cell asked to be air can only be dug clear, so asking is allowing.
     if (digsClear(cell)) return { kind: "diggable", holds: block.name };
+    if (holdsButOpen(block, cell)) return stateToUse(this.progress.uses, keyOf(cell.position));
     if (!singleOfDouble(block, cell) && !isReplaceableForPlacement(block, this.bot.version)) {
       return this.request.removeWrongBlocks
         ? this.unlessHingeHeld(cell, { kind: "diggable", holds: described(block, cell) })
@@ -343,16 +344,13 @@ export class BuildTargeting {
 
   /**
    * The cells worth going to, lowest first and nearest on a tie, so a wall
-   * rises from its supports: those placeable or diggable now, and those not
-   * loaded yet, which become one or the other once the bot is near them.
+   * rises from its supports: those placeable, usable or diggable now, and those
+   * not loaded yet, which become one of these once the bot is near them.
    */
   targets(): readonly BuildCell[] {
     const from = this.bot.entity.position;
     return this.request.cells
-      .filter((cell) => {
-        const kind = this.stateOf(cell).kind;
-        return kind === "placeable" || kind === "diggable" || kind === "unloaded";
-      })
+      .filter((cell) => TARGET_KINDS.has(this.stateOf(cell).kind))
       .sort(
         (left, right) =>
           (this.highestFirst ? right.position.y - left.position.y : left.position.y - right.position.y) ||
@@ -509,36 +507,14 @@ async function workInReach(
     else if (state.kind === "placeable") {
       // The body moved off before the click: where it stands now is for the caller's next look (the route), not this loop's.
       if (!(await placeCell(bot, request, targeting, target, state, signal))) return worked;
+    } else if (state.kind === "usable") {
+      if (!(await useCell(bot, targeting, target, signal))) return worked;
     } else {
       // A cell within reach that still reads as unloaded is nothing to work on.
       return worked;
     }
     worked = true;
     targeting.refresh();
-  }
-}
-
-/**
- * Break what blocks a cell. A reflex that aborts the attempt after the block came out still gets the dig counted
- * (spec 2026-10-18 R2: progress is kept before an abort can throw), or the resumed attempt would report less than it did.
- */
-async function digCell(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  movements: MovementPolicy,
-  target: BuildCell,
-  holds: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const heldBefore = bot.blockAt(asVec3(target.position))?.name;
-  try {
-    const dug = await request.breakInPlace({ movements, position: target.position, signal });
-    if (dug.status === "broken") targeting.progress.dug += 1;
-    else targeting.refuse(target, `${holds} there could not be cleared: ${dug.reason}`, dug.cause === "policy" ? "policy" : "placement");
-  } catch (error) {
-    if (bot.blockAt(asVec3(target.position))?.name !== heldBefore) targeting.progress.dug += 1;
-    throw error;
   }
 }
 

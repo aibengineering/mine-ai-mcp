@@ -12,12 +12,20 @@ import { forcedHinge, hingeNeighbours, hingeSideOffset, isDoorBlock } from "../.
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 /**
- * The named limit of a cell asking a state placement cannot give yet (an open or closed door, trapdoor or gate: its use
- * is a later task), or null. Refused before any dig or placement, so no block is placed wrong and then dug again.
+ * The cell without its ask to stand open or closed, which no placement gives: a block is put down as it comes (closed,
+ * unless powered: contract check `door-hinge-and-use` V3) and then used.
  */
-export function unplaceableStateOf(cell: BuildCell): string | null {
-  if (cell.open !== undefined) return `placing a ${cell.blockName} open or closed is not supported yet`;
-  return null;
+export function withoutOpen(cell: BuildCell): BuildCell {
+  const { open: _used, ...rest } = cell;
+  return rest;
+}
+
+/**
+ * Whether `block` is what the cell asks in every state but `open`: the build uses it by hand, never digs it, and its
+ * routes keep it as they keep a correct cell (spec D1, D4).
+ */
+export function holdsButOpen(block: WorldBlock, cell: BuildCell): boolean {
+  return !holdsCell(block, cell) && holdsCell(block, withoutOpen(cell));
 }
 
 /** Whether `cell` asks `double` of a block that can be one: its registry `type` lists it (a slab; a chest's does not). */
@@ -133,6 +141,8 @@ export type BuildCellState =
   | { readonly kind: "correct" }
   /** Empty enough, something solid beside it, its block carried, and safe to fill. */
   | { readonly kind: "placeable"; readonly support: WorldBlock; readonly face: Vec3 }
+  /** Holds its block in every asked state but open or closed: a use by hand gives it. */
+  | { readonly kind: "usable" }
   /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
   | { readonly kind: "diggable"; readonly holds: string }
   /** Holds another block, and the request leaves such cells alone. */
@@ -148,6 +158,12 @@ export type BuildCellState =
   | { readonly kind: "occupied" }
   /** A failed placement, dig or route whose refusal still applies. */
   | { readonly kind: "refused"; readonly reason: string; readonly cause: RefusalCause };
+
+/** The states of a cell that still asks for a block of its own from the bot (not given up, not one only digging serves). */
+export const OWED_KINDS: ReadonlySet<BuildCellState["kind"]> = new Set(["placeable", "usable", "unsupported", "not_carried", "would_enclose", "occupied"]);
+
+/** The states of a cell the build goes to: workable now, or not loaded yet, which becomes one of these once the bot is near. */
+export const TARGET_KINDS: ReadonlySet<BuildCellState["kind"]> = new Set(["placeable", "usable", "diggable", "unloaded"]);
 
 /**
  * Whether placing against this face (pointing from the support into the cell) can give the cell its asked states

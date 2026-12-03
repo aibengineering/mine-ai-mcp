@@ -429,19 +429,6 @@ test("a route that cannot reach a cell refuses that cell and carries on with the
   assert.ok(kinds(result).includes("correct"));
 });
 
-test("a cell asked open or closed is refused with its named limit, never placed or dug", async () => {
-  const { bot, physics, placements } = structureWorld();
-  const result = await build(bot, {
-    ...physics,
-    cells: [{ position: { x: 10, y: 64, z: 0 }, blockName: "oak_trapdoor", open: true }],
-    removeWrongBlocks: true,
-  });
-  assert.deepEqual(kinds(result), ["refused"]);
-  const state = result.cells[0]!.state;
-  assert.ok(state.kind === "refused" && state.reason.includes("open or closed") && state.reason.includes("not supported yet"), JSON.stringify(state));
-  assert.equal(placements.length, 0);
-});
-
 test("keptWith reads both sets live", () => {
   const live = new Set([1]);
   const kept = new Set([2]);

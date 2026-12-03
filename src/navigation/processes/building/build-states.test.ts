@@ -6,7 +6,9 @@ import { beginBuildStructure, buildStructure } from "../../../actions/build-stru
 import { parseBuildStructureRequest } from "../../../actions/build-structure/contract.js";
 import { blockUpdateEventOf, createFakeBot, createFakeClock, type FakeCell } from "../../../test-support/fake-bot/index.js";
 import { listenerCounts } from "../../../test-support/fake-bot/listener-counts.js";
-import { packKey } from "../../index.js";
+import { createMovementPolicy } from "../../movements/policy.js";
+import { createNavigationRuntime } from "../../runtime.js";
+import { exactBlockGoal, packKey } from "../../index.js";
 import { placeBlock } from "../../../world/placement.js";
 import { forcedHinge } from "../../../world/door-hinge.js";
 import { faceFits, hingeClick } from "./build-cell.js";
@@ -29,14 +31,17 @@ function doorCell(hinge?: "left" | "right"): BuildCell {
 }
 
 /** A bot on the stone floor whose placements go to the fake server through the real `placeBlock`; every cell is in reach. */
-function serverWorld(cells: Record<string, FakeCell>, ticksPerSecond = 20, carriedItems: Record<string, number> = { oak_door: 2, stone: 4 }) {
+function serverWorld(cells: Record<string, FakeCell>, ticksPerSecond = 20, carriedItems: Record<string, number> = { oak_door: 2, stone: 4 }, lagMs = 0) {
   const clock = createFakeClock({ mode: "mocked" });
   const harness = createFakeBot({
     clock,
+    lagMs,
     server: { ticksPerSecond },
     position: new Vec3(0.5, 64, 0.5),
     cells,
     carried: carriedItems,
+    // Contract check `door-hinge-and-use` V3 measured an iron trapdoor shut by hand; no other block is named.
+    opensByHand: (name) => name !== "iron_trapdoor",
   });
   const physics = {
     canSeeDig: () => true,
@@ -484,4 +489,298 @@ test("a double cell takes every face into it; a top stair is still clicked high 
   const result = await world.run([stairs]);
   assert.equal(result.status, "complete", JSON.stringify(result.cells));
   assert.deepEqual(world.clicks().map((click) => [click.direction, click.cursorX, click.cursorY, click.cursorZ]), [[4, 0, 0.75, 0.5]]);
+});
+
+// Open and closed. Contract check `door-hinge-and-use` (1.21.4): a use by hand toggles `open` (both halves of a door).
+
+const trapdoorCell = (name = "oak_trapdoor", open = false): FakeCell => ({ name, properties: { facing: "north", half: "bottom", open, powered: false, waterlogged: false } });
+const TRAPDOOR: BuildCell = { position: { x: AT.x, y: AT.y, z: AT.z }, blockName: "oak_trapdoor", open: true };
+const IRON_TRAPDOOR: BuildCell = { ...TRAPDOOR, blockName: "iron_trapdoor" };
+const WALL_CELL: BuildCell = { position: { x: 0, y: 64, z: 2 }, blockName: "stone" };
+const openAt = (world: ReturnType<typeof serverWorld>, cell: Vec3 = AT) => world.world.blockAt(cell)?.getProperties().open;
+const states = (result: { cells: readonly { state: unknown }[] }) => result.cells.map(({ state }) => state);
+const refusedFor = (reason: string) => ({ kind: "refused", cause: "placement", reason });
+
+/** Each use the server read: a click on the block's own cell. */
+function usesOf(world: ReturnType<typeof serverWorld>, cell: Vec3 = AT) {
+  const uses: Vec3[] = [];
+  world.server.onPacket("block_place", (data) => {
+    const { location } = data as { location: Vec3 };
+    if (location.equals(cell)) uses.push(location);
+  });
+  return uses;
+}
+
+/** Turn both halves of the door at `AT`, as another player's use does. */
+function openDoorByHand(world: ReturnType<typeof serverWorld>) {
+  for (const cell of [AT, AT.offset(0, 1, 0)]) {
+    world.world.setCell(cell, { name: "oak_door", properties: { ...world.world.blockAt(cell)!.getProperties(), open: true } });
+  }
+}
+
+test("a trapdoor asked open is placed closed and then used once, correct as the server answers, at 20 and 10 tps", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const world = serverWorld({}, ticksPerSecond, { oak_trapdoor: 1 });
+    const progress = new BuildProgress();
+    const result = await world.run([TRAPDOOR], {}, progress);
+    assert.equal(result.status, "complete", `${ticksPerSecond} tps: ${JSON.stringify(result.cells)}`);
+    assert.deepEqual([result.placed, progress.uses.landed.size, openAt(world), world.clicks().length], [1, 1, true, 2], `${ticksPerSecond} tps`);
+  }
+});
+
+test("a door asked open has both halves opened; an open door asked closed is used once and closed", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const world = serverWorld({}, ticksPerSecond, { oak_door: 1 });
+    const result = await world.run([{ ...doorCell(), open: true }]);
+    assert.equal(result.status, "complete", JSON.stringify(result.cells));
+    assert.deepEqual([openAt(world), openAt(world, AT.offset(0, 1, 0))], [true, true], `${ticksPerSecond} tps`);
+
+    const uses = usesOf(world);
+    const closed = await world.run([{ ...doorCell(), open: false }]);
+    assert.equal(closed.status, "complete", JSON.stringify(closed.cells));
+    assert.deepEqual([openAt(world), openAt(world, AT.offset(0, 1, 0)), uses.length, closed.placed], [false, false, 1, 0], `${ticksPerSecond} tps`);
+  }
+});
+
+/** Contract check V6: a south-facing gate opened from its south side, where the bot stands, turns north. */
+const GATE_AT = new Vec3(0, 64, -2);
+
+/** A use that cannot give the state: the cells asked (the refused one first), the reason, the clicks on it and its end. */
+const REFUSED_USES: readonly {
+  label: string;
+  cells?: Record<string, FakeCell>;
+  carried: Record<string, number>;
+  asks: readonly BuildCell[];
+  rates?: readonly number[];
+  reason: string;
+  uses: number;
+  end: Record<string, unknown>;
+}[] = [
+  {
+    label: "a block that does not open by hand", carried: { iron_trapdoor: 1, stone: 1 }, asks: [IRON_TRAPDOOR, WALL_CELL], rates: [20, 10],
+    reason: "lasting: using it by hand left it closed; this block does not open by hand", uses: 1, end: { open: false },
+  },
+  {
+    label: "one that does not close by hand", cells: { [AT_KEY]: trapdoorCell("iron_trapdoor", true) }, carried: {}, asks: [{ ...IRON_TRAPDOOR, open: false }],
+    reason: "lasting: using it by hand left it open; this block does not open by hand", uses: 1, end: { open: true },
+  },
+  {
+    label: "a barrel", carried: { barrel: 1 }, asks: [{ ...TRAPDOOR, blockName: "barrel" }], rates: [20, 10],
+    reason: "lasting: using it opens a window, not the block", uses: 1, end: { open: false },
+  },
+  {
+    label: "a gate the opening turns round", cells: { "0,64,-2": { name: "oak_fence_gate", properties: { facing: "south", in_wall: false, open: false, powered: false } } },
+    carried: {}, asks: [{ position: { x: GATE_AT.x, y: GATE_AT.y, z: GATE_AT.z }, blockName: "oak_fence_gate", facing: "south", open: true }],
+    reason: "opening it from this side turns it north; it keeps its facing when opened from its north side; it now stands open facing north: stand on its north side and send the structure again with remove_wrong_blocks true",
+    uses: 1, end: { facing: "north", open: true },
+  },
+  {
+    label: "a full inventory", cells: { [AT_KEY]: trapdoorCell() }, carried: { stone: 64 * 36 }, asks: [TRAPDOOR],
+    reason: "no free slot to use it with an empty hand", uses: 0, end: { open: false },
+  },
+];
+
+test("a use that cannot give the state refuses its cell with what the server did, once in the run, the other cells built", async () => {
+  for (const { label, cells = {}, carried, asks, rates = [20], reason, uses, end } of REFUSED_USES) {
+    for (const ticksPerSecond of rates) {
+      const at = new Vec3(asks[0]!.position.x, asks[0]!.position.y, asks[0]!.position.z);
+      const world = serverWorld(cells, ticksPerSecond, carried);
+      const clicked = usesOf(world, at);
+      const progress = new BuildProgress();
+      const result = await world.run(asks, {}, progress);
+      const named = `${label}, ${ticksPerSecond} tps`;
+      assert.deepEqual(states(result), [refusedFor(reason), ...asks.slice(1).map(() => ({ kind: "correct" }))], named);
+      const properties = world.world.blockAt(at)!.getProperties() as Record<string, unknown>;
+      assert.deepEqual(Object.fromEntries(Object.keys(end).map((key) => [key, properties[key]])), end, named);
+      assert.deepEqual([clicked.length, progress.uses.landed.size, world.bot.currentWindow, world.windows.openWindowId], [uses, 0, null, null], named);
+      for (const [name, count] of Object.entries(carried)) if (uses === 0) assert.equal(world.carried(name), count, `${named}: nothing tossed`);
+    }
+  }
+});
+
+test("a use with a block in hand puts it away first: nothing is placed on the shut trapdoor, and the next placement equips it again", async () => {
+  const world = serverWorld({ [AT_KEY]: trapdoorCell("iron_trapdoor") }, 20, { stone: 2 });
+  assert.equal(world.bot.heldItem?.name, "stone");
+  const uses = usesOf(world);
+  const result = await world.run([IRON_TRAPDOOR, WALL_CELL]);
+  assert.deepEqual(result.cells.map(({ state }) => state.kind), ["refused", "correct"]);
+  assert.equal(uses.length, 1);
+  assert.equal(world.world.blockAt(AT.offset(0, 1, 0))?.name, "air");
+  assert.deepEqual([world.carried("stone"), world.world.blockAt(new Vec3(0, 64, 2))?.name], [1, "stone"]);
+});
+
+test("the next call the gate refusal asks for, from the side it names, ends with the gate as asked", async () => {
+  // North-facing: the fake places a gate in its default state, which is the facing this cell asks.
+  const at = new Vec3(0, 64, 2);
+  const world = serverWorld({ "0,64,2": { name: "oak_fence_gate", properties: { facing: "north", in_wall: false, open: false, powered: false } } }, 20, { oak_fence_gate: 1 });
+  const gate: BuildCell = { position: { x: at.x, y: at.y, z: at.z }, blockName: "oak_fence_gate", facing: "north", open: true };
+  const refused = await world.run([gate]);
+  assert.match(JSON.stringify(refused.cells), /stand on its south side and send the structure again with remove_wrong_blocks true/);
+  world.bot.entity.position = new Vec3(0.5, 64, 4.5);
+  const again = await world.run([gate], { removeWrongBlocks: true, breakInPlace: diggingIn(world).breakInPlace });
+  assert.equal(again.status, "complete", JSON.stringify(again.cells));
+  assert.deepEqual([world.world.blockAt(at)?.getProperties().facing, openAt(world, at)], ["north", true]);
+});
+
+const SET_BACK = "it was used and something set it back (a route through it, another cell of this request, or someone else); send the same structure again once nothing else moves it";
+
+test("two halves of one door asked open and closed end the run: a block is used once a request", async () => {
+  const world = serverWorld({}, 20, { oak_door: 1 });
+  const upper: BuildCell = { position: { x: AT.x, y: AT.y + 1, z: AT.z }, blockName: "oak_door", open: false };
+  const result = await world.run([{ ...doorCell(), open: true }, upper]);
+  assert.deepEqual(states(result), [refusedFor(SET_BACK), { kind: "correct" }]);
+  assert.equal(world.clicks().length, 3);
+});
+
+test("a door asked closed that the route must pass is closed once, then refused as set back: the run ends", async () => {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = 0; x <= 4; x += 1) {
+    for (let z = 0; z <= 4; z += 1) {
+      for (let y = 64; y <= 66; y += 1) if ((x === 0 || x === 4 || z === 0 || z === 4) && !(x === 2 && z === 0 && y < 66)) cells[`${x},${y},${z}`] = "bedrock";
+    }
+  }
+  const half = (which: string): FakeCell => ({ name: "oak_door", properties: { facing: "south", half: which, hinge: "left", open: false, powered: false } });
+  cells["2,64,0"] = half("lower");
+  cells["2,65,0"] = half("upper");
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(2.5, 64, 2.5), cells, carried: { stone: 1 } });
+  await using navigation = createNavigationRuntime(bot);
+  const progress = new BuildProgress();
+  const result = await clock.settle(build(bot, {
+    canSeeDig: () => true,
+    movements: () => createMovementPolicy(),
+    route: navigation.navigate,
+    breakInPlace: async () => ({ status: "failed", reason: "these tests dig nothing", cause: "policy" }) as Awaited<ReturnType<BuildRequest["breakInPlace"]>>,
+    place: (placement) => placeBlock(bot, placement),
+    cells: [{ position: { x: 2, y: 64, z: 0 }, blockName: "oak_door", open: false }, { position: { x: 2, y: 64, z: -9 }, blockName: "stone" }],
+    removeWrongBlocks: false,
+  }, false, progress), 120_000);
+  assert.ok(result.status === "complete" || result.status === "stopped", JSON.stringify(result));
+  assert.ok(progress.uses.landed.size <= 1);
+});
+
+test("a resume before the server answered a use waits for that answer and never clicks twice; a stopped clock refuses it", async () => {
+  for (const [ticksPerSecond, answers] of [[20, true], [10, true], [20, false]] as const) {
+    // A round trip of one second: within what the world age can wait for.
+    const world = serverWorld({ [AT_KEY]: trapdoorCell() }, ticksPerSecond, {}, 500);
+    const controller = new AbortController();
+    const progress = new BuildProgress();
+    const request = { ...world.physics, cells: [TRAPDOOR], removeWrongBlocks: false };
+    using _timers = world.clock.install();
+    world.server.onPacket("block_place", () => {
+      if (!answers) world.server.stop();
+      world.clock.after(1, () => controller.abort(new Error("cancelled")));
+    });
+    const cancelled = build(world.bot, { ...request, signal: controller.signal }, false, progress);
+    await assert.rejects(world.clock.settle(cancelled, 10_000), /cancelled/);
+    const resumed = await world.clock.settle(build(world.bot, request, false, progress), 40_000);
+    if (answers) {
+      await world.clock.advance(5_000);
+      assert.deepEqual([resumed.status, openAt(world), world.clicks().length, progress.uses.landed.size], ["complete", true, 1, 1], `${ticksPerSecond} tps`);
+    } else {
+      assert.deepEqual([states(resumed), world.clicks().length], [[refusedFor("the server's clock stopped, so the use was not confirmed; wait for the server to resume before building this again")], 1]);
+    }
+  }
+});
+
+/** A wall of stone across z = 0, three high, with a doorway two high at `AT`. */
+function wallWithGap(): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = -5; x <= 9; x += 1) {
+    for (let y = 64; y <= 66; y += 1) if (x !== AT.x || y === 66) cells[`${x},${y},0`] = "stone";
+  }
+  return cells;
+}
+
+test("a door opened after the call is closed by the next one; a door already as asked is not used", async () => {
+  const world = serverWorld({}, 20, { oak_door: 1 });
+  const closed: BuildCell = { ...doorCell(), open: false };
+  assert.equal((await world.run([closed])).status, "complete");
+  assert.equal(world.clicks().length, 1, "a door placed closed needs no use");
+
+  openDoorByHand(world);
+  // A cell that does not ask open takes the door as it finds it.
+  assert.deepEqual([states(await world.run([doorCell()])), world.clicks().length], [[{ kind: "correct" }], 1]);
+  const again = await world.run([closed]);
+  assert.equal(again.status, "complete", JSON.stringify(again.cells));
+  assert.deepEqual([openAt(world), world.clicks().length], [false, 2]);
+
+  for (const clicks of [3, 3]) {
+    assert.equal((await world.run([{ ...doorCell(), open: true }])).status, "complete");
+    assert.deepEqual([openAt(world), world.clicks().length], [true, clicks]);
+  }
+});
+
+test("from a door the build left open, the next navigate walks through the doorway", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, world } = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(2.5, 64, 2.5), cells: wallWithGap(), carried: { oak_door: 1 } });
+  const built = await clock.settle(build(bot, {
+    canSeeDig: () => true,
+    movements: () => ({}) as never,
+    route: async () => ({ status: "stopped", reason: "no walk", elapsedMs: 0 }),
+    breakInPlace: async () => ({ status: "failed", reason: "these tests dig nothing", cause: "policy" }) as Awaited<ReturnType<BuildRequest["breakInPlace"]>>,
+    place: (placement) => placeBlock(bot, placement),
+    cells: [{ ...doorCell(), open: true }],
+    removeWrongBlocks: false,
+  }), 30_000);
+  assert.equal(built.status, "complete", JSON.stringify(built.cells));
+  await using navigation = createNavigationRuntime(bot);
+  /** The x of the cells the body was in while in the wall's plane: the doorway's, never a way round the wall. */
+  const crossedAt = new Set<number>();
+  bot.on("physicsTick", () => {
+    if (Math.floor(bot.entity.position.z) === 0) crossedAt.add(Math.floor(bot.entity.position.x));
+  });
+  const walked = await clock.settle(navigation.navigate({ movements: createMovementPolicy(), goal: exactBlockGoal({ x: 2, y: 64, z: -2 }) }), 30_000);
+  assert.equal(walked.status, "completed", JSON.stringify(walked));
+  assert.deepEqual([...crossedAt], [AT.x]);
+  assert.deepEqual([world.blockAt(new Vec3(1, 64, 0))?.name, world.blockAt(new Vec3(3, 64, 0))?.name], ["stone", "stone"]);
+});
+
+test("a block waiting to be used is kept by the routes, and a run that ends first counts nothing missing for it", async () => {
+  const world = serverWorld({ [AT_KEY]: trapdoorCell() }, 20, {});
+  const targeting = new BuildTargeting(world.bot, { ...world.physics, cells: [TRAPDOOR], removeWrongBlocks: true });
+  targeting.refresh();
+  assert.deepEqual([targeting.stateOf(TRAPDOOR).kind, targeting.protectedCells.has(packKey(2, 64, 0))], ["usable", true]);
+
+  // The routes arrive and work nothing: the run ends with the trapdoor, out of reach, still to use.
+  world.world.setCell(new Vec3(20, 64, 0), trapdoorCell());
+  using _timers = world.clock.install();
+  const physics = { ...world.physics, route: async () => ({ status: "completed" as const, elapsedMs: 0 }) };
+  const request = parseBuildStructureRequest({ blocks: [{ x: 20, y: 64, z: 0, block_name: "oak_trapdoor", open: true }] });
+  const { structure } = await world.clock.settle(buildStructure(world.bot, request, {}, physics), 30_000);
+  assert.deepEqual([structure!.left.map((group) => group.reason), structure!.missing], [["not_reached"], []]);
+
+  // Out of reach from the ground and nothing to stand on: the stop names the missing scaffold, as for a block to place.
+  world.world.setCell(new Vec3(2, 75, 0), trapdoorCell());
+  const high = parseBuildStructureRequest({ blocks: [{ x: 2, y: 75, z: 0, block_name: "oak_trapdoor", open: true }] });
+  const result = await world.clock.settle(buildStructure(world.bot, high, {}, physics), 30_000);
+  assert.match(result.status === "succeeded" ? "" : result.error, /no scaffold block carried to stand on/);
+});
+
+test("a cancel during a use counts it only if it landed; the next run reads the block and never uses it twice", async () => {
+  for (const moment of ["before the server answers", "after the answer"] as const) {
+    const world = serverWorld({ [AT_KEY]: trapdoorCell() }, 20, {});
+    const controller = new AbortController();
+    const progress = new BuildProgress();
+    const request = { ...world.physics, cells: [TRAPDOOR], removeWrongBlocks: false };
+    using _timers = world.clock.install();
+    if (moment === "after the answer") {
+      world.bot.once(blockUpdateEventOf(AT) as "blockUpdate:(x, y, z)", () => controller.abort(new Error("cancelled")));
+    } else {
+      world.server.stop();
+      world.server.onPacket("block_place", () => void world.clock.after(500, () => controller.abort(new Error("cancelled"))));
+    }
+    const cancelled = build(world.bot, { ...request, signal: controller.signal }, false, progress);
+    await assert.rejects(world.clock.settle(cancelled, 5_000), /cancelled/, moment);
+    const counted = moment === "after the answer" ? 1 : 0;
+    assert.equal(progress.uses.landed.size, counted, moment);
+    world.server.resume();
+    await world.clock.advance(1_000);
+    assert.equal(world.clock.pendingGlobalTimers(), 0, moment);
+    const resumed = await world.clock.settle(build(world.bot, request, false, progress), 5_000);
+    // A use that landed unseen is credited by no one: the resumed run only reads the cell as correct.
+    assert.deepEqual([resumed.status, openAt(world), world.clicks().length, progress.uses.landed.size], ["complete", true, 1, counted], moment);
+  }
 });
