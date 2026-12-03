@@ -11,7 +11,7 @@ import { withPeerAreas } from "../protected-areas.ts";
 import type { BotSnapshot, FoundBlock, Position, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve } from "../walks.ts";
+import { houseReserve, openedClauses } from "../walks.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 /**
@@ -168,17 +168,26 @@ interface ExploreWalk extends ExploreWay {
   readonly houseKeep: WalkKeep;
 }
 
-/** An explore leg's walk with the house's blocks kept (`keep`), walked once more by the one retry rule when that leaves no path. */
-function exploreWalk(context: SkillContext, input: Record<string, unknown>, why: string, keep: WalkKeep): Promise<ActOutcome> {
-  return walkRelaxing(context, keep, [], (kept) => context.body.act("navigate", { ...input, ...walkKeepInput(kept) }, why, { signal: context.signal }), isNoPath);
+/**
+ * An explore leg's walk with the house's blocks kept (`keep`), walked once more by the one retry rule when that leaves no path.
+ * Every walk sent adds the areas it opened to `opened`, the first one too (the retry drops its result).
+ */
+function exploreWalk(context: SkillContext, input: Record<string, unknown>, why: string, keep: WalkKeep, opened: Set<string>): Promise<ActOutcome> {
+  return walkRelaxing(context, keep, [], async (kept) => {
+    const outcome = await context.body.act("navigate", { ...input, ...walkKeepInput(kept) }, why, { signal: context.signal });
+    for (const clause of openedClauses(outcome)) opened.add(clause);
+    return outcome;
+  }, isNoPath);
 }
 
-/** Where a walk ended, why it stopped early (null: it went its whole way), and the block or creature it found. */
+/** Where a walk ended, why it stopped early (null: it went its whole way), the block or creature it found, and the areas its legs opened. */
 interface Walked {
   readonly here: Position;
   readonly stop: string | null;
   readonly found?: FreeBlocks;
   readonly sighted?: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position };
+  /** The "; opened <area> to leave it" clauses of the legs, in leg order, each area once. */
+  readonly opened: readonly string[];
 }
 
 /** One leg's length and target from `here`, shortened toward the shore over water without a boat, run to the far side with one; with the water ahead. */
@@ -221,6 +230,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
   let stop: string | null = null;
   let found: FreeBlocks | undefined;
   let sighted: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position } | undefined;
+  const opened = new Set<string>();
   for (let walked = 0; walked < total;) {
     const { leg, target, water } = await nextLeg(context, walk, here, total - walked);
     if (!boat && water !== null && water.share > MOSTLY_WATER) {
@@ -233,7 +243,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     }
     // Caves under the ground and trees over it make the column ambiguous: the walk is to the ground nearest her own
     // height (live 2026-10-04: "observed standable feet heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy).
-    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), range: 4 }, why, houseKeep);
+    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), range: 4 }, why, houseKeep, opened);
     if (context.signal.aborted) return { status: "stopped" };
     const before = here;
     const after = await context.runtime.status();
@@ -261,11 +271,11 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       }
     }
   }
-  return { here, stop, found, sighted };
+  return { here, stop, found, sighted, opened: [...opened] };
 }
 
 /** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */
-async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creature: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted }: Walked): Promise<SkillResult> {
+async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creature: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, opened }: Walked): Promise<SkillResult> {
   const { start, creature, block, knownBefore } = looked;
   const crossed = await context.runtime.waterAlong(start, here).catch(() => null);
   const parts = [
@@ -286,8 +296,9 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,
   // even when the block is in sight farther off (live 2026-10-07: "done" after 0 blocks, forty times).
-  if (stop === null || found !== undefined || sighted !== undefined) return { status: "done", detail: `explored ${step.toward}: ${parts.join("; ")}` };
-  return { status: "failed", detail: `exploring ${step.toward} stopped (${stop}): ${parts.join("; ")}` };
+  const openedText = opened.join("");
+  if (stop === null || found !== undefined || sighted !== undefined) return { status: "done", detail: `explored ${step.toward}: ${parts.join("; ")}${openedText}` };
+  return { status: "failed", detail: `exploring ${step.toward} stopped (${stop}): ${parts.join("; ")}${openedText}` };
 }
 
 /** How many of the nearest blocks of a name are looked through for one outside every protected area. */
