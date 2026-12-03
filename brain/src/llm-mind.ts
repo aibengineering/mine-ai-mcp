@@ -261,10 +261,10 @@ export class LlmMind implements Mind {
           if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`);
         }
         // A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
-        // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains, the inventory changed).
+        // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains). Not after a part of a job.
         const label = describeStep(step.data);
         const last = input.steps.at(-1);
-        if (last !== undefined && last.outcome === "done" && last.step === label && !this.resent(input).has(label)) {
+        if (last !== undefined && last.outcome === "done" && last.goesOn === undefined && last.step === label && !this.resent(input).has(label)) {
           this.resent(input).add(label);
           throw new SendBack(`"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`);
         }

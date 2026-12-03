@@ -34,6 +34,22 @@ test("a drop that worked is never counted as gaining, whatever the inventory did
   assert.equal(verdictOf(stateAfter([drop, drop, drop], ["a:9", "a:5", "a:9"]), "drop_item"), "drop 4 dirt changed nothing 3 times in a row: dropped 4 dirt");
 });
 
+test("one job done part by part with the same step is no stuck step; a part named twice or not named ends it", () => {
+  // One build step per stage: each record is that step done, `part` what it names as still the same job.
+  const records = (...parts: (string | undefined)[]) => parts.map((part, index): StepRecord => ({ ...done("build house", `did part ${index}`), ...(part !== undefined && { goesOn: part }) }));
+  const stuck = "the same step (build house) was done 3 times in a row and the objective is not reached";
+  const verdict = (...parts: (string | undefined)[]) => verdictOf(stateAfter(records(...parts)), "build");
+  assert.equal(verdict("a", "b", "c"), null);
+  assert.equal(verdict("a", "b", undefined), null, "the newest is the finish");
+  assert.equal(verdict("a", undefined, undefined), stuck);
+  assert.equal(verdict(undefined, "b", "c"), stuck, "the oldest of the three did not go on");
+  assert.equal(verdict("a", undefined, "c"), stuck, "the middle one did not go on");
+  assert.equal(verdict("a", "b", "a"), stuck, "the part named twice");
+  assert.equal(verdict("a", "a", "b"), stuck, "the part named twice");
+  const same = { ...done("build house", "did the same"), goesOn: "a" };
+  assert.equal(verdictOf(stateAfter([same, same, same]), "build"), "build house changed nothing 3 times in a row: did the same");
+});
+
 test("a failure or another step in between breaks the in-a-row count of the same step", () => {
   const collect = done("collect 16 dirt", "collected 16 dirt");
   const sand = done("collect 16 sand", "collected 16 sand");

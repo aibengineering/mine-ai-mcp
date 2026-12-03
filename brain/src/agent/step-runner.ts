@@ -242,7 +242,7 @@ export class StepRunner {
         ? { step: label, outcome: "failed", detail: stalled }
         : result.status === "stopped"
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
-          : { step: label, outcome: result.status, detail: result.detail };
+          : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.site !== undefined && { site: result.site }) };
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     const owed = this.host.relations?.trades.owed() ?? [];
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) record = { ...record, detail: `${record.detail}; ${junkHint(room, new Set([...this.neededFor(room, work), ...heldKinds(owed, room.inventory)]))}` };

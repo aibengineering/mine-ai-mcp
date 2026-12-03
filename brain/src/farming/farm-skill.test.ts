@@ -201,6 +201,23 @@ test("farmland left empty for want of seeds says so, naming the get_items step",
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms }));
   assert.equal(result.status, "done");
   assert.match(result.status === "done" ? result.detail : "", /4 farmland empty because you carry no wheat_seeds: get_items wheat_seeds 4, then farm again to plant them/u);
+  assert.equal(result.status === "done" ? result.goesOn : undefined, "empty 4");
+});
+
+test("only farmland left empty for want of seeds makes a farm go on, a partly tended one too", async () => {
+  const farms: KnownFarm[] = [{ crop: "wheat_seeds", size: 5, centre: { x: 4, y: 63, z: 6 }, madeAt: "t0", tendedAt: "t0", state: { planted: 20, ripe: 0, empty: 4 } }];
+  const tendWith = async (seeds: number, emptyFarmland: number, skipped: boolean) => {
+    const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, ...(seeds > 0 ? [{ name: "wheat_seeds", count: seeds }] : [])]);
+    runtime.tendAfter = { crops: { "wheat age 0": 20 }, emptyFarmland, dryFarmland: 0, water: 1 };
+    if (skipped) runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 3 }] };
+    const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    return result.status === "done" ? { goesOn: result.goesOn, partly: result.detail.includes(", partly: ") } : null;
+  };
+  assert.deepEqual(await tendWith(0, 4, true), { goesOn: "empty 4", partly: true });
+  // The tend plants from what is carried: 30 seeds leave some over a 5x5 plot's 24 cells.
+  assert.deepEqual(await tendWith(30, 4, false), { goesOn: undefined, partly: false }, "seeds left");
+  assert.deepEqual(await tendWith(0, 0, false), { goesOn: undefined, partly: false }, "nothing empty");
 });
 
 test("cells a tend left as they were are counted by reason, not left as a list she never sees", async () => {

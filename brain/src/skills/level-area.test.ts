@@ -6,25 +6,10 @@ import { levelTiles } from "../building/terrain.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { levelBlockers } from "./level-zone.ts";
-import { builds, contextFor, refusedBuild } from "./skill-fixtures.test.ts";
-
-/** A flat world (dirt up to y 63), the bot and Tom at 0.5 64 0.5 with a shovel: every 33 x 33 zone around Tom is level until a test adds a block. */
-function levelingWorld(inventory: readonly { name: string; count: number }[] = [{ name: "wooden_shovel", count: 1 }]): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory, players: [{ username: "Tom", position: { x: 0.5, y: 64, z: 0.5 } }] };
-  return runtime;
-}
+import { applyBuilds, builds, contextFor, levelingWorld, refusedBuild } from "./skill-fixtures.test.ts";
 
 /** Radius 16 around Tom: x and z -16..16, four tiles (x -16..0 and 1..16, z the same); the bot stands in the tile x -16..0, z -16..0. */
 const AROUND_TOM = stepSchema.parse({ skill: "level_area", around: "Tom", radius: 16 });
-
-/** The fake's `build_structure` leaves its world as it was: every cell sent so far is set in it, in order, as the game would; `refused` cells keep their block. */
-function applyBuilds(runtime: FakeRuntime, refused: ReadonlySet<string> = new Set()): void {
-  for (const cell of builds(runtime).flatMap((call) => call.blocks)) {
-    const key = `${cell.x},${cell.y},${cell.z}`;
-    if (!refused.has(key)) runtime.world.set(key, cell.block_name);
-  }
-}
 
 const levelingAreas = (runtime: FakeRuntime) => runtime.areas.filter((area) => area.label.startsWith("leveling "));
 const detailOf = (result: { readonly status: string; readonly detail?: string }) => ("detail" in result ? result.detail : undefined);
@@ -64,7 +49,7 @@ test("level_area levels the nearest tile that moves blocks each step, and says s
   runtime.world.set("-10,64,-10", "dirt");
   runtime.world.set("10,64,10", "dirt");
   const first = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(first, { status: "done", detail: "leveled tile 1 of 4 (x -16..0, z -16..0) of 33x33 at y 64: dug 1, filled 0; 1 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level" });
+  assert.deepEqual(first, { status: "done", detail: "leveled tile 1 of 4 (x -16..0, z -16..0) of 33x33 at y 64: dug 1, filled 0; 1 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level", goesOn: "tile -16,-16" });
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: -10, y: 64, z: -10, block_name: "air" }], "the nearest tile only");
   applyBuilds(runtime);
   const second = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));

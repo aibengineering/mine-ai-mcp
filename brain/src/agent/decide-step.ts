@@ -60,7 +60,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
       // 2026-10-03: "how do I build a house exactly around you without stepping on your feet?" when the logs she
       // needed were all inside her own protected houses).
       const last = work.steps.at(-1);
-      host.finish(work, "failed", last === undefined || last.outcome === "done"
+      host.finish(work, "failed", last === undefined || (last.outcome === "done" && last.goesOn === undefined)
         ? "could not work out what to do next"
         : `could not work out what to do next after this: ${last.step} ${last.outcome}: ${last.detail}`);
     }

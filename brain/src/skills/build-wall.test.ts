@@ -34,7 +34,7 @@ test("a wall with its blocks is built from its start, facing east", async () => 
   const runtime = withWallBlocks();
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const result = await runStep(STEP, contextFor(runtime, { building, requester: "Steve" }));
-  assert.deepEqual(result, { status: "done", detail: DONE });
+  assert.deepEqual(result, { status: "done", detail: DONE, site: "10,64,3" });
   const first = builds(runtime)[0]!.blocks;
   assert.deepEqual(first.filter((cell) => cell.y === 63).map((cell) => `${cell.x},${cell.y},${cell.z}`).sort(), Array.from({ length: 9 }, (_, index) => `10,63,${3 + index}`).sort());
   assert.ok(builds(runtime).flatMap((call) => call.blocks).every((cell) => cell.x === 10 && !cell.block_name.endsWith("_sign")), "one row, no sign block");
@@ -81,7 +81,7 @@ test("a wall stopped part-way is recorded as a wall, and the recalled record goe
   runtime.submitted.length = 0;
   const after = { unfinished: recalled };
   const second = await runStep(STEP, contextFor(runtime, { building: after }));
-  assert.deepEqual(second, { status: "done", detail: DONE });
+  assert.deepEqual(second, { status: "done", detail: DONE, site: "10,64,3" });
   assert.equal(leveled(runtime), false, "its site is not leveled again");
   assert.deepEqual(builds(runtime)[0]!.blocks, refused, "the first call sent is part 1's");
   assert.equal(after.unfinished, null);

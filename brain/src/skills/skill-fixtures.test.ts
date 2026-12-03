@@ -15,6 +15,21 @@ export function builds(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean });
 }
 
+/** A flat world (dirt up to y 63), the bot and Tom at 0.5 64 0.5 with a shovel: every 33 x 33 zone around Tom is level until a test adds a block. */
+export function levelingWorld(inventory: readonly { name: string; count: number }[] = [{ name: "wooden_shovel", count: 1 }]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory, players: [{ username: "Tom", position: { x: 0.5, y: 64, z: 0.5 } }] };
+  return runtime;
+}
+
+/** The fake's `build_structure` leaves its world as it was: every cell sent so far is set in it, in order, as the game would; `refused` cells keep their block. */
+export function applyBuilds(runtime: FakeRuntime, refused: ReadonlySet<string> = new Set()): void {
+  for (const cell of builds(runtime).flatMap((call) => call.blocks)) {
+    const key = `${cell.x},${cell.y},${cell.z}`;
+    if (!refused.has(key)) runtime.world.set(key, cell.block_name);
+  }
+}
+
 /** Enough of Minecraft's recipes for a small medieval house. */
 export const HOUSE_RECIPES = {
   oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] },

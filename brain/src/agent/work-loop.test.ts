@@ -8,6 +8,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
+import { applyBuilds, builds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { say, agentFor, bodyCalls, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
 /**
@@ -804,6 +805,64 @@ test("two bad replies in a row still end the order with \"could not work out wha
   await until(() => runtime.said.length === 2);
   assert.match(chat.requests[1]?.[1]?.content ?? "", /could not work out what to do next/u);
   assert.equal(agent.activity, "idle");
+});
+
+/**
+ * A 33x33 zone around Tom with blocks to dig in three of its four tiles: one `level_area` step levels one tile, so the
+ * job takes that same step three times (plan 2026-11-29-build-engine-stages-order-registry-a2 T14: the third tile ended
+ * the order as failed).
+ */
+function threeTileZone() {
+  const runtime = levelingWorld();
+  for (const cell of ["-10,64,-10", "10,64,-10", "10,64,10"]) runtime.world.set(cell, "dirt");
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  return runtime;
+}
+
+const LEVEL_AROUND_TOM = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+
+/**
+ * Steve orders the zone around Tom leveled, on a mocked clock, the work tier answering `replies`: what the chat tier was
+ * told at the end of the order, and how many times the work tier was asked.
+ */
+async function orderLeveling(runtime: FakeRuntime, replies: readonly (object | string)[], persona: Parameters<typeof agentFor>[2] = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { agent, chat, action, stop } = clockedAgentFor(clock, runtime, persona);
+  try {
+    chat.reply({ say: "On it.", route: "act", request: "level the ground around Tom" }, { say: "That was that." });
+    action.reply(...replies);
+    await settleInSlices(clock, agent.handle(say("Steve", "Ayla, level the ground around Tom")));
+    await untilInSlices(clock, () => runtime.said.length === 2);
+    return { told: chat.requests[1]?.[1]?.content ?? "", asked: action.requests.length };
+  } finally {
+    await stop();
+  }
+}
+
+test("a job that takes the same step once per part runs all its parts with no correction and ends done", async () => {
+  const runtime = threeTileZone();
+  const { told, asked } = await orderLeveling(runtime, [LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, { done: "the zone is level" }]);
+  assert.match(told, /\("level the ground around Tom"\) is done: the zone is level/u);
+  assert.equal(builds(runtime).length, 3, "one leveling step per tile with blocks");
+  assert.equal(asked, 4, "no step was sent back");
+});
+
+test("giving up names the last step's result when it did one part of a job, not when it finished", async () => {
+  const unusable = ["nope", "nope", "nope", "nope", "nope", "nope"];
+  const part = await orderLeveling(threeTileZone(), [LEVEL_AROUND_TOM, ...unusable]);
+  assert.match(part.told, /could not work out what to do next after this: level [^\n]* done: leveled tile 1 of 4 [^\n]*tiles checked/u);
+  // A zone with nothing to dig: its one step says the whole zone is level, and goes on to nothing.
+  const finished = await orderLeveling(levelingWorld(), [LEVEL_AROUND_TOM, ...unusable]);
+  assert.match(finished.told, /could not work out what to do next\./u);
+});
+
+test("a job of ever new parts still ends at maxStepsPerObjective", async () => {
+  const runtime = threeTileZone();
+  const settings = { ...testPersona().settings, maxStepsPerObjective: 2 };
+  const { told } = await orderLeveling(runtime, [LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, LEVEL_AROUND_TOM], { settings });
+  assert.match(told, /still not done after 2 steps/u);
+  assert.equal(builds(runtime).length, 2);
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T7: WSL steps its wall clock (back ~2 s every ~30 s); a duration is read on the

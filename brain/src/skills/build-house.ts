@@ -64,6 +64,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   }
   const shapes = resumed === null ? shapesForMaterials(template, materials) : resumed.shapes ?? {};
   const plan = planTemplate(template, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing)), materials, shapes);
+  const site = `${plan.site.door.x},${plan.site.door.y},${plan.site.door.z}`;
   let replaced = "";
   if (resumed === null) {
     // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
@@ -82,7 +83,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const first = stageCells(plan, plan.stages[0]!);
     const { missing, owedNote } = billShortfall(await billWithSign(context.runtime, plan, billOfMaterials(first)), snapshot.inventory, context.owed?.() ?? []);
     const scaffold = scaffoldNeed(callWorks(plan, plan.stages[0]!, first), plan.site.door.y, snapshot.inventory, snapshot.policy?.scaffoldBlocks, plan.bill.map((entry) => entry.item));
-    if (missing.length > 0 || scaffold !== null) return { status: "failed", detail: missingForStage(plan, 0, what, { missing, owedNote, scaffold }, { fresh: true, newSite: untracked, again }) };
+    if (missing.length > 0 || scaffold !== null) return { status: "failed", detail: missingForStage(plan, 0, what, { missing, owedNote, scaffold }, { fresh: true, newSite: untracked, again }), site };
     replaced = replacedHouseNote(context, unfinished, areas);
   }
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
@@ -101,7 +102,8 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: asker }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
-  return withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), () => buildOnSite(context, { own, resumed, plan, remaining, replaced, identity, again }));
+  const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), () => buildOnSite(context, { own, resumed, plan, remaining, replaced, identity, again }));
+  return result.status === "stopped" ? result : { ...result, site };
 }
 
 /** The unfinished house `build` of `template` goes on with: its own template, with the bot (or the step's place) near its door or inside its house box. */
@@ -341,7 +343,7 @@ async function buildStages(context: SkillContext, run: { plan: HousePlan; what: 
       const shortfall = { missing, owedNote, scaffold };
       return index === start
         ? { status: "failed", detail: missingForStage(plan, index, what, shortfall, { fresh: false, again }) }
-        : { status: "done", detail: stagesBuilt(plan, start, index, shortfall, again) };
+        : { status: "done", goesOn: `stage ${index}`, detail: stagesBuilt(plan, start, index, shortfall, again) };
     }
     // A stage that stands on no scaffold of its own keeps the later stages' scaffold; one that needs its own uses what it has (its check was made alone).
     const reserve = scaffoldReserve(works, plan.site.door.y, status.policy?.scaffoldBlocks, kept).length > 0 || index === plan.stages.length - 1

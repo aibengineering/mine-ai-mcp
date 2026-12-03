@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { TillFacts } from "../farming/site.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -52,6 +53,25 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.deepEqual(runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines, throws ? ["Ayla"] : ["Ayla", "Welcome home"]);
   assert.equal(work.step, null);
   assert.equal(body.onAction, null);
+});
+
+test("a step's record keeps what its result says of the job and the site, and a death, a stall or a stop keeps neither", async () => {
+  const runtime = new FakeRuntime();
+  const { runner } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  const decision = { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } } as const;
+  const part = { status: "done", detail: "stages 1-1 are built", goesOn: "stage 1", site: "0,64,2" } as const;
+  const kept = async (run: Partial<Parameters<StepRunner["recordStep"]>[2]>) => {
+    const record = await runner.recordStep(newWork({ text: "build a house", requester: null, purpose: "building" }), decision,
+      { label: "build house", result: part, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null, ...run }, snapshot);
+    return { goesOn: record?.goesOn, site: record?.site };
+  };
+  const neither = { goesOn: undefined, site: undefined };
+  assert.deepEqual(await kept({}), { goesOn: "stage 1", site: "0,64,2" });
+  assert.deepEqual(await kept({ result: { status: "failed", detail: "missing 1 oak_sign", site: "0,64,2" } }), { goesOn: undefined, site: "0,64,2" });
+  assert.deepEqual(await kept({ died: "you died" }), neither);
+  assert.deepEqual(await kept({ result: { status: "failed", detail: "cancelled", site: "0,64,2" }, stalled: "nothing gained" }), neither);
+  assert.deepEqual(await kept({ result: { status: "stopped" } }), neither);
 });
 
 test("a skill's context carries claims", async () => {

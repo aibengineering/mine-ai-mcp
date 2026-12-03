@@ -123,7 +123,7 @@ async function levelNearestTile(context: SkillContext, job: TiledZone, options: 
     if (counts.moved === 0) continue;
     const checked = index + 1;
     if (checked === tiles.length) return { status: "done", detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
-    return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level` };
+    return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ}` };
   }
   return { status: "done", detail: wholeZoneLevel(job, left) };
 }

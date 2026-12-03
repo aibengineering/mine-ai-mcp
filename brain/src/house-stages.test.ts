@@ -37,6 +37,11 @@ function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): Sk
 const builds = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string }[] });
 const rondavel = () => stepSchema.parse({ skill: "build", template: "rondavel" });
 const detailOf = (result: Awaited<ReturnType<typeof runStep>>) => (result.status === "stopped" ? "stopped" : result.detail);
+/** What a result says of the job as data: the part done that the same step goes on from, and the structure's door cell. */
+const partOf = (result: Awaited<ReturnType<typeof runStep>>) => ({
+  goesOn: result.status === "done" ? result.goesOn : undefined,
+  site: result.status === "stopped" ? undefined : result.site,
+});
 
 /** The bot stands by the origin with `inventory`; the game consumes one item per block placed that is not already there (a cell right is skipped). */
 function standingWith(runtime: FakeRuntime, inventory: BotSnapshot["inventory"]): void {
@@ -79,11 +84,20 @@ test("a build stops between stages for materials and goes on at the next stage w
   assert.equal(builds(runtime).length, 1, "the floor is one call");
   assert.deepEqual({ template: building.unfinished?.template, family: building.unfinished?.family, stage: building.unfinished?.stage, stages: building.unfinished?.stages, stageName: building.unfinished?.stageName, part: building.unfinished?.part, prepared: building.unfinished?.prepared },
     { template: "rondavel", family: "africa", stage: 1, stages: 4, stageName: "walls", part: 1, prepared: true });
+  const { x, y, z } = building.unfinished!.site.door;
+  const site = `${x},${y},${z}`;
+  assert.deepEqual(partOf(first), { goesOn: "stage 1", site });
+  // The same step before its blocks are fetched: stage 2 fails for want of them, at the same site.
+  const early = await runStep(rondavel(), context);
+  assert.equal(early.status, "failed");
+  assert.match(detailOf(early), /^missing .* for stage 2 of 4 \(walls\) of a rondavel /u);
+  assert.deepEqual(partOf(early), { goesOn: undefined, site });
   // The next action from that state: the walls are carried, so the same step goes on at stage 2 and ends the house.
   const rest = SMALL_MEDIEVAL.map((stack) => ({ ...stack, count: stack.name === "cobblestone" ? 1 : stack.name === "oak_planks" ? 27 : stack.count }));
   runtime.snapshot = { ...runtime.snapshot, inventory: rest };
   const second = await runStep(rondavel(), context);
   assert.match(detailOf(second), /^built a rondavel/u);
+  assert.deepEqual(partOf(second), { goesOn: undefined, site }, "a finished house goes on no further");
   const calls = builds(runtime);
   assert.notDeepEqual(calls[1]!.blocks, calls[0]!.blocks, "the floor is not built again before the walls");
   assert.ok(calls.length > 4, "walls, roof and finish followed");
@@ -99,6 +113,7 @@ test("a new house's stage-1 refusal names the other ways (materials, another hou
   assert.equal(refused.status, "failed");
   assert.match(detailOf(refused), /^missing .* for stage 1 of 4 \(floor\) of a rondavel .*; or build that stage from blocks you carry with "materials", or choose another house$/u);
   assert.deepEqual(builds(runtime), [], "nothing was built");
+  assert.deepEqual(partOf(refused), { goesOn: undefined, site: "0,64,2" });
   // The next action from it: the step the refusal gives, as the model would send it, with the floor's blocks carried.
   const given = buildStepIn(detailOf(refused)) ?? "";
   runtime.snapshot = { ...runtime.snapshot, inventory: FLOOR_BILL };

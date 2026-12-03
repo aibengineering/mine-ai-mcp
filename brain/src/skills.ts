@@ -132,8 +132,14 @@ export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come"
 export type SkillResult =
   /** `taken`: for a give, how many items the recipient picked up (absent when the runtime named no recipient). */
   /** `usedOwn`: for a fetch, "used 3 oak_planks of what you carried" when its crafts took carried items and none was near to replace them. */
-  | { readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string }
-  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason }
+  | {
+    readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
+    /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
+    readonly goesOn?: string;
+    /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
+    readonly site?: string;
+  }
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string }
   /** Aborted by the agent (a new order or "stop"); nothing to report. */
   | { readonly status: "stopped" };
 

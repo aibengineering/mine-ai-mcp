@@ -315,13 +315,16 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   // Why farmland stays empty, as the step that fixes it (live 2026-10-03: told only "4 farmland empty", the model
   // tended the farm three more times).
   const seeds = carried(snapshot, crop);
-  const empty = state.empty > 0 && seeds === 0
+  // The farm is only part planted: the same step plants the rest once the seeds are carried.
+  const more = state.empty > 0 && seeds === 0;
+  const empty = more
     ? `${state.empty} farmland empty because you carry no ${crop}: get_items ${crop} ${state.empty}, then farm again to plant them`
     : `${state.empty} farmland empty`;
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
-  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${summary}` };
-  if (outcome.status === "partial") return { status: "done", detail: `${doneDetail}, partly: ${summary}; ${left ?? outcome.error ?? ""}` };
+  const goesOn = more ? { goesOn: `empty ${state.empty}` } : {};
+  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${summary}`, ...goesOn };
+  if (outcome.status === "partial") return { status: "done", detail: `${doneDetail}, partly: ${summary}; ${left ?? outcome.error ?? ""}`, ...goesOn };
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
   const noGround = (tended?.skipped?.["not tillable (air)"]?.length ?? 0) >= plot.size * plot.size
