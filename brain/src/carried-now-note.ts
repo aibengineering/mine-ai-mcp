@@ -9,8 +9,11 @@ import { NEW_HOUSE_NOTE } from "./protected-areas.ts";
  * the step the refusal gave (the house's own, with its door), else says to build again.
  */
 export function nowCarried(input: WorkInput): string {
-  const refused = input.steps.findLast((record) => record.outcome === "failed" && /^missing .+ for .+ \(the rest is carried\)/u.test(record.detail));
-  if (refused === undefined) return "";
+  const at = input.steps.findLastIndex((record) => record.outcome === "failed" && /^missing .+ for .+ \(the rest is carried\)/u.test(record.detail));
+  if (at === -1) return "";
+  const refused = input.steps[at]!;
+  // A later part of that structure that went in has used what the refusal lacked (live 2026-12-02: stage 1, two stages later).
+  if (refused.site !== undefined && input.steps.slice(at + 1).some((record) => record.outcome === "done" && record.site === refused.site)) return "";
   const [, list = "", what = ""] = /^missing (.+?) for (.+?) \(the rest is carried\)/u.exec(refused.detail) ?? [];
   const carried = new Map<string, number>();
   for (const stack of input.snapshot.inventory) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
