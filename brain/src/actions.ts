@@ -37,6 +37,9 @@ const COMPASS_WORDS = Object.keys(COMPASS_HEADINGS) as [keyof typeof COMPASS_HEA
 /** The runtime's `explore_frontier` limit (src/actions/explore-frontier/contract.ts `MAX_EXPLORE_CHUNKS`). */
 const MAX_EXPLORE_CHUNKS = 8;
 
+/** The build step's refusal when it gives both `own` and `for`: which half fits which order (live stage 1d: both retries kept the wrong one). */
+export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you were asked to build yourself one, or it is for your own goal), or "for":"<player>" when it is for a player who is not the one asking; never both`;
+
 /**
  * The basic functions the models compose (ADR-008, ADR-011): one is chosen at a time, validated here and run in code
  * by `skills.ts`, so whatever anyone writes, the worst outcome is a sequence of these.
@@ -123,7 +126,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     for: playerName.optional(),
     ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both")
-    .refine((step) => !(step.own === true && step.for !== undefined), `give "own":true or "for", not both`)
+    .refine((step) => !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
     .superRefine((step, context) => {
       const template = step.template === undefined ? undefined : TEMPLATES.get(step.template);
       if (template !== undefined && template.structure !== step.structure) context.addIssue({ code: "custom", message: `the template ${template.id} is a ${template.structure}: give "structure":"${template.structure}"` });

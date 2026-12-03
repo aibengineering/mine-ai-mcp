@@ -27,7 +27,7 @@ test("a build names the player it is for, a Minecraft username, never with own (
   assert.equal(forBob.skill === "build" && forBob.for, "Bob");
   const refused = stepSchema.safeParse({ skill: "build", own: true, for: "Bob" });
   assert.equal(refused.success, false);
-  assert.match(refused.error ? describeStepError({ skill: "build" }, refused.error) : "", /give "own":true or "for", not both/u);
+  assert.match(refused.error ? describeStepError({ skill: "build" }, refused.error) : "", /give "own":true when the house is yours .*; never both/u);
   assert.equal(stepSchema.safeParse({ skill: "build", own: false, for: "Bob" }).success, true, "own false is no own house");
   assert.equal(stepSchema.safeParse({ skill: "build", for: "not a name!" }).success, false, "a for is a Minecraft username");
   assert.equal(describeStep(stepSchema.parse({ skill: "build", structure: "house", template: "medieval-small", for: "Tester" })), "build the medieval-small house for Tester");
