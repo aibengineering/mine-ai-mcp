@@ -6,20 +6,57 @@ import { isAir, type RefusalCause, type WorldBlock } from "../../../world/index.
 import type { BlockPosition } from "../../index.js";
 import type { Position3 } from "../../world/world.js";
 import { facingVector, type HorizontalFacing } from "../../../world/facing.js";
-import type { BlockAxis, CellHalf, DoorHinge } from "../../../world/block-states.js";
+import type { BlockAxis, BlockHalf, CellHalf, DoorHinge } from "../../../world/block-states.js";
 import { forcedHinge, hingeNeighbours, hingeSideOffset, isDoorBlock } from "../../../world/door-hinge.js";
 
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 /**
- * The named limit of a cell asking a state placement cannot give yet (a double slab, an open or closed door, trapdoor or
- * gate: their clicks are later tasks), or null. Refused before any dig or placement, so no block is placed wrong and
- * then dug again.
+ * The named limit of a cell asking a state placement cannot give yet (an open or closed door, trapdoor or gate: its use
+ * is a later task), or null. Refused before any dig or placement, so no block is placed wrong and then dug again.
  */
 export function unplaceableStateOf(cell: BuildCell): string | null {
-  if (cell.half === "double") return `placing a ${cell.blockName} double is not supported yet`;
   if (cell.open !== undefined) return `placing a ${cell.blockName} open or closed is not supported yet`;
   return null;
+}
+
+/** Whether `cell` asks `double` of a block that can be one: its registry `type` lists it (a slab; a chest's does not). */
+export function takesTwoSlabs(registry: IndexedData, cell: BuildCell): boolean {
+  if (cell.half !== "double") return false;
+  const states = registry.blocksByName[cell.blockName]?.states ?? [];
+  return states.some((state) => state.name === "type" && state.values?.includes("double") === true);
+}
+
+/**
+ * Whether `block` is the single slab a cell asking `double` merges its second slab into: the cell's block, in its top or
+ * bottom half. Such a block is never dug and never in the way: the build places into it, and its routes keep it as they
+ * keep a correct cell (spec D1, D3).
+ */
+export function singleOfDouble(block: WorldBlock, cell: BuildCell): boolean {
+  if (cell.half !== "double" || block.name !== cell.blockName) return false;
+  const { half } = statesOf(block);
+  return half === "top" || half === "bottom";
+}
+
+/**
+ * Whether the support of a cell asking `double` is a single slab of the same block with its open face toward the cell (a
+ * bottom slab under it, a top slab over it): the click would put the held slab into the support, and nothing into the
+ * cell (contract check `slab-merge`), so it is no support.
+ */
+export function supportTakesSlab(support: WorldBlock, cell: BuildCell): boolean {
+  if (!singleOfDouble(support, cell)) return false;
+  const level = support.position.y - cell.position.y;
+  return statesOf(support).half === "bottom" ? level < 0 : level > 0;
+}
+
+/**
+ * The half a side face of the support is clicked in: the half the cell asks, none for `double`. Except that a double
+ * cell beside a single slab of the same block is clicked in the half that slab fills, since a click in its open half
+ * goes into the slab itself (contract check `slab-merge`).
+ */
+export function clickHalf(support: WorldBlock, cell: BuildCell): BlockHalf | undefined {
+  if (singleOfDouble(support, cell)) return statesOf(support).half as BlockHalf;
+  return cell.half === "double" ? undefined : cell.half;
 }
 
 /** The cell with only a hinge its block can have: one asked of a block with no hinge state is free, as `holdsCell` reads it. */
@@ -41,7 +78,7 @@ export function hingeClick(facing: HorizontalFacing, hinge: DoorHinge): Position
 /**
  * What keeps a door cell from being dug or placed because the blocks beside it set the other hinge than it asks, or null.
  * Refused (the caller records it for the run), or waiting as for a support while one of those blocks is one the request
- * still takes away: `replacedBy` gives the cell that replaces such a block. A cell asking a door is not waited for (two
+ * still changes: `replacedBy` gives the cell that changes such a block. A cell asking a door is not waited for (two
  * doors would each wait for the other).
  */
 export function hingeHold(
@@ -115,7 +152,8 @@ export type BuildCellState =
 /**
  * Whether placing against this face (pointing from the support into the cell) can give the cell its asked states
  * (ADR-013): an axis comes from the face's own axis; a top half never rests on the block below, a bottom half never
- * hangs from the block above, and a side face takes either half from where it is clicked; a hinge comes from the point
+ * hangs from the block above, and a side face takes either half from where it is clicked; a double slab takes every
+ * face into its cell, its first half and the merge of its second alike (contract check `slab-merge`); a hinge comes from the point
  * clicked on the top of the block below, so no other face gives it (the caller drops a hinge its block cannot have:
  * `withoutForeignHinge`). A block that clings
  * (`clings`, a ladder: `clingsBehindFacing`) is placed against the face behind its facing only, the face that points

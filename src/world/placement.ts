@@ -20,6 +20,8 @@ interface PlacementOptionsBot extends Bot {
     face: Vec3,
     options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf; delta?: Vec3 },
   ) => Promise<void>;
+  /** The click alone (`generic_place.js`): no wait for the block. */
+  _genericPlace: (support: WorldBlock, face: Vec3, options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf }) => Promise<unknown>;
 }
 
 /**
@@ -44,6 +46,17 @@ export function placeWithoutLooking(bot: Bot, support: WorldBlock, face: Vec3, h
     : bot.placeBlock(support, face);
 }
 
+/**
+ * Send the placement's click. A merge (a second slab into a single one) keeps the block's type, and Mineflayer's own wait
+ * ends only on a type change, else on its 5 s timer or a false "still air" (`place_block.js`; contract check
+ * `slab-merge`): the click goes alone, and `awaitPlacedBlocks` reads the server's answer.
+ */
+async function sendClick(bot: Bot, placement: BlockPlacement, face: Vec3): Promise<void> {
+  if (!placement.merges) return placeWithoutLooking(bot, placement.support, face, placement.half, placement.click);
+  const half = placement.half !== undefined && { half: placement.half };
+  await (bot as PlacementOptionsBot)._genericPlace(placement.support, face, { forceLook: "ignore", swingArm: "right", ...half });
+}
+
 export interface BlockPlacement {
   readonly item: InventoryItem;
   readonly support: WorldBlock;
@@ -56,6 +69,8 @@ export interface BlockPlacement {
   readonly half?: BlockHalf;
   /** The exact point to click inside the support block, 0 to 1 on each axis, when the block's state follows it (a door's hinge). */
   readonly click?: Position3;
+  /** The click puts the held item into the block already in the cell, whose type it keeps (a slab into its single slab). */
+  readonly merges?: true;
   readonly signal?: AbortSignal;
   /**
    * Asked once at the instant of the send, after the equip and the turn have given the body time to move: false means the
@@ -203,7 +218,7 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
       for (const cell of placement.expectedCells) recordLifeSavingPlacement(bot, asVec3(cell), "block", placement.item.name);
     }
     placement.onSent?.();
-    await raceSignal(placeWithoutLooking(bot, placement.support, face, placement.half, placement.click), placement.signal);
+    await raceSignal(sendClick(bot, placement, face), placement.signal);
   } catch (cause) {
     if (placement.signal?.aborted) throw cause;
     if (!isBlockUpdateTimeout(cause)) return { kind: "failed", error: message(cause) };

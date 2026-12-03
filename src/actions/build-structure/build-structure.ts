@@ -28,12 +28,13 @@ import {
   type BuildRequest,
   type BuildResult,
 } from "../../navigation/processes/building/build-process.js";
+import { digsClear, holdsCell, singleOfDouble, takesTwoSlabs } from "../../navigation/processes/building/build-cell.js";
 import { blockRangeOf, eyeOver, withinBlockReach } from "../../navigation/processes/building/build-reach.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../world/block-visibility.js";
 import { familyIndexOf } from "../../world/item-families.js";
-import { placeBlock } from "../../world/index.js";
+import { isAir, placeBlock } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
@@ -134,6 +135,14 @@ function toBuildCell(cell: StructureCell): BuildCell {
   };
 }
 
+/** Whether the world holds what the cell asks, as the audit judges it: its block in the asked states, or air to be dug clear. */
+function standsAsAsked(bot: Bot, cell: StructureCell): boolean {
+  const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+  if (block === null) return false;
+  const asked = toBuildCell(cell);
+  return holdsCell(block, asked) || (digsClear(asked) && isAir(block));
+}
+
 // ── Result settlement ─────────────────────────────────────────────────────────────────────
 
 function leftReason(state: BuildCellState): LeftReason | null {
@@ -161,11 +170,22 @@ function leftReason(state: BuildCellState): LeftReason | null {
   }
 }
 
+/**
+ * How many of its block a wrong cell still takes (spec D3): one into the single slab of a double; none when a cell was
+ * refused with its block standing there (a door the server hung the other way); two for an empty double; else one.
+ */
+function itemsStillTaken(bot: Bot, cell: BuildCell, state: BuildCellState): number {
+  const block = bot.blockAt(asVec3(cell.position));
+  if (block !== null && singleOfDouble(block, cell)) return 1;
+  if (state.kind === "refused" && block?.name === cell.blockName) return 0;
+  return takesTwoSlabs(bot.registry, cell) ? 2 : 1;
+}
+
 function shortfall(bot: Bot, result: BuildResult): StructureAudit["missing"] {
   const needed = new Map<string, number>();
   for (const { cell, state } of result.cells) {
     if (state.kind === "correct" || cell.blockName === DIG_CLEAR_BLOCK) continue;
-    needed.set(cell.blockName, (needed.get(cell.blockName) ?? 0) + 1);
+    needed.set(cell.blockName, (needed.get(cell.blockName) ?? 0) + itemsStillTaken(bot, cell, state));
   }
   const carried = new Map<string, number>();
   for (const item of bot.inventory.items()) carried.set(item.name, (carried.get(item.name) ?? 0) + item.count);
@@ -393,7 +413,7 @@ export function beginBuildStructure(
   lifetime?: AbortSignal,
 ): RequestExecution<BuildStructureResult> {
   const dimension = bot.game.dimension;
-  const correct = () => request.cells.filter((cell) => bot.game.dimension === dimension && bot.blockAt(new Vec3(cell.x, cell.y, cell.z))?.name === cell.blockName).length;
+  const correct = () => request.cells.filter((cell) => bot.game.dimension === dimension && standsAsAsked(bot, cell)).length;
   const initial = correct();
   const toolLoss = request.removeWrongBlocks ? observeToolTierLoss(bot) : null;
   lifetime?.addEventListener("abort", () => toolLoss?.close(), { once: true });

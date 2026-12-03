@@ -56,7 +56,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { clingsBehindFacing } from "../../../world/block-states.js";
-import { described, digsClear, faceFits, hingeHold, holdsCell, unplaceableStateOf, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { described, digsClear, faceFits, hingeHold, holdsCell, singleOfDouble, supportTakesSlab, unplaceableStateOf, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { placeCell } from "./place-cell.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
@@ -261,7 +261,7 @@ export class BuildTargeting {
     for (const cell of this.request.cells) {
       if (digsClear(cell)) continue;
       const block = bot.blockAt(asVec3(cell.position));
-      if (block === null || !holdsCell(block, cell)) continue;
+      if (block === null || !(holdsCell(block, cell) || singleOfDouble(block, cell))) continue;
       this.protectedCells.add(keyOf(cell.position));
       if (obstructs(bot, block)) this.#obstructingCells.add(keyOf(cell.position));
     }
@@ -290,7 +290,7 @@ export class BuildTargeting {
     }
     // A cell asked to be air can only be dug clear, so asking is allowing.
     if (digsClear(cell)) return { kind: "diggable", holds: block.name };
-    if (!isReplaceableForPlacement(block, this.bot.version)) {
+    if (!singleOfDouble(block, cell) && !isReplaceableForPlacement(block, this.bot.version)) {
       return this.request.removeWrongBlocks
         ? this.unlessHingeHeld(cell, { kind: "diggable", holds: described(block, cell) })
         : { kind: "blocked", holds: described(block, cell) };
@@ -302,7 +302,7 @@ export class BuildTargeting {
     const under = this.bot.blockAt(position.offset(0, -1, 0));
     if (under !== null && !isAir(under) && this.awaitsFinalBlock(under)) return { kind: "unsupported" };
     const clings = clingsBehindFacing(this.bot.registry, cell.blockName);
-    const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support), (face) => faceFits(face, withoutForeignHinge(this.bot.registry, cell), clings));
+    const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support) && !supportTakesSlab(support, cell), (face) => faceFits(face, withoutForeignHinge(this.bot.registry, cell), clings));
     if (!placement) return { kind: "unsupported" };
     if ((carried.get(cell.blockName) ?? 0) === 0) return { kind: "not_carried" };
     const after = new Set(this.#obstructingCells);
@@ -319,9 +319,9 @@ export class BuildTargeting {
   }
 
   /**
-   * Whether this block is one the request still replaces: a cell of the structure that does not yet hold its block and
-   * will be dug out for it (a wrong block under `removeWrongBlocks`, or a cell asked to be air). A block placed against it
-   * goes when it is replaced: a door put on the stone its call then digs for the support popped and its item was lost
+   * Whether this block is one the request still changes: a cell of the structure that does not yet hold its block, under
+   * `removeWrongBlocks` (a wrong block, dug out; a double's single slab, filled) or asked to be air. A block placed against
+   * a dug one goes with it: a door put on the stone its call then digs for the support popped and its item was lost
    * (house-templates scenario log-cabin), so such a block is no support until the cell holds its own block.
    */
   private awaitsFinalBlock(support: WorldBlock): boolean {

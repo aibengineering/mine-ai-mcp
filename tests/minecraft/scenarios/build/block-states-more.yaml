@@ -6,6 +6,11 @@ description: >-
   in a doorway of a stone wall, one asking hinge right and one hinge left. Both sides of each doorway are full blocks, so
   the server takes the hinge from the side of the floor the bot clicks (contract check door-hinge-and-use). A click at
   the face's centre gives hinge left, so the right door shows the click moved.
+  Three spruce slab cells ask half double: an empty one takes two slabs, and the one holding a bottom slab and the one
+  holding a top slab each take one more (contract check slab-merge), never dug although wrong blocks are removed.
+  Two more are asked one block up with nothing under them, each beside a single spruce slab (a bottom one, a top one)
+  that is their only support: a click in that neighbour's open half would go into the neighbour, so the bot clicks the
+  half it fills, and the neighbour stays single. The bot carries the eight slabs all this takes and no spare.
 
 geometry:
   - fill: { block: stone, from: [-2, -60, -6], to: [12, -60, 8] }
@@ -13,20 +18,33 @@ geometry:
   - fill: { block: stone, from: [1, -59, 3], to: [2, -58, 3] }
   - fill: { block: stone, from: [4, -59, 3], to: [6, -58, 3] }
   - fill: { block: stone, from: [8, -59, 3], to: [9, -58, 3] }
+  - setblock: { block: "spruce_slab[type=bottom]", at: [5, -59, -3] }
+  - setblock: { block: "spruce_slab[type=top]", at: [7, -59, -3] }
+  - setblock: { block: "spruce_slab[type=bottom]", at: [0, -58, -3] }
+  - setblock: { block: "spruce_slab[type=top]", at: [10, -58, -3] }
 
 players:
   - name: Actor
     pos: [0.5, -59, 0.5]
     inventory:
       - { item: oak_door, count: 2 }
+      - { item: spruce_slab, count: 8 }
       - { item: dirt, count: 8 }
 
 params:
   action: build_structure
   input:
+    remove_wrong_blocks: true
     blocks:
       - { x: 3, y: -59, z: 3, block_name: oak_door, facing: south, hinge: right }
       - { x: 7, y: -59, z: 3, block_name: oak_door, facing: south, hinge: left }
+      - { x: 3, y: -59, z: -3, block_name: spruce_slab, half: double }
+      - { x: 5, y: -59, z: -3, block_name: spruce_slab, half: double }
+      - { x: 7, y: -59, z: -3, block_name: spruce_slab, half: double }
+      - { x: -1, y: -58, z: -3, block_name: spruce_slab, half: double }
+      - { x: 0, y: -58, z: -3, block_name: spruce_slab, half: bottom }
+      - { x: 9, y: -58, z: -3, block_name: spruce_slab, half: double }
+      - { x: 10, y: -58, z: -3, block_name: spruce_slab, half: top }
 
 goal:
   kind: all
@@ -37,3 +55,6 @@ goal:
     - { kind: blockAt, block: "oak_door[facing=south,half=upper,hinge=right]", pos: [3, -58, 3] }
     - { kind: blockAt, block: "oak_door[facing=south,half=lower,hinge=left]", pos: [7, -59, 3] }
     - { kind: blockAt, block: "oak_door[facing=south,half=upper,hinge=left]", pos: [7, -58, 3] }
+    - { kind: blocksAt, block: "spruce_slab[type=double]", positions: [[3, -59, -3], [5, -59, -3], [7, -59, -3], [-1, -58, -3], [9, -58, -3]] }
+    - { kind: blockAt, block: "spruce_slab[type=bottom]", pos: [0, -58, -3] }
+    - { kind: blockAt, block: "spruce_slab[type=top]", pos: [10, -58, -3] }

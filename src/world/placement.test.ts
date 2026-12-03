@@ -5,11 +5,14 @@ import {
   type FakeBotOptions,
   type FakeClock,
   type FakeServer,
+  blockUpdateEventOf,
   createFakeBot,
   createFakeClock,
 } from "../test-support/fake-bot/index.js";
+import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
 import { placementAt } from "../test-support/placement-request.js";
 import { placeBlock, type InventoryItem, type WorldBlock } from "./placement.js";
+import { SERVER_CLOCK_STOPPED_MS } from "./world-age.js";
 import { watch } from "../test-support/pending.js";
 
 /** Off every target cell: Mineflayer lists the bot's own entity in `bot.entities` (`entities.js:105`), which a placement checks. */
@@ -58,6 +61,62 @@ test("placement settles the last item before another caller can select the empti
   const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target)), 100);
   assert.equal(result.kind, "placed");
   assert.equal(bot.inventory.count(item.type, null), 0);
+});
+
+/** A survival bot with a spruce slab, a bottom slab standing in the target cell; the merge request from the floor's top face. */
+function slabMerge(ticksPerSecond: number) {
+  const target = new Vec3(1, 64, 0);
+  const setup = placer("spruce_slab", {
+    gameMode: "survival",
+    server: { ticksPerSecond },
+    cells: { "1,64,0": { name: "spruce_slab", properties: { type: "bottom", waterlogged: false } } },
+  });
+  const request = placementAt(setup.bot, setup.item, target, { merges: true, matches: (block: WorldBlock) => block.getProperties().type === "double" });
+  return { ...setup, target, request };
+}
+
+test("a slab merge ends as the server answers it, without Mineflayer's 5 s wait, at 20 and 10 tps", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const { bot, clock, server, world, target, request } = slabMerge(ticksPerSecond);
+    let answeredAt: number | undefined;
+    bot.on(blockUpdateEventOf(target) as "blockUpdate:(x, y, z)", () => void (answeredAt ??= server.gameTime));
+    using _timers = clock.install();
+    const startMs = clock.now();
+    const result = await clock.settle(placeBlock(bot, request), 10_000);
+    assert.equal(result.kind, "placed", `${ticksPerSecond} tps: ${JSON.stringify(result)}`);
+    assert.equal(world.blockAt(target)!.getProperties().type, "double");
+    assert.ok(server.gameTime - answeredAt! <= 2, `${ticksPerSecond} tps: ended ${server.gameTime - answeredAt!} ticks after the answer`);
+    assert.ok(clock.now() - startMs < 1_000, `${ticksPerSecond} tps: ${clock.now() - startMs} ms`);
+    assert.deepEqual(shiftPackets(server), [0, 1]);
+  }
+});
+
+test("a slab merge on a stopped server fails at the stall bound and leaves no listener or timer", async () => {
+  const { bot, clock, server, world, target, request } = slabMerge(20);
+  server.stop();
+  const added = listenersAddedSince(bot);
+  using _timers = clock.install();
+  const startMs = clock.now();
+  const result = await clock.settle(placeBlock(bot, request), 30_000);
+  assert.ok(result.kind === "failed" && /clock stood still/.test(result.error) && !result.error.includes("within timeout"), JSON.stringify(result));
+  assert.ok(clock.now() - startMs >= SERVER_CLOCK_STOPPED_MS);
+  assert.equal(world.blockAt(target)!.getProperties().type, "bottom");
+  assert.deepEqual([added(blockUpdateEventOf(target)), clock.pendingGlobalTimers()], [0, 0]);
+});
+
+test("a placement that is no merge goes through Mineflayer's own placement, also into a cell already holding the block", async () => {
+  const target = new Vec3(1, 64, 0);
+  const { bot, clock, item } = placer("cobblestone", { gameMode: "survival", cells: { "1,64,0": "cobblestone" } });
+  const placing = bot as unknown as { _placeBlockWithOptions: (...args: unknown[]) => Promise<void> };
+  const original = placing._placeBlockWithOptions;
+  let calls = 0;
+  placing._placeBlockWithOptions = (...args) => {
+    calls += 1;
+    return original(...args);
+  };
+  using _timers = clock.install();
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target)), 10_000);
+  assert.deepEqual([calls, result.kind], [1, "failed"]);
 });
 
 test("places an oriented block while sneaking and always releases sneak", async () => {

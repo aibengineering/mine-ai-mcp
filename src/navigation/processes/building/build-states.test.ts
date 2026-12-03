@@ -2,11 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createFakeBot, createFakeClock, type FakeCell } from "../../../test-support/fake-bot/index.js";
+import { beginBuildStructure, buildStructure } from "../../../actions/build-structure/build-structure.js";
+import { parseBuildStructureRequest } from "../../../actions/build-structure/contract.js";
+import { blockUpdateEventOf, createFakeBot, createFakeClock, type FakeCell } from "../../../test-support/fake-bot/index.js";
+import { listenerCounts } from "../../../test-support/fake-bot/listener-counts.js";
+import { packKey } from "../../index.js";
 import { placeBlock } from "../../../world/placement.js";
 import { forcedHinge } from "../../../world/door-hinge.js";
 import { faceFits, hingeClick } from "./build-cell.js";
-import { build, BuildProgress, type BuildCell, type BuildRequest } from "./build-process.js";
+import { build, BuildProgress, BuildTargeting, type BuildCell, type BuildRequest } from "./build-process.js";
 
 /** Where the tested cell is: on the stone floor, two east of the bot. Facing south, its left is east and its right west. */
 const AT = new Vec3(2, 64, 0);
@@ -25,14 +29,14 @@ function doorCell(hinge?: "left" | "right"): BuildCell {
 }
 
 /** A bot on the stone floor whose placements go to the fake server through the real `placeBlock`; every cell is in reach. */
-function serverWorld(cells: Record<string, FakeCell>, ticksPerSecond = 20) {
+function serverWorld(cells: Record<string, FakeCell>, ticksPerSecond = 20, carriedItems: Record<string, number> = { oak_door: 2, stone: 4 }) {
   const clock = createFakeClock({ mode: "mocked" });
   const harness = createFakeBot({
     clock,
     server: { ticksPerSecond },
     position: new Vec3(0.5, 64, 0.5),
     cells,
-    carried: { oak_door: 2, stone: 4 },
+    carried: carriedItems,
   });
   const physics = {
     canSeeDig: () => true,
@@ -250,4 +254,234 @@ test("forcedHinge: left is counter-clockwise of the facing, for every facing", (
     assert.equal(forcedBy({ [`${AT.x + x},64,${AT.z + z}`]: "stone" }, facing), "left", `${facing}: stone on the left`);
     assert.equal(forcedBy({ [`${AT.x - x},64,${AT.z - z}`]: "stone" }, facing), "right", `${facing}: stone on the right`);
   }
+});
+
+// Double slabs. Contract check `slab-merge` (1.21.4): a second slab merges from a neighbour's face into the cell.
+
+/** A spruce slab cell at `AT` asked double. */
+const DOUBLE: BuildCell = { position: { x: AT.x, y: AT.y, z: AT.z }, blockName: "spruce_slab", half: "double" };
+const AT_KEY = "2,64,0";
+const singleSlab = (type: "top" | "bottom", name = "spruce_slab"): FakeCell => ({ name, properties: { type, waterlogged: false } });
+const typeAt = (world: ReturnType<typeof serverWorld>) => world.world.blockAt(AT)?.getProperties().type;
+
+/** The real `placeBlock`, noting how many server ticks passed between the cell's first change and the placement's end. */
+function timedPlace(world: ReturnType<typeof serverWorld>, ticksAfterAnswer: number[]): BuildRequest["place"] {
+  return async (placement) => {
+    let answeredAt: number | undefined;
+    const heard = () => void (answeredAt ??= world.server.gameTime);
+    const event = blockUpdateEventOf(AT) as "blockUpdate:(x, y, z)";
+    world.bot.on(event, heard);
+    try {
+      const placed = await placeBlock(world.bot, placement);
+      ticksAfterAnswer.push(world.server.gameTime - answeredAt!);
+      return placed;
+    } finally {
+      world.bot.off(event, heard);
+    }
+  };
+}
+
+/** One `build_structure` call of these cells, in the MCP input's spelling. */
+async function callBuild(world: ReturnType<typeof serverWorld>, block: Record<string, unknown>, place?: BuildRequest["place"]) {
+  using _timers = world.clock.install();
+  const physics = { ...world.physics, ...(place && { place }) };
+  const result = await world.clock.settle(buildStructure(world.bot, parseBuildStructureRequest({ blocks: [{ x: AT.x, y: AT.y, z: AT.z, ...block }] }), {}, physics), 60_000);
+  return result.structure!;
+}
+
+test("an empty double slab cell takes two slabs, each click ending as the server answers it, at 20 and 10 tps", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const world = serverWorld({}, ticksPerSecond, { spruce_slab: 2 });
+    const ticksAfterAnswer: number[] = [];
+    const result = await world.run([DOUBLE], { place: timedPlace(world, ticksAfterAnswer) });
+    assert.equal(result.status, "complete", `${ticksPerSecond} tps: ${JSON.stringify(result.cells)}`);
+    assert.deepEqual([result.placed, typeAt(world), world.clicks().length], [2, "double", 2], `${ticksPerSecond} tps`);
+    assert.ok(ticksAfterAnswer.length === 2 && ticksAfterAnswer.every((ticks) => ticks <= 2), `${ticksPerSecond} tps: ${ticksAfterAnswer}`);
+  }
+});
+
+test("missing counts the slabs a double cell still takes: two when empty, one over a single slab; a block with no halves counts one", async () => {
+  const slab = { block_name: "spruce_slab", half: "double" };
+
+  const one = serverWorld({}, 20, { spruce_slab: 1 });
+  const short = await callBuild(one, slab);
+  assert.deepEqual(short.missing, [{ block: "spruce_slab", count: 1 }]);
+  assert.deepEqual([short.placed, typeAt(one), short.left.map((group) => group.reason)], [1, "bottom", ["block_not_carried"]]);
+
+  assert.deepEqual((await callBuild(serverWorld({}, 20, { stone: 1 }), slab)).missing, [{ block: "spruce_slab", count: 2 }]);
+  assert.deepEqual((await callBuild(serverWorld({ [AT_KEY]: singleSlab("bottom") }, 20, { stone: 1 }), slab)).missing, [{ block: "spruce_slab", count: 1 }]);
+  // `double` is free on a block with no halves, as the audit reads it: one block, not two.
+  assert.deepEqual((await callBuild(serverWorld({}, 20, { dirt: 1 }), { ...slab, block_name: "stone" })).missing, [{ block: "stone", count: 1 }]);
+});
+
+test("a refused cell whose block stands as asked but for a state is not counted as missing; a refused single slab still lacks one", async () => {
+  // The door lands with the other hinge (a block put up between the look and the click) and is refused where it stands.
+  const door = serverWorld({}, 20, { oak_door: 1 });
+  const hung = await callBuild(door, { block_name: "oak_door", facing: "south", hinge: "right" }, (placement) => {
+    door.world.setCell(new Vec3(3, 64, 0), "stone");
+    return placeBlock(door.bot, placement);
+  });
+  assert.deepEqual([hung.left.map((group) => group.reason), hung.missing], [["refused"], []]);
+
+  // The merge fails and the slab is gone from the hand: the cell holds the block, yet one slab is still to come.
+  const world = serverWorld({ [AT_KEY]: singleSlab("bottom") }, 20, { spruce_slab: 1 });
+  const refused = await callBuild(world, { block_name: "spruce_slab", half: "double" }, async (placement) => {
+    world.inventory.updateSlot(placement.item.slot, null as never);
+    return { kind: "failed", error: "the server kept the single slab" };
+  });
+  assert.deepEqual([refused.left.map((group) => group.reason), refused.missing], [["refused"], [{ block: "spruce_slab", count: 1 }]]);
+});
+
+test("a single slab already in a double cell is merged, never dug, under remove_wrong_blocks: a bottom one and a top one", async () => {
+  for (const type of ["bottom", "top"] as const) {
+    const world = serverWorld({ [AT_KEY]: singleSlab(type) }, 20, { spruce_slab: 1 });
+    const { dug, breakInPlace } = diggingIn(world);
+    const result = await world.run([DOUBLE], { removeWrongBlocks: true, breakInPlace });
+    assert.equal(result.status, "complete", `${type}: ${JSON.stringify(result.cells)}`);
+    assert.deepEqual([dug, result.dug, result.placed, world.clicks().length, typeAt(world)], [[], 0, 1, 1, "double"], type);
+  }
+});
+
+test("a block with no halves asked double has its placement checked for its other states", async () => {
+  // Stopgap, unmeasured: the fake puts a furnace in its default state, facing north, whatever the look (no contract check
+  // of that facing yet). Only the mismatch matters here: asked south, the placement did not give the cell what it asks.
+  const world = serverWorld({}, 20, { furnace: 1 });
+  const result = await world.run([{ position: { x: AT.x, y: AT.y, z: AT.z }, blockName: "furnace", facing: "south", half: "double" }]);
+  assert.deepEqual([world.clicks().length, result.placed, result.cells.map(({ state }) => state.kind)], [1, 0, ["refused"]]);
+});
+
+test("a double cell beside or over a single slab of its block puts nothing into that neighbour", async () => {
+  const a: BuildCell = { ...DOUBLE, position: { x: AT.x, y: 65, z: AT.z } };
+  const b = (type: "top" | "bottom"): BuildCell => ({ position: { x: 3, y: 65, z: AT.z }, blockName: "spruce_slab", half: type });
+  // Air under both cells: the only support of the double cell is the single slab east of it.
+  for (const side of ["top", "bottom"] as const) {
+    const starts: Record<string, FakeCell>[] = [{}, { "2,65,0": singleSlab("bottom") }];
+    for (const start of starts) {
+      const world = serverWorld({ ...start, "3,65,0": singleSlab(side) }, 20, { spruce_slab: 2 });
+      const result = await world.run([a, b(side)]);
+      const label = `${side} neighbour, ${JSON.stringify(start)}`;
+      assert.equal(result.status, "complete", `${label}: ${JSON.stringify(result.cells)}`);
+      assert.deepEqual([3, AT.x].map((x) => world.world.blockAt(new Vec3(x, 65, 0))?.getProperties().type), [side, "double"], label);
+    }
+  }
+  // Under it a bottom slab, over it a top slab: their facing sides are open and would take the slab. Neither is a support.
+  for (const [y, type] of [[64, "bottom"], [66, "top"]] as const) {
+    const world = serverWorld({ [`2,${y},0`]: singleSlab(type) }, 20, { spruce_slab: 2 });
+    const result = await world.run([a]);
+    assert.deepEqual([result.cells.map(({ state }) => state.kind), world.clicks()], [["unsupported"], []], `${type} slab at y ${y}`);
+  }
+});
+
+test("a double cell left with one slab is not read as complete by the progress observation", async () => {
+  const world = serverWorld({}, 20, { spruce_slab: 1 });
+  using _timers = world.clock.install();
+  let read!: Parameters<Parameters<typeof beginBuildStructure>[3] & {}>[0];
+  const request = parseBuildStructureRequest({ blocks: [{ x: AT.x, y: AT.y, z: AT.z, block_name: "spruce_slab", half: "double" }] });
+  const run = beginBuildStructure(world.bot, request, world.physics, (observation) => void (read = observation));
+  await world.clock.settle(run({}), 60_000);
+  assert.equal(typeAt(world), "bottom");
+  const { checkpoint, completion } = read();
+  assert.deepEqual([checkpoint, completion.kind === "current" && completion.observed], [{ phase: "building", correct: 0, requested: 1, remaining: 1, placed: 1 }, false]);
+});
+
+test("another slab in a double cell holds another block", async () => {
+  const world = serverWorld({ [AT_KEY]: singleSlab("bottom", "oak_slab") }, 20, { spruce_slab: 2 });
+  const result = await world.run([DOUBLE]);
+  assert.deepEqual(result.cells.map(({ state }) => state), [{ kind: "blocked", holds: "oak_slab bottom" }]);
+  assert.deepEqual(world.clicks(), []);
+});
+
+test("a double cell whose merge is refused is not clicked again in the run; the other cells are built", async () => {
+  const world = serverWorld({ [AT_KEY]: singleSlab("bottom") }, 20, { spruce_slab: 2, stone: 1 });
+  let merges = 0;
+  const wall: BuildCell = { position: { x: 0, y: 64, z: 2 }, blockName: "stone" };
+  const result = await world.run([DOUBLE, wall], {
+    place: (placement) => {
+      if (placement.item.name !== "spruce_slab") return placeBlock(world.bot, placement);
+      merges += 1;
+      return Promise.resolve({ kind: "failed" as const, error: "the server kept the single slab" });
+    },
+  });
+  assert.equal(merges, 1);
+  assert.deepEqual(result.cells.map(({ state }) => state.kind), ["refused", "correct"]);
+});
+
+test("a bot standing on the single slab is in the cell: it steps out before the merge", () => {
+  const world = serverWorld({ [AT_KEY]: singleSlab("bottom") }, 20, { spruce_slab: 1 });
+  world.bot.entity.position = new Vec3(AT.x + 0.5, AT.y + 0.5, AT.z + 0.5);
+  const targeting = new BuildTargeting(world.bot, { ...world.physics, cells: [DOUBLE], removeWrongBlocks: false });
+  assert.equal(targeting.stateOf(DOUBLE).kind, "occupied");
+});
+
+test("the route keeps a single slab that waits for its second, not one of another block", () => {
+  const world = serverWorld({ [AT_KEY]: singleSlab("bottom"), "4,64,0": singleSlab("bottom", "oak_slab") }, 20, { spruce_slab: 1 });
+  const other: BuildCell = { ...DOUBLE, position: { x: 4, y: 64, z: 0 } };
+  const targeting = new BuildTargeting(world.bot, { ...world.physics, cells: [DOUBLE, other], removeWrongBlocks: true });
+  targeting.refresh();
+  assert.deepEqual([targeting.protectedCells.has(packKey(2, 64, 0)), targeting.protectedCells.has(packKey(4, 64, 0))], [true, false]);
+});
+
+/** A placement during which the build is cancelled at one moment. */
+type CancelledPlace = (world: ReturnType<typeof serverWorld>, cancel: () => void) => BuildRequest["place"];
+
+const cancelBeforeSend: CancelledPlace = (world, cancel) => (placement) => {
+  cancel();
+  return placeBlock(world.bot, placement);
+};
+
+/** The server stops as the click goes out: half a second later the placement, if still running, waits for its answer. */
+const cancelInAnswerWait: CancelledPlace = (world, cancel) => (placement) => {
+  let ended = false;
+  const onSent = () => {
+    world.server.stop();
+    world.clock.after(500, () => void (ended || cancel()));
+  };
+  return placeBlock(world.bot, { ...placement, onSent }).finally(() => void (ended = true));
+};
+
+const cancelAfterLanding: CancelledPlace = (world, cancel) => async (placement) => {
+  await placeBlock(world.bot, placement);
+  cancel();
+  throw new Error("cancelled");
+};
+
+test("a cancel during a double sends nothing more, leaves no timer or listener and counts only what landed; the next run finishes the cell", async () => {
+  const single = { [AT_KEY]: singleSlab("bottom") };
+  const moments: { label: string; start: Record<string, FakeCell>; tps: number; place: CancelledPlace; clicks: number; placed: number; clicksInAll: number }[] = [
+    { label: "before the merge is sent", start: single, tps: 20, place: cancelBeforeSend, clicks: 0, placed: 0, clicksInAll: 1 },
+    { label: "while the merge waits, 20 tps", start: single, tps: 20, place: cancelInAnswerWait, clicks: 1, placed: 0, clicksInAll: 1 },
+    { label: "while the merge waits, 10 tps", start: single, tps: 10, place: cancelInAnswerWait, clicks: 1, placed: 0, clicksInAll: 1 },
+    { label: "after the first slab landed", start: {}, tps: 20, place: cancelAfterLanding, clicks: 1, placed: 1, clicksInAll: 2 },
+  ];
+  for (const { label, start, tps, place, clicks, placed, clicksInAll } of moments) {
+    const world = serverWorld(start, tps, { spruce_slab: 2 });
+    const controller = new AbortController();
+    const progress = new BuildProgress();
+    const request = { ...world.physics, cells: [DOUBLE], removeWrongBlocks: false };
+    using _timers = world.clock.install();
+    const idle = [listenerCounts(world.bot), listenerCounts(world.bot._client)];
+    const cancelled = build(world.bot, { ...request, signal: controller.signal, place: place(world, () => controller.abort(new Error("cancelled"))) }, false, progress);
+    await assert.rejects(world.clock.settle(cancelled, 5_000), /cancelled/, label);
+    assert.deepEqual([world.clock.pendingGlobalTimers(), progress.placed, typeAt(world) === "double"], [0, placed, false], label);
+    // Once the server answered a click, the fake's window listeners are installed on its first slot change: not the build's.
+    if (placed === 0) assert.deepEqual([listenerCounts(world.bot), listenerCounts(world.bot._client)], idle, `${label}: no listener left`);
+    world.server.resume();
+    await world.clock.advance(1_000);
+    assert.equal(world.clicks().length, clicks, `${label}: nothing sent after the cancel`);
+
+    const resumed = await world.clock.settle(build(world.bot, request, false, progress), 5_000);
+    assert.deepEqual([resumed.status, typeAt(world), world.clicks().length], ["complete", "double", clicksInAll], label);
+  }
+});
+
+test("a double cell takes every face into it; a top stair is still clicked high on a side face", async () => {
+  const faces = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const;
+  assert.deepEqual(faces.map(([x, y, z]) => faceFits({ x, y, z }, { half: "double" })), [true, true, true, true, true, true]);
+
+  // Guard: one block up, stone beside it and none under, so only the side face fits.
+  const world = serverWorld({ "3,65,0": "stone" }, 20, { spruce_stairs: 1 });
+  const stairs: BuildCell = { position: { x: AT.x, y: 65, z: AT.z }, blockName: "spruce_stairs", half: "top" };
+  const result = await world.run([stairs]);
+  assert.equal(result.status, "complete", JSON.stringify(result.cells));
+  assert.deepEqual(world.clicks().map((click) => [click.direction, click.cursorX, click.cursorY, click.cursorZ]), [[4, 0, 0.75, 0.5]]);
 });

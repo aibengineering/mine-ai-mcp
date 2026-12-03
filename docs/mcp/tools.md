@@ -553,7 +553,7 @@ would (ADR-013): an axis from the face it places against (a horizontal beam
 waits for a neighbour on its axis), a half from placing against the block above
 or below, or from clicking a side face above or below its middle. A block in
 another state counts as wrong, and the audit names its state. Stair corner
-shapes, door hinges and double slabs are left to Minecraft. `keep` lists up to
+shapes are left to Minecraft. `keep` lists up to
 2048 more cells routes may not dig while the call works (a house passes its claim
 sign cells). `keep_region` names one of the bot's own protected regions, the box
 the structure stands in: the call's routes dig no block standing inside it except

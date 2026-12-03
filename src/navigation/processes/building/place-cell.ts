@@ -2,7 +2,8 @@
 import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
 import { facingVector } from "../../../world/facing.js";
-import { hingeClick, holdsCell, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import type { WorldBlock } from "../../../world/index.js";
+import { clickHalf, hingeClick, holdsCell, singleOfDouble, takesTwoSlabs, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
 
 /**
@@ -21,16 +22,24 @@ export async function placeCell(
 ): Promise<boolean> {
   const item = bot.inventory.items().find((candidate) => candidate.name === target.blockName)!;
   const { facing, hinge } = withoutForeignHinge(bot.registry, target);
+  // A double slab is two placements: the first answers with a single slab (any type of the block), the second merges
+  // into it and answers with the double the cell asks.
+  const there = bot.blockAt(asVec3(target.position));
+  const merges = there !== null && singleOfDouble(there, target);
+  const firstOfTwo = !merges && takesTwoSlabs(bot.registry, target);
+  const matches = (block: WorldBlock) => (firstOfTwo ? block.name === target.blockName : holdsCell(block, target));
+  const half = clickHalf(state.support, target);
   try {
     const placed = await request.place({
       item,
       support: state.support,
       face: state.face,
       expectedCells: [target.position],
-      matches: (block) => holdsCell(block, target),
+      matches,
+      ...(merges && { merges }),
       stillInReach: () => targeting.reaches(target.position),
       ...(facing !== undefined && { lookDirection: facingVector(facing) }),
-      ...(target.half !== undefined && target.half !== "double" && { half: target.half }),
+      ...(half !== undefined && { half }),
       ...(facing !== undefined && hinge !== undefined && { click: hingeClick(facing, hinge) }),
       signal,
     });
@@ -43,7 +52,7 @@ export async function placeCell(
     return true;
   } catch (error) {
     const block = bot.blockAt(asVec3(target.position));
-    if (block !== null && holdsCell(block, target)) targeting.progress.placed += 1;
+    if (block !== null && matches(block)) targeting.progress.placed += 1;
     throw error;
   }
 }
