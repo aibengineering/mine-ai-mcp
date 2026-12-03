@@ -11,12 +11,8 @@ import type { MineflayerMovementPolicyOptions } from "../../navigation/mineflaye
 import { openRegionKey } from "../../navigation/mineflayer/movement-policy.js";
 import { navigationFeet } from "../../navigation/world/block-geometry.js";
 import { protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
-import type { NavigationEvidence, NavigateRequest } from "./contract.js";
-import { navigateOutcomes } from "./contract.js";
+import { describeOpenedRegion, navigateOutcomes, type NavigateRequest, type OpenedRegion } from "./contract.js";
 import { keptScaffoldOption, scaffoldFallbackFor } from "./keep-items.js";
-
-/** A region a leg out opened: its holder, its id (null for a peer's: ids belong to one file), its owner, whether another bot stored it. */
-export type OpenedRegion = NonNullable<NavigationEvidence["regionsOpened"]>[number];
 
 /** What the retries read and record on the navigate leg. */
 export interface NoPathLeg {
@@ -47,13 +43,6 @@ export type RouteAttempt = (goal: Goal, options: { readonly scaffoldFallback: bo
 /** The movement options a navigate request asks for: its dig and scaffold switches and its kept and reserved items. */
 export function requestMovementOptions(request: NavigateRequest): MineflayerMovementPolicyOptions {
   return { scaffolding: request.scaffold, allowDigging: request.dig, ...keptScaffoldOption(request) };
-}
-
-/** How a result names an opened region: a peer's by its holder only, since its id is one of another bot's file. */
-export function describeOpenedRegion(region: OpenedRegion): string {
-  return region.peer
-    ? `${region.heldBy}'s protected area (owner ${region.owner})`
-    : `${region.heldBy}'s protected area #${region.regionId} (owner ${region.owner})`;
 }
 
 type StoppedRoute = Extract<NavigationResult, { status: "stopped" }>;

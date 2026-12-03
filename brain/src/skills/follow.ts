@@ -3,6 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { openedWords } from "../walks.ts";
 import { distanceBetween, findPlayer, navigateInput, unseenPlayer } from "./positions.ts";
 
 /** Pause between follow checks while already close enough. */
@@ -94,6 +95,7 @@ export async function come(context: SkillContext, player: string): Promise<Skill
   if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player)}` };
   const outcome = await context.body.act("navigate", navigateInput(target, COME_RANGE), `Go to ${player} who called me.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status === "succeeded") return { status: "done", detail: `reached ${player}` };
-  return { status: "failed", detail: outcome.error ?? `navigation ${outcome.status}` };
+  const words = openedWords(outcome);
+  if (outcome.status === "succeeded") return { status: "done", detail: `reached ${player}${words}` };
+  return { status: "failed", detail: `${outcome.error ?? `navigation ${outcome.status}`}${words}` };
 }

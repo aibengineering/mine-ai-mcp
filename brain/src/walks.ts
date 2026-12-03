@@ -1,5 +1,6 @@
 // How the skills ask for a walk: the `navigate` input, the walk that keeps what the work at its end needs
 // (plan 2026-11-12-house-build-fixes Task 1), and the way back a failed fetch names (Task 3).
+import { describeOpenedRegion, navigateOutcomes, type OpenedRegion } from "#src/actions/navigate/contract.ts";
 import type { ActOutcome } from "./body.ts";
 import { unfinishedHousePlan } from "./building/house-facts.ts";
 import type { HousePlan } from "./building/plan.ts";
@@ -19,11 +20,26 @@ export const RETURN_RANGE = 3;
  * Walks to `to` (within `range`, default 1) without laying what the work there needs: `keep` goes to `navigate` as `keep_items` (names: never
  * placed) and `reserve_items` (counts: placed only above them), which the route and its fallback scaffold both honour. When the
  * keep leaves the pathfinder no way (`[NAVIGATION_STOPPED]`), one more walk follows {@link relaxedKeep} (`countsBefore`: the bill
- * at its need), and the stage check after the walk says what is short.
+ * at its need), and the stage check after the walk says what is short. `observe` gets the outcome of every `navigate` sent.
  */
-export async function walkKeeping(context: Pick<SkillContext, "body" | "signal" | "runtime">, to: Position, why: string, keep: WalkKeep, countsBefore: readonly ItemCount[], range = 1): Promise<ActOutcome> {
-  const walk = (kept: WalkKeep) => context.body.act("navigate", { ...navigateInput(to, range), ...walkKeepInput(kept) }, why, { signal: context.signal });
+export async function walkKeeping(context: Pick<SkillContext, "body" | "signal" | "runtime">, to: Position, why: string, keep: WalkKeep, countsBefore: readonly ItemCount[], range = 1, observe?: (outcome: ActOutcome) => void): Promise<ActOutcome> {
+  const walk = async (kept: WalkKeep) => {
+    const outcome = await context.body.act("navigate", { ...navigateInput(to, range), ...walkKeepInput(kept) }, why, { signal: context.signal });
+    observe?.(outcome);
+    return outcome;
+  };
   return walkRelaxing(context, keep, countsBefore, walk, isNoPath);
+}
+
+/** One "; opened <area> to leave it" per area one walk dug out of, in the action's own evidence order; none when it opened none. */
+export function openedClauses(outcome: ActOutcome): string[] {
+  const opened = (outcome.result?.navigation as { readonly regionsOpened?: readonly OpenedRegion[] } | undefined)?.regionsOpened ?? [];
+  return opened.map((region) => `; ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`);
+}
+
+/** "; opened <area> to leave it" for each area one walk dug out of, from the action's own evidence; else "". */
+export function openedWords(outcome: ActOutcome): string {
+  return openedClauses(outcome).join("");
 }
 
 /**

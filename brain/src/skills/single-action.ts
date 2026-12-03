@@ -4,7 +4,7 @@ import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
 import { noSpareFact } from "../relations/items.ts";
 import type { ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { houseReserve, walkKeeping } from "../walks.ts";
+import { houseReserve, openedClauses, walkKeeping } from "../walks.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 
 export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string): Promise<SkillResult> {
@@ -14,11 +14,18 @@ export async function once(context: SkillContext, tool: ForegroundTool, input: R
   return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}` };
 }
 
-/** The model's own walk: it keeps an unfinished house's blocks (`houseReserve`), and on no path is walked once more by the one retry rule (plan 2026-11-14 Task 7b, spec open choice 4). */
+/**
+ * The model's own walk: it keeps an unfinished house's blocks (`houseReserve`), and on no path is walked once more by the one retry rule (plan 2026-11-14 Task 7b, spec open choice 4).
+ * What the walks opened to leave protected areas is said after the result, once per area even when both walks saw it (plan 2026-11-29-destructive-orders-rest-a1 T6).
+ */
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  const outcome = await walkKeeping(context, { x: step.x, y: step.y, z: step.z }, why, (await houseReserve(context)).keep, [], GO_TO_RANGE);
+  const opened = new Set<string>();
+  const outcome = await walkKeeping(context, { x: step.x, y: step.y, z: step.z }, why, (await houseReserve(context)).keep, [], GO_TO_RANGE, (seen) => {
+    for (const clause of openedClauses(seen)) opened.add(clause);
+  });
   if (context.signal.aborted) return { status: "stopped" };
-  return outcome.status === "succeeded" ? { status: "done", detail: `reached ${step.x} ${step.y} ${step.z}` } : { status: "failed", detail: outcome.error ?? `navigate ${outcome.status}` };
+  const words = [...opened].join("");
+  return outcome.status === "succeeded" ? { status: "done", detail: `reached ${step.x} ${step.y} ${step.z}${words}` } : { status: "failed", detail: `${outcome.error ?? `navigate ${outcome.status}`}${words}` };
 }
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {

@@ -24,7 +24,7 @@ import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
-import { describeOpenedRegion, regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
+import { regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape } from "./describe-escape.js";
@@ -38,7 +38,7 @@ const MAX_CROSSINGS = 2;
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
 const BOAT_FIRST_LENGTH = 24;
 import {
-  navigateOutcomes,
+  navigateOutcomes, describeOpenedRegion,
   parseNavigateRequest,
   NAVIGATE,
   NAVIGATE_DESCRIPTION,

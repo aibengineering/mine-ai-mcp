@@ -183,6 +183,16 @@ export type NavigationEvidence = z.output<typeof navigationEvidenceSchema>;
 export type NavigateResult = z.output<typeof navigateResultSchema>;
 export type NavigateOutput = ActionOutput<typeof NAVIGATE, NavigateResult>;
 
+/** A region a leg out opened: its holder, its id (null for a peer's: ids belong to one file), its owner, whether another bot stored it. */
+export type OpenedRegion = NonNullable<NavigationEvidence["regionsOpened"]>[number];
+
+/** How a result names an opened region: a peer's by its holder only, since its id is one of another bot's file. */
+export function describeOpenedRegion(region: OpenedRegion): string {
+  return region.peer
+    ? `${region.heldBy}'s protected area (owner ${region.owner})`
+    : `${region.heldBy}'s protected area #${region.regionId} (owner ${region.owner})`;
+}
+
 /** The code of a leg that got almost no nearer; the whole error text is built by `slowWalkText` (`slow-walk.ts`). */
 export const NAVIGATION_SLOW_CODE = "[NAVIGATION_SLOW]";
 
