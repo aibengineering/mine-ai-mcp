@@ -7,7 +7,7 @@ import { packKey } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
 import { createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
-import { observation } from "../../../test-support/navigation.js";
+import { flatWorld, observation } from "../../../test-support/navigation.js";
 import { described, digsClear } from "./build-cell.js";
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
@@ -155,6 +155,34 @@ test("the stand columns do not change while the world does not, wherever the bot
   const first = revisionWithBotAt(world, targeting, -3);
   assert.equal(revisionWithBotAt(world, targeting, 3), first, "walking toward the column does not pick another one");
   assert.equal(revisionWithBotAt(world, targeting, -3), first);
+});
+
+test("the target's way out is no cell the build's owed blocks close: a pocket they close is none, and the same pocket with that block not in the build is one", () => {
+  const world = structureWorld({ feet: new Vec3(3, 64, 1) });
+  for (const [x, y, z] of [[4, 64, 1], [3, 65, 1], [3, 64, 0], [3, 64, 2]] as const) world.put(new Vec3(x, y, z), "stone");
+  const pocket = { feet: { x: 3, y: 64, z: 1 }, remainingScaffolds: 0, overlayId: "" };
+  const footprint: [number, number, number][] = [[0, 64, 0], [1, 64, 0], [2, 64, 0], [0, 64, 1], [1, 64, 1], [2, 64, 1], [0, 64, 2], [1, 64, 2], [2, 64, 2]];
+  const wayOutFrom = (list: [number, number, number][]) => {
+    const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells(list), removeWrongBlocks: false });
+    targeting.refresh();
+    const resolved = targeting.outsideGoal().resolve(observation(3, 64, 1));
+    assert.equal(resolved.kind, "active");
+    return resolved.kind === "active" && resolved.isSatisfied(pocket, flatWorld());
+  };
+  assert.equal(wayOutFrom(footprint), false, "the owed cell at (2, 64, 1) closes the pocket");
+  assert.equal(wayOutFrom(footprint.filter(([x, y, z]) => !(x === 2 && y === 64 && z === 1))), true, "without that cell in the build, the pocket is a way out");
+});
+
+test("a wrong block the build digs and replaces closes a pocket as a block would: a torch walks through, the placed block does not", () => {
+  const world = structureWorld({ feet: new Vec3(3, 64, 1) });
+  for (const [x, y, z] of [[4, 64, 1], [3, 65, 1], [3, 64, 0], [3, 64, 2]] as const) world.put(new Vec3(x, y, z), "stone");
+  world.put(new Vec3(2, 64, 1), "torch");
+  const pocket = { feet: { x: 3, y: 64, z: 1 }, remainingScaffolds: 0, overlayId: "" };
+  const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells([[2, 64, 1]]), removeWrongBlocks: true });
+  targeting.refresh();
+  assert.equal(targeting.stateOf(cells([[2, 64, 1]])[0]!).kind, "diggable");
+  const resolved = targeting.outsideGoal().resolve(observation(3, 64, 1));
+  assert.equal(resolved.kind === "active" && resolved.isSatisfied(pocket, flatWorld()), false, "the torch cell is owed: the block placed there closes the pocket");
 });
 
 test("a stand column the world has since filled is chosen again, from where the bot stands", () => {
@@ -700,12 +728,35 @@ test("a step out of the structure that does not move the bot ends the run instea
   assert.ok(exits <= 3, `asked to step out ${exits} times`);
 });
 
-/** A correct far cell of the structure: it widens the bounds, so `outsideGoal` (near max.x + 2, max.z + 2) is out of reach of x <= 3. */
+test("a bot in the box whose navigator finds no path to a way out stops the build at the step out, and the same build completes once a route leaves", async () => {
+  const world = structureWorld({ feet: new Vec3(1, 64, 1) });
+  const shell = hollowBox();
+  let refuse = true;
+  // The navigator's answer for an exit it cannot route: a stopped leg, as the real route gives it.
+  const walled = {
+    ...world.physics,
+    route: async (request: Parameters<typeof world.physics.route>[0]) => {
+      if (refuse && request.onArrival === undefined) return { status: "stopped" as const, reason: "no path to a way out", elapsedMs: 0 };
+      return world.physics.route(request);
+    },
+  };
+  const stopped = await build(world.bot, { ...walled, cells: cells(shell), removeWrongBlocks: false });
+  assert.equal(stopped.status, "stopped");
+  assert.match(stopped.reason ?? "", /could not step out of the structure: no path to a way out/u);
+  assert.ok(stopped.placed < shell.length, "the block that would seal the bot in is the one left");
+  refuse = false;
+  const done = await build(world.bot, { ...walled, cells: cells(shell), removeWrongBlocks: false });
+  assert.equal(done.status, "complete");
+  const finalFeet = world.bot.entity.position.floored();
+  assert.ok(finalFeet.x < 0 || finalFeet.x > 2 || finalFeet.z < 0 || finalFeet.z > 2, `ended outside, at ${finalFeet}`);
+});
+
+/** A correct far cell of the structure: it widens the bounds, so the bot's cells at x <= 3 lie well inside them and the way out (`outsideGoal`) is beyond x 10. */
 const FAR_CELL: [number, number, number] = [10, 64, 0];
 
 /**
  * Routes of review B1's cycle, answering as the navigator does: an exit (no `onArrival`) completes inside its
- * `outsideGoal`, at (12, 64, 2); a route with `onArrival` puts the bot at its next `stands` cell and completes only
+ * `outsideGoal` (a way out of the widened bounds), at (12, 64, 2); a route with `onArrival` puts the bot at its next `stands` cell and completes only
  * through `onArrival` (navigation-run.ts 1052-1062); past the listed stands, `after` routes (the last stand repeats when
  * it is absent). `guard` aborts the run past 20 routes, so a spinning loop fails the test instead of hanging it.
  */

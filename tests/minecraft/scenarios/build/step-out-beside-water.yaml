@@ -1,0 +1,39 @@
+# The way out of a structure may end in water: a 3x3 build whose bot stands in its own cell, with a pool on its west side
+# (x -3..-1, z 0..2) and barrier walls (3 high) on its other three sides, so the water is the only open way out. The
+# build goes on from the cell the bot leaves by. (The fixture proves the water is the open side; it does not assert the
+# bot ends in the water.)
+name: build/step-out-beside-water
+template: ../../templates/flat-single-action.yaml
+tags: [acceptance]
+description: "A build whose bot stands in its own cells steps out beside water and the build completes"
+geometry:
+  - fill: { block: stone, from: [-8, -60, -8], to: [8, -60, 8] }
+  - fill: { block: water, from: [-3, -60, 0], to: [-1, -60, 2] }
+  - fill: { block: barrier, from: [3, -59, -1], to: [3, -57, 3] }
+  - fill: { block: barrier, from: [-1, -59, -1], to: [2, -57, -1] }
+  - fill: { block: barrier, from: [-1, -59, 3], to: [2, -57, 3] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: cobblestone, count: 9 }
+params:
+  action: build_structure
+  input:
+    blocks:
+      - { x: 0, y: -59, z: 0, block_name: cobblestone }
+      - { x: 1, y: -59, z: 0, block_name: cobblestone }
+      - { x: 2, y: -59, z: 0, block_name: cobblestone }
+      - { x: 0, y: -59, z: 1, block_name: cobblestone }
+      - { x: 1, y: -59, z: 1, block_name: cobblestone }
+      - { x: 2, y: -59, z: 1, block_name: cobblestone }
+      - { x: 0, y: -59, z: 2, block_name: cobblestone }
+      - { x: 1, y: -59, z: 2, block_name: cobblestone }
+      - { x: 2, y: -59, z: 2, block_name: cobblestone }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blockAt, block: cobblestone, pos: [0, -59, 0] }
+    - { kind: blockAt, block: cobblestone, pos: [2, -59, 2] }

@@ -43,7 +43,6 @@ import {
   anyGoal,
   describeCalculationFailure,
   exactBlockGoal,
-  nearGoal,
   packKey,
   type BlockPosition,
   type BreakBlockInPlace,
@@ -63,7 +62,7 @@ import { CellUses, stateToUse, useCell } from "./use-cell.js";
 import { takeScaffoldDown } from "./scaffold-takedown.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
-import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs } from "./build-enclosure.js";
+import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
@@ -370,10 +369,9 @@ export class BuildTargeting {
     );
   }
 
-  /** Any cell beside the structure but outside its bounds is a way out. */
+  /** Any side the structure cannot seal it in from is a way out. */
   outsideGoal(): Goal {
-    const feet = feetOf(this.bot);
-    return nearGoal({ x: this.#bounds.max.x + 2, y: feet.y, z: this.#bounds.max.z + 2 }, 2);
+    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || (this.stateOf(cell).kind === "diggable" && !digsClear(cell))), feetOf(this.bot).y);
   }
 
   private workGoal(target: BuildCell): Goal {

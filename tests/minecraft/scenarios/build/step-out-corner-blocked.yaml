@@ -1,0 +1,38 @@
+# The way out of a structure is any open side: here the +x/+z corner is a solid mass that cannot be dug, and the bot
+# stands in the floor layer it is asked to place (live 2026-12-02: a test pen's wall at that corner stopped a house).
+name: build/step-out-corner-blocked
+template: ../../templates/flat-single-action.yaml
+tags: [regression]
+description: "A build whose bot stands in its own cells steps out although the +x/+z corner is blocked (live 2026-12-02)"
+geometry:
+  - fill: { block: stone, from: [-8, -60, -8], to: [8, -60, 8] }
+  - fill: { block: barrier, from: [3, -61, 3], to: [6, -57, 6] }
+  - fill: { block: barrier, from: [2, -61, 3], to: [2, -57, 6] }
+  - fill: { block: barrier, from: [3, -61, 2], to: [6, -57, 2] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: cobblestone, count: 9 }
+params:
+  action: build_structure
+  input:
+    blocks:
+      - { x: 0, y: -59, z: 0, block_name: cobblestone }
+      - { x: 1, y: -59, z: 0, block_name: cobblestone }
+      - { x: 2, y: -59, z: 0, block_name: cobblestone }
+      - { x: 0, y: -59, z: 1, block_name: cobblestone }
+      - { x: 1, y: -59, z: 1, block_name: cobblestone }
+      - { x: 2, y: -59, z: 1, block_name: cobblestone }
+      - { x: 0, y: -59, z: 2, block_name: cobblestone }
+      - { x: 1, y: -59, z: 2, block_name: cobblestone }
+      - { x: 2, y: -59, z: 2, block_name: cobblestone }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blockAt, block: cobblestone, pos: [0, -59, 0] }
+    - { kind: blockAt, block: cobblestone, pos: [2, -59, 2] }
+    - { kind: blockAt, block: barrier, pos: [4, -59, 4] }
+    - { kind: blockAt, block: barrier, pos: [2, -59, 4] }
