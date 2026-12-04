@@ -17,8 +17,8 @@ import type { Template } from "./templates.ts";
  * and a default, never a protection: when claims alone are in the way, the refusal names `ignore_claims` (spec
  * 2026-11-25-sign-claims D6).
  */
-export async function siteRefusal(context: SkillContext, site: { template: Template; plan: HousePlan; what: string; areas: readonly ProtectedArea[]; claims: readonly SignClaimFact[]; unfinished: UnfinishedHouse | null | undefined; untracked: string; toward: Position | null; facing?: Facing; from: Position }): Promise<SkillResult | null> {
-  const { template, plan, what, areas, claims, unfinished, untracked, toward, facing, from } = site;
+export async function siteRefusal(context: SkillContext, site: { template: Template; plan: HousePlan; what: string; areas: readonly ProtectedArea[]; claims: readonly SignClaimFact[]; unfinished: UnfinishedHouse | null | undefined; untracked: string; toward: Position | null; facing?: Facing }): Promise<SkillResult | null> {
+  const { template, plan, what, areas, claims, unfinished, untracked, toward, facing } = site;
   const box = siteBox(plan);
   const { entry } = STRUCTURE_WORDS[plan.template.structure];
   const blocked = overlapsOf(areas, box);
@@ -30,7 +30,7 @@ export async function siteRefusal(context: SkillContext, site: { template: Templ
   const clear = found === null ? null : await groundedDoor(context.runtime, found);
   const where = clear === null
     ? `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-    : `the nearest site clear of them has its ${entry} ${describeWay(from, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
+    : `the nearest site clear of them has its ${entry} ${describeWay(plan.site.door, clear)} of this one's ${entry}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
   const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
   const blockers = [...blocked.map((area) => describeSiteBlocker(houses, area)), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";

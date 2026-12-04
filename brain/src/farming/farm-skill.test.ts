@@ -289,6 +289,19 @@ test("an area that appears between the site search and the making of the farm is
   assert.deepEqual(calls(runtime), []);
 });
 
+// T18 (plan 2026-11-29-build-engine-stages-order-registry-a3): a plot asked 30 blocks from the bot names its nearest clear
+// plot's way from the plot's middle, not from the bot.
+test("a plot asked 30 blocks off that overlaps an area measures its nearest clear plot from the asked middle", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  // Wide enough that no plot within the site search (16) of the asked middle is clear, so the refusal names the nearest spot.
+  runtime.areas = [{ regionId: 4, owner: "Tom", label: "tom's hut", min: { x: 5, y: 60, z: -25 }, max: { x: 55, y: 75, z: 25 } }];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9, x: 30, y: 64, z: 0 }, contextFor(runtime, { self: "Ayla" }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  // The clear middle -1 0 is 31 blocks west of the asked middle 30 0 (by hand); from the bot (0.5 0.5) it would read "2 blocks west".
+  assert.ok(detail.includes("has its middle 31 blocks west of this plot's middle, at -1 64 0"), detail);
+});
+
 test("no clear plot near gives the nearest clear spot's coordinates and protects nothing (live 2026-10-10: her own house undone)", async () => {
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
   // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.

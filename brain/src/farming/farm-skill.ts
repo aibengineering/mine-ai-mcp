@@ -118,7 +118,7 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   if ("refusal" in site) {
     if (site.overlaps === undefined && site.claimed === undefined) return { status: "failed", detail: site.refusal };
     const keptOff = { areas, claims, blocked: site.overlaps ?? [], claimed: site.claimed ?? [] };
-    return { status: "failed", detail: keptOffRefusal(context, snapshot, plot, `a ${plot.size}x${plot.size} ${crop} farm`, keptOff) };
+    return { status: "failed", detail: keptOffRefusal(context, plot, `a ${plot.size}x${plot.size} ${crop} farm`, keptOff) };
   }
   return makeFarm(context, snapshot, site.plot, crop, step.ignore_claims);
 }
@@ -136,13 +136,13 @@ interface KeptOff {
  * lies (live 2026-10-10: a farm protected over her own house, then leveling failed, and the house was undone). Claims
  * alone in the way name `ignore_claims` (spec 2026-11-25-sign-claims D6).
  */
-function keptOffRefusal(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, what: string, { areas, claims, blocked, claimed }: KeptOff): string {
+function keptOffRefusal(context: SkillContext, plot: FarmPlot, what: string, { areas, claims, blocked, claimed }: KeptOff): string {
   const { water } = plot;
   const clear = nearestClearSpot([...areaBoxes(areas), ...claims], water, (spot) => farmBox(farmPlot(spot, plot.size)));
   const clearOf = `protected areas${claims.length === 0 ? "" : " and claimed places"}`;
   const where = clear === null
     ? `no plot clear of ${clearOf} within ${SITE_SEARCH} blocks: ask whoever asked you, or farm somewhere else`
-    : `the nearest plot clear of them has its middle ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y + 1} ${clear.z} (clear of ${clearOf}; its ground is checked when you farm there): farm there with those coordinates, or if that fails for its ground, farm somewhere else`;
+    : `the nearest plot clear of them has its middle ${describeWay(water, clear)} of this plot's middle, at ${clear.x} ${clear.y + 1} ${clear.z} (clear of ${clearOf}; its ground is checked when you farm there): farm there with those coordinates, or if that fails for its ground, farm somewhere else`;
   const overlaps = [...(blocked.length === 0 ? [] : [describeOverlaps(context, blocked)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   return `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) ${overlaps}; ${where}${blocked.length === 0 ? ignoreClaimsClause("farm here") : ""}`;
 }
@@ -184,7 +184,7 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
   const claims = claimsToKeepOff(context, ignoreClaims);
   const box = farmBox(plot);
   const keptOff = { areas, claims, blocked: overlapsOf(areas, box), claimed: claimsOver(claims, box) };
-  if (keptOff.blocked.length > 0 || keptOff.claimed.length > 0) return { status: "failed", detail: keptOffRefusal(context, snapshot, plot, what, keptOff) };
+  if (keptOff.blocked.length > 0 || keptOff.claimed.length > 0) return { status: "failed", detail: keptOffRefusal(context, plot, what, keptOff) };
   // Protected before the first change, ring included: her own gathering never digs or tramples into it (ADR-012).
   const protection = await context.runtime.protectRegion({
     ...box,

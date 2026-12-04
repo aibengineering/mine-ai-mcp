@@ -85,6 +85,52 @@ test("a wall's site in a protected area is refused naming its start, and the nea
   assert.doesNotMatch(detail, /door/u, "a wall has no door in its refusal");
 });
 
+// T18 (plan 2026-11-29-build-engine-stages-order-registry-a3): the distance of the nearest clear site is measured from the
+// site asked for, never from the bot (live scale6: "7 blocks north", then "4 blocks north" for the same spot). Literal
+// expectations, worked out by hand from the coordinates each case sets (the bot stands 38.5 blocks south of the wall's
+// start, 20.5 blocks north-west-ish of the house door; a measure from the bot would print 39 or 21 blocks, never these).
+test("a refusal's nearest clear site is measured from the asked site, not from the bot", async () => {
+  const cases: { name: string; detail: () => Promise<string>; phrase: string }[] = [
+    {
+      // the bot stands at 6.5 69 -35.5: from there the clear start 7 64 3 would read "39 blocks south"
+      name: "a wall's start, the bot 38.5 blocks off",
+      detail: async () => {
+        const runtime = botAtOrigin([]);
+        runtime.snapshot = { ...runtime.snapshot, position: { x: 6.5, y: 69, z: -35.5 } };
+        const plan = planTemplate(templateFor("stone-wall")!, siteAt({ x: 10, y: 64, z: 3 }, null, "east"));
+        runtime.areas = [{ ...siteBox(plan), regionId: 7, label: "Mira's garden", owner: "Mira" }];
+        return failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
+      },
+      phrase: "has its start 3 blocks west of this one's start, at 7 64 3",
+    },
+    {
+      // the bot stands at 0.5 64 -20.5: from there the clear door 11 64 0 would read "23 blocks south-east"
+      name: "a house's door asked by its x y z, the bot 20.5 blocks off",
+      detail: async () => {
+        const runtime = botAtOrigin();
+        runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -20.5 } };
+        const asked = siteAt({ x: 20, y: 64, z: 0 }, null);
+        runtime.areas = [{ ...siteBox(planTemplate(classicTemplate("medieval", "small")!, asked)), regionId: 7, label: "Mira's garden", owner: "Mira" }];
+        return failure(await runStep({ skill: "build", structure: "house", size: "small", x: 20, y: 64, z: 0 }, contextFor(runtime, { style: "medieval", self: "Ayla" })));
+      },
+      phrase: "has its door 9 blocks west of this one's door, at 11 64 0",
+    },
+    {
+      // the bot stands at 0.5 64 0.5, the chosen door 0 64 2: from the bot the clear door -9 64 2 would read "10 blocks west"
+      name: "a house with no x y z",
+      detail: async () => {
+        const claim = claimOver(await defaultHouseBox());
+        return failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim] })));
+      },
+      phrase: "has its door 9 blocks west of this one's door, at -9 64 2",
+    },
+  ];
+  for (const { name, detail, phrase } of cases) {
+    const text = await detail();
+    assert.ok(text.includes(phrase), `${name}: ${text}`);
+  }
+});
+
 // T9: a wall's record, in the note of a new site and in the blocker's heading, is named by its start.
 test("a new site over an unfinished wall names its start in the note and the blocker", () => {
   const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };

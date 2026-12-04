@@ -77,7 +77,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, context.templates);
     // Others' sign claims are kept clear of too unless the step says otherwise.
     const claims = claimsToKeepOff(context, step.ignore_claims);
-    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing, from: snapshot.position });
+    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing });
     if (refused !== null) return refused;
     // Only what the first stage needs, named as the step that fetches it: get_items adds to what she carries, so asking
     // for the whole bill fetched it twice and filled her inventory (live 2026-10-02).
