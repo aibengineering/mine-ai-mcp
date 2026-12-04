@@ -1,6 +1,6 @@
 // Making a zone flat at a walking level: the protection of its margin, the plan, the tools and fill, the batches.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
-import { SUPPORT_REACH, levelBox, levelPlan, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
+import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -19,19 +19,25 @@ const LEVEL_TOOL_LOSSES = { perClass: 6, total: 6 };
 const FILL_MARGIN = 4;
 export const FILL_MARGIN_BELOW = 8;
 
-/** What a leveling that ended `done` changed: the blocks it moved, and the cells it left because it may not dig them. */
+/**
+ * What a leveling that ended `done` changed: the blocks it moved, and the cells it left because it may not dig them.
+ * When it leveled only a `part` of the zone, `rest` is about the blocks the zone's plan still moves outside it.
+ */
 export interface LevelCounts {
   readonly moved: number;
   readonly left: number;
+  readonly rest?: number;
+  readonly part?: Zone;
 }
 
 /**
  * How a zone is leveled: `fillWith` the block asked for the holes; `claims` others' sign claims the zone keeps off
  * (spec 2026-11-25-sign-claims D6: only a `level_area` step without `ignore_claims` passes them; a house or a farm
  * checked its own site already, and their `ignore_claims` must not be undone here); `report` hears the counts of a
- * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale).
+ * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale); `part`: over the `budget`, level a part of
+ * the zone that fits it instead of refusing (plan 2026-11-29-build-scale-a1; only `level_area` asks).
  */
-type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void };
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean };
 
 /**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
@@ -83,26 +89,98 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
-async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions, reserved: readonly { readonly item: string; readonly count: number }[], { min, max }: ReturnType<typeof levelBox>): Promise<SkillResult> {
-  const inventory = (await context.runtime.status()).inventory;
-  const spare = spareOf(context, inventory, reserved);
-  const planFor = (area: LevelArea) => levelPlan(zone, level, area, fillBlockFor(cellCount(levelPlan(zone, level, area, "dirt", options).phases.fillFirst), spare, options.fillWith), options);
-  let area = await readLevelArea(context, min, max, 0);
-  let plan = planFor(area);
-  if (plan.floating) {
-    // A platform in the air: the ground to build its support column from is further down than the zone's own layers.
-    area = await readLevelArea(context, min, max, SUPPORT_REACH);
-    plan = planFor(area);
-    if (plan.floating) return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
-  }
-  if (plan.batches.length === 0) {
+async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions, reserved: Reserved, box: LevelBox): Promise<SkillResult> {
+  let inventory = (await context.runtime.status()).inventory;
+  const keep = new Set(options.keep);
+  const planOf = (target: Zone, area: LevelArea) => planWithFill(target, level, area, { ...options, keep }, spareOf(context, inventory, reserved));
+  const whole = await grounded(context, box, await readLevelArea(context, box.min, box.max, 0), (read) => chooseGo(zone, read, undefined, planOf));
+  if (whole.plan.floating) return floatingRefusal(what);
+  if (whole.plan.batches.length === 0) {
     options.report?.({ moved: 0, left: 0 });
     return { status: "done", detail: `${what} is already level` };
   }
-  const moved = plan.dug + plan.filled;
-  // A pit is told whatever the count (run 13: a cellar dug by repeated small levels passed silently under the budget).
-  const pitNote = plan.pit > 0 ? ` (this digs a pit ${plan.pit} deep)` : "";
-  if (options.budget !== undefined && moved > options.budget) return overBudget(what, plan, pitNote, moved, options.budget);
+  // A pit is told whatever the count (run 13: a cellar dug by repeated small levels passed silently under the budget),
+  // by the whole zone's plan: the far wall of a part is the zone still to level.
+  const pitNote = whole.plan.pit > 0 ? ` (this digs a pit ${whole.plan.pit} deep)` : "";
+  const toolLosses = new ToolLosses(LEVEL_TOOL_LOSSES);
+  const remadeNotes: LevelRun["remadeNotes"] = [];
+  let area = whole.area;
+  let leftInAll = 0;
+  // One go, but for a part of which she may not dig a single cell: the next one then, in the same step.
+  for (;;) {
+    const go = await grounded(context, box, area, (read) => chooseGo(zone, read, options.part ? options.budget : undefined, planOf));
+    if (go.plan.floating) return floatingRefusal(what);
+    const named = go.part === undefined ? what : `${what}, part x ${go.part.zone.minX}..${go.part.zone.maxX} z ${go.part.zone.minZ}..${go.part.zone.maxZ}`;
+    const moves = go.plan.dug + go.plan.filled;
+    if (options.budget !== undefined && moves > options.budget) return overBudget(named, go.plan, pitNote, moves, options.budget);
+    const levelRun: LevelRun = { context, what: named, plan: go.plan, area: go.area, reserved, toolLosses, counts: { left: 0, done: 0 }, remadeNotes };
+    const ended = await runLevelPlan(levelRun, inventory, options.fillWith);
+    if (ended !== null) return ended;
+    const { left } = levelRun.counts;
+    leftInAll += left;
+    if (go.part !== undefined && left > 0 && left >= moves) {
+      // Nothing of it moved: the next step would choose the same part again, for ever. Its cells are set aside.
+      for (const cell of go.plan.batches.flat()) keep.add(areaKey(cell.x, cell.y, cell.z));
+      inventory = (await context.runtime.status()).inventory;
+      area = go.area;
+      continue;
+    }
+    options.report?.({ moved: go.plan.dug - left + go.plan.filled, left: leftInAll, ...(go.part !== undefined && { rest: go.part.rest, part: go.part.zone }) });
+    return { status: "done", detail: `${leveledDetail(named, go.plan, left, leftInAll)}${pitNote}${remadeClause(remadeNotes)}` };
+  }
+}
+
+/** "leveled X: dug N, filled M", with the support column built and the cells left (`leftInAll`; `left` of them in this plan). */
+function leveledDetail(what: string, plan: LevelPlan, left: number, leftInAll: number): string {
+  const around = leftInAll === 0 ? "" : ` (left ${leftInAll} cell${leftInAll === 1 ? "" : "s"} it may not dig, leveled around)`;
+  const column = plan.support === 0 ? "" : ` (${plan.support} of them a support column up from the ground)`;
+  return `leveled ${what}: dug ${plan.dug - left}, filled ${plan.filled}${column}${around}`;
+}
+
+/** What one go of a leveling builds: the whole zone's plan, or a part of it with the blocks the zone's plan moves outside the part. */
+interface LevelGo {
+  readonly area: LevelArea;
+  readonly plan: LevelPlan;
+  readonly part?: { readonly zone: Zone; readonly rest: number };
+}
+
+/** The whole zone's plan from `area`; over `partBudget` (none: never), the part of it `partPlanFor` gives. */
+function chooseGo(zone: Zone, area: LevelArea, partBudget: number | undefined, planOf: (target: Zone, area: LevelArea) => LevelPlan): LevelGo {
+  const whole = planOf(zone, area);
+  const chosen = partBudget === undefined ? null : partPlanFor(zone, whole, partBudget, (part) => planOf(part, area));
+  if (chosen === null) return { area, plan: whole };
+  const { minX, maxX, minZ, maxZ } = chosen.part;
+  // Counted cell by cell: the part's plan may hold a support column the zone's plan has not.
+  const rest = whole.batches.flat().filter(({ x, z }) => x < minX || x > maxX || z < minZ || z > maxZ).length;
+  return { area, plan: chosen.plan, part: { zone: chosen.part, rest } };
+}
+
+/** `choose` from `area`; when its plan floats, again from a deeper read: the ground its support column stands on is further down. */
+async function grounded(context: SkillContext, { min, max }: LevelBox, area: LevelArea, choose: (area: LevelArea) => LevelGo): Promise<LevelGo> {
+  const go = choose(area);
+  return go.plan.floating ? choose(await readLevelArea(context, min, max, SUPPORT_REACH)) : go;
+}
+
+/** `target` planned with the fill the stacks allow ({@link fillBlockFor}). */
+function planWithFill(target: Zone, level: number, area: LevelArea, options: LevelZoneOptions, has: (item: string) => number): LevelPlan {
+  // How many liquid cells there are does not depend on the block: counted first with the fill of none, then planned.
+  const liquid = cellCount(levelPlan(target, level, area, fillBlockFor(0, has, options.fillWith), options).phases.fillFirst);
+  return levelPlan(target, level, area, fillBlockFor(liquid, has, options.fillWith), options);
+}
+
+/** The refusal of a fill with nothing to stand on. */
+function floatingRefusal(what: string): SkillResult {
+  return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
+}
+
+/**
+ * One plan's work: its tools and first fill fetched, the liquid filled and the dig, then the holes. Null when it all
+ * went through. Cells it may not touch (someone's crafting table, a block under water) are left and counted, as a
+ * player would level around them (live 2026-10-02: one table on a treetop stopped a whole site).
+ */
+async function runLevelPlan(levelRun: LevelRun, inventory: Stacks, fillWith: string | undefined): Promise<SkillResult | null> {
+  const { context, what, plan, reserved } = levelRun;
+  const spare = spareOf(context, inventory, reserved);
   const needs = toolsMissing(context, plan, inventory, reserved);
   const first = cellCount(plan.phases.fillFirst);
   const firstFill = plan.phases.fillFirst[0]?.[0]?.block;
@@ -111,23 +189,13 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
     const got = await getItems(context, needs, { purpose: `the tools${firstFill === undefined ? "" : " and fill"} to level ${what}`, means: true });
     if (got.status !== "done") return got;
   }
-  // Cells it may not touch (someone's crafting table, a block under water) are left and leveled around, as a player
-  // would (live 2026-10-02: one table on a treetop stopped a whole site); anything else stops the job.
-  const levelRun: LevelRun = { context, what, plan, area, reserved, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 }, remadeNotes: [] };
-  const run = (batches: readonly (readonly TerrainCell[])[]) => buildLevelBatches(levelRun, batches);
+  const run = (batches: Batches) => buildLevelBatches(levelRun, batches);
   context.progress?.(`leveling ${what}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
   const dug = await run([...plan.phases.fillFirst, ...plan.phases.dig]);
   if (dug !== null) return dug;
   const holes = cellCount(plan.phases.fillAfter);
-  if (holes > 0) {
-    const filled = await fillHoles(context, what, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, options.fillWith), run);
-    if (filled !== null) return filled;
-  }
-  const { left } = levelRun.counts;
-  const around = left === 0 ? "" : ` (left ${left} cell${left === 1 ? "" : "s"} it may not dig, leveled around)`;
-  const column = plan.support === 0 ? "" : ` (${plan.support} of them a support column up from the ground)`;
-  options.report?.({ moved: plan.dug - left + plan.filled, left });
-  return { status: "done", detail: `leveled ${what}: dug ${plan.dug - left}, filled ${plan.filled}${column}${around}${pitNote}${remadeClause(levelRun.remadeNotes)}` };
+  if (holes === 0) return null;
+  return fillHoles(context, what, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, fillWith), run);
 }
 
 type LevelPlan = ReturnType<typeof levelPlan>;

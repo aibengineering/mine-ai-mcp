@@ -848,6 +848,18 @@ test("a job that takes the same step once per part runs all its parts with no co
   assert.equal(asked, 4, "no step was sent back");
 });
 
+test("a tile over the block budget is leveled a part a step, with no correction, and the order ends done", async () => {
+  const runtime = levelingWorld();
+  // 10x10, six high: 600 blocks, three steps (plan 2026-11-29-build-scale-a1 T7).
+  for (let x = 0; x < 10; x += 1) for (let z = 0; z < 10; z += 1) for (let y = 64; y < 70; y += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  const step = { step: { skill: "level_area", x1: 0, z1: 0, x2: 9, z2: 9, y: 64 } };
+  const { told, asked } = await orderLeveling(runtime, [step, step, step, { done: "the zone is level" }]);
+  assert.match(told, /\("level the ground around Tom"\) is done: the zone is level/u);
+  assert.equal(asked, 4, "no step was sent back");
+  assert.deepEqual([...runtime.world.values()].filter((block) => block !== "air"), [], "every block of the pile dug");
+});
+
 test("giving up names the last step's result when it did one part of a job, not when it finished", async () => {
   const unusable = ["nope", "nope", "nope", "nope", "nope", "nope"];
   const part = await orderLeveling(threeTileZone(), [LEVEL_AROUND_TOM, ...unusable]);

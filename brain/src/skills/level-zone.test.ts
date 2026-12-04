@@ -5,6 +5,7 @@ import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { LEVEL_BLOCK_BUDGET } from "../building/terrain.ts";
 import { levelZone } from "./level-zone.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
 
@@ -253,11 +254,16 @@ test("leveling goes on around a cell it may not dig, and says so", async () => {
   assert.equal(builds(runtime).length, 2, "the batch after the refused one still ran");
 });
 
-test("level_area refuses above its block budget, says how many blocks and how deep, and digs nothing", async () => {
+/** A square of `side` columns from 0,0 at y 64 under the block budget with no `part`, as a house or farm site is leveled. */
+function levelWholeOrRefuse(runtime: FakeRuntime, side: number) {
+  return levelZone(contextFor(runtime, { areas: [] }), { minX: 0, maxX: side - 1, minZ: 0, maxZ: side - 1 }, 64, `${side}x${side} at y 64`, { below: 1, budget: LEVEL_BLOCK_BUDGET });
+}
+
+test("leveling with no parts refuses above its block budget, says how many blocks and how deep, and digs nothing", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
   for (let x = 0; x < 10; x += 1) for (let z = 0; z < 10; z += 1) for (let y = 64; y <= 66; y += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
-  const result = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 9, z2: 9, y: 64 }), contextFor(runtime, { areas: [] }));
+  const result = await levelWholeOrRefuse(runtime, 10);
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
   assert.match(detail, /^leveling 10x10 at y 64 means moving 300 blocks \(300 to dig, 0 to fill\), up to 3 deep; at most 256 blocks are moved at a time: ask for a smaller area or a nearer height/u);
@@ -265,18 +271,18 @@ test("level_area refuses above its block budget, says how many blocks and how de
   assert.equal(builds(runtime).length, 0);
 });
 
-test("level_area names a deep dig as a pit of its depth when it is refused, and no tower or hill as one", async () => {
+test("a refused leveling names a deep dig as a pit of its depth, and no tower or hill as one", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
   // A hole: the ground stands at 74 all round and the level is 64.
   runtime.groundTop = 74;
-  const result = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 4, z2: 4, y: 64 }), contextFor(runtime, { areas: [] }));
+  const result = await levelWholeOrRefuse(runtime, 5);
   assert.match(result.status === "failed" ? result.detail : "", /means moving 275 blocks .*up to 11 deep \(this digs a pit 11 deep\)/u);
   // A tower of the same height in flat ground is cut, not dug into.
   const flat = new FakeRuntime();
   flat.snapshot = { ...flat.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
   for (let x = 0; x < 5; x += 1) for (let z = 0; z < 5; z += 1) for (let y = 64; y <= 74; y += 1) flat.world.set(`${x},${y},${z}`, "dirt");
-  const tower = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 4, z2: 4, y: 64 }), contextFor(flat, { areas: [] }));
+  const tower = await levelWholeOrRefuse(flat, 5);
   assert.doesNotMatch(tower.status === "failed" ? tower.detail : "", /pit/u);
 });
 

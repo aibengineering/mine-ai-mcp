@@ -61,16 +61,34 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   if (width > zoneSide || depth > zoneSide) return { status: "failed", detail: `the zone is ${width} by ${depth}: at most ${zoneSide} by ${zoneSide} at a time` };
   // One layer under the level: a flat floor, bridged over a pond or a ravine, not columns hanging into it (owner,
   // 2026-10-02: "a flat platform of 1 level").
-  const options: TileOptions = { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, ...(step.fill !== undefined && { fillWith: step.fill }) };
+  const options: TileOptions = { keep, below: 1, budget: LEVEL_BLOCK_BUDGET, part: true, ...(step.fill !== undefined && { fillWith: step.fill }) };
   // Others' sign claims are kept off unless the step says otherwise (spec 2026-11-25-sign-claims D6).
   const claims = claimsToKeepOff(context, step.ignore_claims);
   const size = `${width}x${depth}`;
-  if (levelTiles(zone).length === 1) return levelZone(context, zone, level, `${size} at y ${level}`, { ...options, claims });
+  if (levelTiles(zone).length === 1) return levelOneTile(context, zone, level, `${size} at y ${level}`, { ...options, claims });
   return levelTiled(context, { zone, level, size, from: snapshot.position }, options, claims);
 }
 
 /** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
-type TileOptions = LevelOptions & { readonly fillWith?: string };
+type TileOptions = LevelOptions & { readonly fillWith?: string; readonly part: true };
+
+/** A zone of one tile; when the step leveled only a part of it, the result says what is left and that the step goes on. */
+async function levelOneTile(context: SkillContext, zone: Zone, level: number, what: string, options: TileOptions & { readonly claims: readonly SignClaimFact[] }): Promise<SkillResult> {
+  let counts: LevelCounts = { moved: 0, left: 0 };
+  const result = await levelZone(context, zone, level, what, { ...options, report: (got) => { counts = got; } });
+  if (result.status !== "done" || counts.part === undefined) return result;
+  return { status: "done", detail: `${result.detail}; about ${blocks(counts.rest)} left to move in it: send the same level_area step again to go on`, goesOn: partKey(counts.part) };
+}
+
+/** "60 blocks", "1 block". */
+function blocks(count = 0): string {
+  return `${count} block${count === 1 ? "" : "s"}`;
+}
+
+/** What tells one leveled part from the next in `goesOn`: all four sides, since a cell left behind keeps the first ones. */
+function partKey(part: Zone): string {
+  return `part ${part.minX},${part.minZ},${part.maxX},${part.maxZ}`;
+}
 
 /** A zone of several tiles one step levels: its size (`64x48`) and walking level, and where she stands. */
 interface TiledZone {
@@ -106,9 +124,10 @@ async function levelTiled(context: SkillContext, job: TiledZone, options: TileOp
 }
 
 /**
- * Levels the tiles nearest first until one moves blocks or fails; a tile that moved none (already level, or left with
- * only cells it may not dig) is counted as checked and the next one is tried. No progress is stored: the world is the
- * record, and the same step again finds the tiles leveled before already level.
+ * Levels the tiles nearest first until one moves blocks (a whole tile, or a part of one over the block budget) or
+ * fails; a tile that moved none (already level, or left with only cells it may not dig) is counted as checked and the
+ * next one is tried. No progress is stored: the world is the record, and the same step again finds the tiles leveled
+ * before already level.
  */
 async function levelNearestTile(context: SkillContext, job: TiledZone, options: TileOptions, zoneRegion: number): Promise<SkillResult> {
   const tiles = tilesNearestFirst(levelTiles(job.zone), job.from);
@@ -121,6 +140,9 @@ async function levelNearestTile(context: SkillContext, job: TiledZone, options: 
     if (result.status !== "done") return result;
     left += counts.left;
     if (counts.moved === 0) continue;
+    if (counts.part !== undefined) {
+      return { status: "done", detail: `${result.detail}; about ${blocks(counts.rest)} left in this tile, ${index} of ${tiles.length} tiles level before it: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ} ${partKey(counts.part)}` };
+    }
     const checked = index + 1;
     if (checked === tiles.length) return { status: "done", detail: `${result.detail}; ${wholeZoneLevel(job, left)}` };
     return { status: "done", detail: `${result.detail}; ${checked} of ${tiles.length} tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level`, goesOn: `tile ${tile.minX},${tile.minZ}` };
