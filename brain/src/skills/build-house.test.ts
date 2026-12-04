@@ -92,7 +92,7 @@ test("a build names the substitute items a stage still misses, as the fetch step
   runtime.snapshot = { ...runtime.snapshot, inventory };
   const result = await runStep({ skill: "build", structure: "house", size: "small", materials: { roof: "oak_planks" } }, contextFor(runtime, { style: "medieval" }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /the walls \(stage 2\) needs 14 oak_stairs: fetch exactly the missing items with get_items, then \{"skill":"build"/u);
+  assert.match(result.status === "done" ? result.detail : "", /the walls \(stage 2\) lacks 14 oak_stairs beyond what you carry: fetch exactly the missing items with get_items, then \{"skill":"build"/u);
   assert.ok(builds(runtime).length > 0 && builds(runtime).length < 4, "only the first stage's parts were sent");
 });
 

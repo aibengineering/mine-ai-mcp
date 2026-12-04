@@ -80,7 +80,7 @@ test("a build stops between stages for materials and goes on at the next stage w
   const context = contextFor(runtime, { building });
   const first = await runStep(rondavel(), context);
   assert.equal(first.status, "done");
-  assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) needs .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
+  assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) lacks .* beyond what you carry: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
   assert.doesNotMatch(detailOf(first), /the build is complete/u, "a stage stop is not a finished build");
   assert.equal(builds(runtime).length, 1, "the floor is one call");
   assert.deepEqual({ template: building.unfinished?.template, family: building.unfinished?.family, stage: building.unfinished?.stage, stages: building.unfinished?.stages, stageName: building.unfinished?.stageName, part: building.unfinished?.part, prepared: building.unfinished?.prepared },
@@ -120,7 +120,7 @@ test("a new house's stage-1 refusal names the other ways (materials, another hou
   runtime.snapshot = { ...runtime.snapshot, inventory: FLOOR_BILL };
   const next = await runStep(stepSchema.parse(JSON.parse(given)), context);
   assert.equal(next.status, "done", detailOf(next));
-  assert.match(detailOf(next), /^stages 1-1 of 4 of the rondavel are built .*: the walls \(stage 2\) needs/u);
+  assert.match(detailOf(next), /^stages 1-1 of 4 of the rondavel are built .*: the walls \(stage 2\) lacks/u);
   assert.equal(builds(runtime).length, 1, "the floor is one call");
 });
 
@@ -138,7 +138,7 @@ async function floorBuilt(runtime: FakeRuntime) {
 test("a resumed stage bills the cells not yet right; a failed read bills the whole stage; a body that is down is thrown, not a failed read", async () => {
   const bodyDown = () => new BodyDown({ at: new Date(Date.now() + 30_000).toISOString(), attempt: 1, of: 6 }, new Error("[RUNTIME_UNRESPONSIVE] gone"));
   const cases: { name: string; read: "world" | Error; says: RegExp | null }[] = [
-    { name: "half of the walls stand", read: "world", says: /^stages 2-2 of 4 of the rondavel are built .*: the roof \(stage 3\) needs.*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u },
+    { name: "half of the walls stand", read: "world", says: /^stages 2-2 of 4 of the rondavel are built .*: the roof \(stage 3\) lacks.* beyond what you carry: .*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u },
     { name: "the read fails", read: new Error("the box could not be read"), says: /^missing .* for stage 2 of 4 \(walls\) of a rondavel .*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u },
     { name: "the body is down", read: bodyDown(), says: null },
   ];
@@ -379,8 +379,19 @@ test("a roof with no block to stand on stops before the roof, not halfway, and n
   const short = new FakeRuntime();
   standingWithPolicy(short, SMALL_MEDIEVAL.filter((stack) => stack.name !== "spruce_slab"));
   const both = await runStep(medievalStep(), contextFor(short, { building: { unfinished: null } }));
-  assert.match(detailOf(both), /the roof \(stage 3\) needs 7 spruce_slab and about 3 blocks to stand on for its cells 8 above the ground/u);
+  assert.match(detailOf(both), /the roof \(stage 3\) lacks 7 spruce_slab beyond what you carry and needs about 3 blocks to stand on for its cells 8 above the ground \(scaffold .*\): /u);
   assert.match(detailOf(both), /fetch exactly the missing items and 3 or more blocks to stand on with get_items, then/u);
+});
+
+test("a stand-on need with dirt carried is said as what the stage needs to stand on, not as a shortfall beyond what is carried", async () => {
+  // Carried scaffold blocks (2 dirt, admitted) do not net the count yet (a separate, pre-existing issue): the stand-on part says
+  // the stage needs 3, and must not claim that 3 is what lies beyond what the bot carries.
+  const carried = new FakeRuntime();
+  standingWithPolicy(carried, [...SMALL_MEDIEVAL, { name: "dirt", count: 2 }]);
+  const result = await runStep(medievalStep(), contextFor(carried, { building: { unfinished: null } }));
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /: the roof \(stage 3\) needs about 3 blocks to stand on for its cells 8 above the ground \(scaffold /u);
+  assert.doesNotMatch(detailOf(result), /beyond what you carry/u);
 });
 
 test("the stop before the roof, the scaffold fetched, the step it gave sends the roof", async () => {
