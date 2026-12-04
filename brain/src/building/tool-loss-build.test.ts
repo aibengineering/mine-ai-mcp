@@ -83,7 +83,7 @@ test("a pickaxe lost mid-stage is made from the house's planks when no log is ne
   assert.equal(log[0], "build");
   assert.ok(log.includes("craft wooden_pickaxe"), "the pickaxe was made from the planks carried");
   assert.equal(log.at(-1), "build", "the stage's next build_structure was sent after it");
-  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house.*; remade wooden_pickaxe \(used 5 oak_planks of what you carried\)$/u);
+  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house.*; remade wooden_pickaxe \(used 5 oak_planks of what you carried\); the build is complete: nothing of it is left to build$/u);
 });
 
 test("a pickaxe whose planks are made again from the logs carried adds no note to the build's result", async () => {

@@ -69,7 +69,7 @@ test("a build by template builds that template and remembers it by id and family
   const runtime = new FakeRuntime();
   standingWith(runtime, SMALL_MEDIEVAL);
   const result = await runStep(rondavel(), contextFor(runtime, { remember: (place) => places.push(place) }));
-  assert.match(detailOf(result), /^built a rondavel, door at -?\d+ 64 -?\d+ facing north$/u);
+  assert.match(detailOf(result), /^built a rondavel, door at -?\d+ 64 -?\d+ facing north; the build is complete: nothing of it is left to build$/u);
   assert.deepEqual(places[0]!.house, { template: "rondavel", family: "africa", door: { x: 0, y: 64, z: 2 }, facing: "north", materials: {}, dimension: "minecraft:overworld" });
 });
 
@@ -81,6 +81,7 @@ test("a build stops between stages for materials and goes on at the next stage w
   const first = await runStep(rondavel(), context);
   assert.equal(first.status, "done");
   assert.match(detailOf(first), /^stages 1-1 of \d+ of the rondavel are built .*: the walls \(stage 2\) needs .*: fetch exactly the missing items with get_items, then \{"skill":"build","template":"rondavel","x":0,"y":64,"z":2,"own":true\} again to go on; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u);
+  assert.doesNotMatch(detailOf(first), /the build is complete/u, "a stage stop is not a finished build");
   assert.equal(builds(runtime).length, 1, "the floor is one call");
   assert.deepEqual({ template: building.unfinished?.template, family: building.unfinished?.family, stage: building.unfinished?.stage, stages: building.unfinished?.stages, stageName: building.unfinished?.stageName, part: building.unfinished?.part, prepared: building.unfinished?.prepared },
     { template: "rondavel", family: "africa", stage: 1, stages: 4, stageName: "walls", part: 1, prepared: true });
@@ -163,7 +164,7 @@ test("an old note resumes its classic house: no template in it, its kind names m
   const site = { door: { x: 5, y: 64, z: 0 }, facing: "north" as const };
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: { kind: "small medieval house", site, part: 3, prepared: true, materials: {} } };
   const result = await runStep(stepSchema.parse({ skill: "build", size: "small" }), contextFor(runtime, { building }));
-  assert.match(detailOf(result), /^built a small medieval house, door at 5 64 0 facing north$/u, "at its own door, not a new site behind the bot");
+  assert.match(detailOf(result), /^built a small medieval house, door at 5 64 0 facing north; the build is complete: nothing of it is left to build$/u, "at its own door, not a new site behind the bot");
   assert.equal(building.unfinished, null);
 });
 
@@ -187,7 +188,7 @@ test("a new house over an unfinished record says the old one is no longer tracke
   const cases = [
     { name: "built", unfinished: { kind: "rondavel", template: "rondavel", site: { door, facing: "north" as const }, part: 1, prepared: true, materials: {} }, area: true, failBuild: false, status: "done", says: /^built a small medieval house.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected until released/u },
     { name: "a part fails", unfinished: { kind: "rondavel", template: "rondavel", site: { door, facing: "north" as const }, part: 1, prepared: true, materials: {} }, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected/u },
-    { name: "its template is gone", unfinished: { kind: "gone house", template: "gone", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 3, prepared: true, materials: {} }, area: false, failBuild: false, status: "done", says: /your unfinished gone house at 0 64 2 is no longer tracked$/u },
+    { name: "its template is gone", unfinished: { kind: "gone house", template: "gone", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 3, prepared: true, materials: {} }, area: false, failBuild: false, status: "done", says: /your unfinished gone house at 0 64 2 is no longer tracked; the build is complete: nothing of it is left to build$/u },
   ] as const;
   for (const { name, unfinished, area, failBuild, status, says } of cases) {
     const runtime = new FakeRuntime();

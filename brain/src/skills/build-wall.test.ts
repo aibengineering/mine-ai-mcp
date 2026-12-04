@@ -15,7 +15,7 @@ import { builds, contextFor } from "./skill-fixtures.test.ts";
 
 const STEP: Step = { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" };
 const SITE = { door: { x: 10, y: 64, z: 3 }, facing: "east" as const };
-const DONE = "finished a stone wall, start at 10 64 3 facing east, running south for 9 blocks";
+const DONE = "finished a stone wall, start at 10 64 3 facing east, running south for 9 blocks; the build is complete: nothing of it is left to build";
 const LIMITS = { places: 12, lately: 3, farms: 4, times: 60 };
 
 /** A runtime whose bot carries the stone wall's whole bill. */

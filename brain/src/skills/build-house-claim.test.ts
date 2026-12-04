@@ -96,6 +96,7 @@ for (const failure of ["refusal", "throw", "read throws", "part failure"]) test(
     assert.match(result.status === "failed" ? result.detail : "", /Part could not finish/u);
   } else assert.equal(building.unfinished, null);
   assert.match(result.detail, failure === "throw" ? /claim sign placed:/u : /no claim sign yet:/u);
+  if (failure !== "throw") assert.doesNotMatch(result.detail, /the build is complete/u, "a house whose claim sign is still to write is not finished");
 });
 
 for (const blank of [false, true]) test(`a resumed ${blank ? "blank" : "standing"} wall claim retains its attachment for improvement`, async () => {

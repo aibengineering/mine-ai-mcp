@@ -27,6 +27,8 @@ import type { Cell } from "./structure-audit.ts";
 
 /** An unfinished house is resumed only by a build step this close to its door; farther away a new one is started. */
 export const RESUME_RANGE = 6;
+/** The end of a finished build's result (a house or a wall): the model reads it as the build being over (plan 2026-11-29-build-engine-stages-order-registry-a3 T17). */
+export const BUILD_COMPLETE = "; the build is complete: nothing of it is left to build";
 
 /**
  * Builds a house from a template where the bot stands, facing the requester, with carried blocks only (the
@@ -243,7 +245,9 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   house.forget();
   const name = `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
   const clauses = `${claimClause(claim, identity.owner)}${replaced}${remadeClause(remadeNotes)}`;
-  if (template.structure !== "house") return rememberFinishedWall(context, plan, name, clauses);
+  // The claim sign is no part of the bill: with it still to write, the build is not over, so the words wait for it.
+  const complete = claim === null || claimWritten(claim) ? BUILD_COMPLETE : "";
+  if (template.structure !== "house") return rememberFinishedWall(context, plan, name, clauses, complete);
   const { door, facing } = plan.site;
   const roof = plan.roofTop;
   const memory = { door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }) };
@@ -256,7 +260,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
       ? { template: template.id, family: template.family, ...memory }
       : { size: template.classic.size, style: template.classic.style, ...memory },
   });
-  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${clauses}` };
+  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${clauses}${complete}` };
 }
 
 /**
@@ -264,12 +268,12 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
  * Q-W5): no `house`, and no `own` either, which alone counts as having a home (`homeOf`, the no-home opportunity). The
  * result it gives never starts with "built": the run analysis counts those as houses.
  */
-function rememberFinishedWall(context: SkillContext, plan: HousePlan, name: string, clauses: string): SkillResult {
+function rememberFinishedWall(context: SkillContext, plan: HousePlan, name: string, clauses: string, complete: string): SkillResult {
   const { door: start, facing } = plan.site;
   const { toward, length } = wallRun(plan);
   const where = `${start.x} ${start.y} ${start.z} facing ${facing}, running ${toward} for ${length} blocks`;
   context.remember?.({ name, detail: `start ${where}` });
-  return { status: "done", detail: `finished a ${plan.template.kind}, start at ${where}${clauses}` };
+  return { status: "done", detail: `finished a ${plan.template.kind}, start at ${where}${clauses}${complete}` };
 }
 
 /**
