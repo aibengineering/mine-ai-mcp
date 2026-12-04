@@ -300,8 +300,8 @@ export interface SignLinesInput {
 export interface NarrateInput {
   readonly persona: Persona;
   readonly objective: string;
-  /** An order's end or new phase, or an event fact that does not claim the order is still active. */
-  readonly outcome: "done" | "failed" | "progress" | "event";
+  /** An order's end or new phase, a fact that asks something of a player (`ask`), or an event fact that does not claim the order is still active. */
+  readonly outcome: "done" | "failed" | "progress" | "ask" | "event";
   readonly detail: string;
   readonly history: readonly ChatLine[];
 }

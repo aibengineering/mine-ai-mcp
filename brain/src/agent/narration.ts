@@ -15,17 +15,20 @@ interface NarrationHost {
 export class AgentNarration {
   constructor(private readonly host: NarrationHost) {}
 
-  /** Progress from a stopped order is silent; repeated facts and frequent updates never ask the model again. */
-  progress(work: Work, fact: string): void {
+  /**
+   * Progress from a stopped order is silent; repeated facts and frequent updates never ask the model again. `now`: a
+   * fact that asks something of a player, asked past the frequency limit.
+   */
+  progress(work: Work, fact: string, now = false): void {
     const { options, stack } = this.host;
     if (!stack.includes(work) || fact === work.lastFact) return;
     work.lastFact = fact;
     options.log(`  now: ${fact}`);
-    const asked = monotonicNow() - work.spokenAt >= options.persona.settings.narrateEverySeconds * 1_000;
+    const asked = now || monotonicNow() - work.spokenAt >= options.persona.settings.narrateEverySeconds * 1_000;
     options.journal?.({ kind: "progress", objective: work.objective.text, fact, asked });
     if (!asked) return;
     work.spokenAt = monotonicNow();
-    void this.narrate(work.objective.text, "progress", fact, work.whisperTo, () => stack.includes(work));
+    void this.narrate(work.objective.text, now ? "ask" : "progress", fact, work.whisperTo, () => stack.includes(work));
   }
 
   /** A late progress line is dropped if its order stopped while the chat tier thought (BRN-11). */

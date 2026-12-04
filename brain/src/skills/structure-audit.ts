@@ -21,9 +21,19 @@ const refusedAuditSchema = z.object({
  * they do not count toward giving the house up.
  */
 export function refusedCells(result: Readonly<Record<string, unknown>> | undefined): Cell[] {
+  return refusedFor(result, "policy");
+}
+
+/** The named cells a `build_structure` audit says were refused because a body (a player, a mob) was in them. */
+export function entityRefusedCells(result: Readonly<Record<string, unknown>> | undefined): Cell[] {
+  return refusedFor(result, "entity");
+}
+
+/** The named cells of the `refused` groups whose cause is `cause`. */
+function refusedFor(result: Readonly<Record<string, unknown>> | undefined, cause: string): Cell[] {
   const parsed = refusedAuditSchema.safeParse(result);
   if (!parsed.success) return [];
-  return parsed.data.structure.left.filter((group) => group.reason === "refused").flatMap((group) => group.named.filter((cell) => cell.cause === "policy").map(({ x, y, z }) => ({ x, y, z })));
+  return parsed.data.structure.left.filter((group) => group.reason === "refused").flatMap((group) => group.named.filter((cell) => cell.cause === cause).map(({ x, y, z }) => ({ x, y, z })));
 }
 
 const leftGroupsSchema = z.object({ structure: z.object({ left: z.array(z.object({ reason: z.string(), named: z.array(z.object({ cause: z.string().optional() })) })) }) });

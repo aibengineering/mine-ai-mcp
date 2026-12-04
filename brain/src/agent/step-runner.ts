@@ -49,7 +49,7 @@ interface StepRunnerHost {
   startStep(work: Work, controller: AbortController, step: Step): void;
   /** The step's yields wait for the ticks that see the inventory after the step (and one more). */
   endStep(work: Work, controller: AbortController): void;
-  progress(work: Work, fact: string): void;
+  progress(work: Work, fact: string, now?: boolean): void;
   journalState(step: string | null): void;
   runSignal(): AbortSignal;
   neededWork(work: Work): Work;
@@ -208,9 +208,9 @@ export class StepRunner {
       alive: gain.alive,
       ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),
       // Only an order is narrated (owner, 2026-10-02); its own goals show in the monitor.
-      ...(requester !== null && { progress: (fact: string) => {
+      ...(requester !== null && { progress: (fact: string, how?: { readonly now?: boolean }) => {
         gain.alive();
-        this.host.progress(work, fact);
+        this.host.progress(work, fact, how?.now);
       } }),
     };
   }

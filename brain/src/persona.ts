@@ -89,7 +89,7 @@ export const personaSchema = z.strictObject({
     maxSkillFailuresInARow: z.number().int().min(2).max(50).default(6),
     /** After a "stop", how long it rests before going back to its own goal. */
     restAfterStopSeconds: z.number().int().min(0).max(3_600).default(60),
-    /** Working on an order, at most one line about what it does now every this many seconds (0: at each change). */
+    /** Working on an order, at most one line about what it does now every this many seconds (0: at each change); a fact that asks something of a player is said at once. */
     narrateEverySeconds: z.number().int().min(0).max(3_600).default(30),
     /**
      * Lines from one player less than this many ms apart are read together as one message and get one answer (spec

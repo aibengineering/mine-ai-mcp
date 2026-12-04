@@ -176,7 +176,7 @@ export class Agent {
       soil: this.soil,
       lastHeard: this.lastHeard,
       relations: this.relations,
-      progress: (work, fact) => this.narration.progress(work, fact),
+      progress: (work, fact, now) => this.narration.progress(work, fact, now),
       journalState: (step) => this.journalState(step),
       runSignal: () => this.runSignal,
       neededWork: (work) => neededWork(this.stack, work),

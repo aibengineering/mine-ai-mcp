@@ -59,8 +59,11 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
-  /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}). */
-  readonly progress?: (fact: string) => void;
+  /**
+   * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
+   * `now`: a fact that asks something of a player, narrated at once whatever `narrateEverySeconds` says.
+   */
+  readonly progress?: (fact: string, how?: { readonly now?: boolean }) => void;
   /** Told where a fetch is travelling to (a place it saw the block), and null when it arrived or gave up: getting nearer counts as progress for the no-gain stop. */
   readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
   /** Told that the step is alive without doing anything the brain can see (a follower holding beside a player who stands still): resets the silence limit. */

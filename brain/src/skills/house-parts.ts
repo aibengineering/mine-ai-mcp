@@ -1,15 +1,16 @@
 // Sending a planned house to the runtime part by part, shared by build and improve_house.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
 import type { ActOutcome } from "../body.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import type { ItemCount, Position } from "../runtime-client.ts";
+import type { ItemCount, NearbyPlayer, Position } from "../runtime-client.ts";
 import { NO_KEEP } from "../walk-keep.ts";
 import { houseScaffoldReserveFrom } from "../walks.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, endedForWantOfRoute, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+import { auditSuffix, endedForWantOfRoute, entityRefusedCells, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
 
 /** What stops {@link buildParts} short, and what it tells the model. */
 interface PartsOptions {
@@ -120,19 +121,57 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
         return { status: "stopped" };
       }
       const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
-      // A refusal is read from the audit's structured groups, not from the error text. One refusal may be transient
-      // (an animal in the cell, a route that timed out): the house is kept with the refused cells; the same cell
-      // refused again on a resume is the one that would be refused for good, so the site is given up.
-      // A stop that is no refusal keeps the cells an earlier one named (refusal A, a tool failure, refusal A again is a repeat).
-      const refused = refusedCells(outcome.result);
-      options.leave(Math.min(index, plan.batches.length - 1), refused.length > 0 ? refused : undefined);
-      const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
-      if (repeated) options.abandon?.();
-      const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
-      return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${again}` };
+      return endFailedPart(context, what, options, { outcome, part, resumeAt: Math.min(index, plan.batches.length - 1), why });
     }
   }
   return null;
+}
+
+/** A part that failed for good: leaves the record with the cells refused, gives the site up on a repeat, and says what the model is told. */
+async function endFailedPart(context: SkillContext, what: string, options: PartsOptions, failure: { readonly outcome: ActOutcome; readonly part: string; readonly resumeAt: number; readonly why: string }): Promise<SkillResult> {
+  const { outcome, part, resumeAt, why } = failure;
+  // A refusal is read from the audit's structured groups, not from the error text. One refusal may be transient
+  // (an animal in the cell, a route that timed out): the house is kept with the refused cells; the same cell
+  // refused again on a resume is the one that would be refused for good, so the site is given up.
+  // A stop that is no refusal keeps the cells an earlier one named (refusal A, a tool failure, refusal A again is a repeat).
+  const refused = refusedCells(outcome.result);
+  options.leave(resumeAt, refused.length > 0 ? refused : undefined);
+  const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
+  if (repeated) options.abandon?.();
+  const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
+  // A site given up has no step to send again, so nothing is asked of a player there.
+  const occupied = repeated ? "" : await tellOccupied(context, what, entityRefusedCells(outcome.result));
+  if (context.signal.aborted) return { status: "stopped" };
+  return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied}${again}` };
+}
+
+/** Each player whose body meets one of `cells`, with the first such cell. */
+function playersIn(cells: readonly Cell[], players: readonly NearbyPlayer[]): { readonly name: string; readonly cell: Cell }[] {
+  return players.flatMap(({ username, position }) => {
+    if (position === null) return [];
+    const cell = cells.find((candidate) => cellIntersectsPlayerBody(candidate, position));
+    return cell === undefined ? [] : [{ name: username, cell }];
+  });
+}
+
+/**
+ * The model's clauses for the players standing in refused cells, each also narrated at once: no step of ours moves a
+ * player, and unasked she walked to them three times (live wall12). Empty when none is there or the body is down.
+ */
+async function tellOccupied(context: SkillContext, what: string, cells: readonly Cell[]): Promise<string> {
+  if (cells.length === 0) return "";
+  let players: readonly NearbyPlayer[];
+  try {
+    players = (await context.runtime.status()).players;
+  } catch {
+    return "";
+  }
+  if (context.signal.aborted) return "";
+  return playersIn(cells, players).map(({ name, cell }) => {
+    const at = `${cell.x} ${cell.y} ${cell.z}`;
+    context.progress?.(`${name} stands in a cell of ${what} at ${at}: it cannot be placed until they step out`, { now: true });
+    return `; ${name} stands in a cell of it (${at}): no step moves a player: they must step out themselves; send the same step only once they have left it`;
+  }).join("");
 }
 
 /** The runtime cannot replace a kept support: refuse before it reports an impossible build as progress. */
