@@ -104,6 +104,14 @@ test("the note of an unfinished wall names its start, and a house's still its do
   assert.equal(memoryNote({ kind: "unfinished_house", house }).note, "I left a small medieval house unfinished at part 1, door 4 64 2 facing north.");
 });
 
+// T19: a gone wall's recall names it a wall (memory.ts `recall`, the structure's noun), a gone house stays a house.
+test("a wall whose template is gone is recalled as no longer a wall you know how to build", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const lost = recall([memoryNote({ kind: "unfinished_house", house: { kind: "gone wall", site, part: 2, structure: "wall", template: "no-such-wall" } }).context], LIMITS);
+  assert.equal(lost.unfinished, null);
+  assert.deepEqual(lost.gone, ["your unfinished gone wall is no longer a wall you know how to build; its protected area stays until you release_area it"]);
+});
+
 test("an unfinished house keeps its materials; an older note has none", () => {
   const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
   const withMaterials = { kind: "small medieval house", site, part: 2, prepared: true, materials: { roof: "dirt" } };

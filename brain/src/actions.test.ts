@@ -33,14 +33,16 @@ test("a build names the player it is for, a Minecraft username, never with own (
   assert.equal(describeStep(stepSchema.parse({ skill: "build", structure: "house", template: "medieval-small", for: "Tester" })), "build the medieval-small house for Tester");
 });
 
-test("list_houses takes a family, abandon_house nothing", () => {
+test("list_houses takes a family; abandon_house takes nothing and names a house or a wall", () => {
   const step = stepSchema.parse({ skill: "list_houses", family: "africa" });
   assert.equal(describeStep(step), 'look up the houses of the family "africa"');
   assert.equal(stepSchema.safeParse({ skill: "list_houses" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "list_houses", family: "" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "list_houses", family: "x".repeat(41) }).success, false, "a family name is short");
-  assert.equal(describeStep(stepSchema.parse({ skill: "abandon_house" })), "give up your unfinished house");
+  assert.equal(describeStep(stepSchema.parse({ skill: "abandon_house" })), "give up your unfinished house or wall");
   assert.equal(stepSchema.safeParse({ skill: "abandon_house", extra: 1 }).success, false);
+  // T19: the abandon_house line names a house or a wall, the nouns of the registry's structures (not a written list).
+  assert.match(skillUsage("abandon_house", "europe", fixture), /^\{"skill":"abandon_house"\} {2}give up your unfinished house or wall for good: /u);
 });
 
 test("the build line lists the own family's house ids, says where their details are, names the other families and how to read them", () => {

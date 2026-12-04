@@ -497,6 +497,38 @@ test("a new house whose site cannot be prepared does not keep its site protected
   assert.equal(building.unfinished, null);
 });
 
+// Plan 2026-11-29-build-engine-stages-order-registry-a3 T19: the wall texts of the build step (build-house.ts :78 and :309).
+const WALL_STEP = stepSchema.parse({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" });
+
+test("a wall short of its blocks, with an unfinished house elsewhere, says this would be a new wall here", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  const house: UnfinishedHouse = { kind: "small medieval house", template: "medieval-small", structure: "house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: house };
+  const result = await runStep(WALL_STEP, contextFor(runtime, { building, requester: "Steve" }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /; this would be a new wall here: your unfinished small medieval house for Ayla is /u, detail);
+  assert.match(detail, /a new wall here leaves it untracked/u, detail);
+});
+
+test("a new wall whose site cannot be prepared is given up in a wall's words, and its record is forgotten", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 41 }] };
+  // Tom's garden is protected over the wall's site once the wall's own area is: preparing the site then fails as an overlap.
+  const protect = runtime.protectRegion.bind(runtime);
+  runtime.protectRegion = async (request) => {
+    const outcome = await protect(request);
+    if (outcome.status === "succeeded" && !request.label.startsWith("leveling")) runtime.areas.push({ ...outcome.area, regionId: 99, label: "Tom's garden", owner: "Tom" });
+    return outcome;
+  };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const result = await runStep(WALL_STEP, contextFor(runtime, { building }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /^could not prepare the site of a stone wall.*that unfinished wall is given up/u);
+  assert.equal(building.unfinished, null);
+});
+
 test("a house built with other blocks sends them, checks the shortfall of that bill and remembers the materials", async () => {
   const places: KnownPlace[] = [];
   const runtime = new FakeRuntime();

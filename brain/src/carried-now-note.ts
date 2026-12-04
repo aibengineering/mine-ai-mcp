@@ -1,7 +1,6 @@
 // The note that tells a model its refused build can go on: everything it was missing is carried now.
 import { STAND_ON_WORDS } from "./building/stage-progress.ts";
 import type { WorkInput } from "./mind.ts";
-import { NEW_HOUSE_NOTE } from "./protected-areas.ts";
 
 /**
  * A build refused for missing materials, when all of them are carried now: said, since the model did not see it (live
@@ -21,7 +20,7 @@ export function nowCarried(input: WorkInput): string {
   if (needed.length === 0 || needed.some((match) => (carried.get(match[2]!) ?? 0) < Number(match[1]))) return "";
   // A refusal that offered a new site first names the old house's step: quoting the first step there would push the replacement.
   // One that lacks blocks to stand on lacks what the inventory list above cannot show.
-  if (refused.detail.includes(NEW_HOUSE_NOTE) || refused.detail.includes(STAND_ON_WORDS)) return "";
+  if (/this would be a new \S+ here/u.test(refused.detail) || refused.detail.includes(STAND_ON_WORDS)) return "";
   return `Everything ${what} was missing (${list}) is carried now: ${buildStepIn(refused.detail) ?? "build it again."}`;
 }
 

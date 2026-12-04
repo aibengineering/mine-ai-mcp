@@ -6,6 +6,7 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import { checkMaterials, shapesForMaterials } from "../building/materials.ts";
 import { replacedHouseNote, siteRefusal } from "../building/new-site.ts";
+import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, wallRun, type HousePlan } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffoldReserve, stageAt, stageCells, stageCellsNow, stagesBuilt } from "../building/stage-progress.ts";
 import { classicTemplate, familiesOf, housesOf, templateFor, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
@@ -73,8 +74,8 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
     // and each refused start left its site protected for good: 16 house boxes, most of them never built).
     const areas = await everyArea(context.runtime, plan.site.door);
-    // What a new house here would leave untracked, said before anything is replaced (the old house's step is read first).
-    const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, context.templates);
+    // What a new house or wall here would leave untracked, said before anything is replaced (the old structure's step is read first).
+    const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
     // Others' sign claims are kept clear of too unless the step says otherwise.
     const claims = claimsToKeepOff(context, step.ignore_claims);
     const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing });
@@ -305,7 +306,7 @@ async function prepareSite(context: SkillContext, site: { plan: HousePlan; what:
     // back to it, protected a "temp_house" over it, and tried again).
     if (/overlaps protected area/u.test(prepared.detail)) {
       house.forget();
-      return { status: "failed", detail: `could not prepare the site of ${what}: ${prepared.detail}; that unfinished house is given up: build a new one somewhere clear` };
+      return { status: "failed", detail: `could not prepare the site of ${what}: ${prepared.detail}; that unfinished ${STRUCTURE_WORDS[plan.template.structure].noun} is given up: build a new one somewhere clear` };
     }
     house.leave(0, false);
     return { status: "failed", detail: `could not prepare the site of ${what}: ${prepared.detail}; ${buildAgain(plan, again)} tries again` };

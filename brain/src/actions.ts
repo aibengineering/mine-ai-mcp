@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials, FACINGS, turnFacing } from "./building/blueprint.ts";
 import { wallLine } from "./building/plan.ts";
-import { STRUCTURE_IDS } from "./building/structures.ts";
+import { STRUCTURE_IDS, STRUCTURE_NOUNS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { FAR_TRIES } from "./gathering/limits.ts";
@@ -222,7 +222,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "farm": return `{"skill":"farm","crop":"<item to plant>","size":<3|5|7|9>}  make a crop farm like a player: a size x size plot right behind you (away from whoever asked; or add "x","y","z" for its middle, y at walking level), leveled, water poured in its middle, tilled and planted with the crop item (wheat_seeds, carrot, potato, beetroot_seeds); needs a hoe, some of the crop item and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle) harvests what is ripe and replants it; crops take a while to ripen near the water`;
     case "build": return buildUsage(family, templates) + wallsUsage(templates);
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
-    case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished house for good: it is no longer tracked and its protected area is released; what stands stays`;
+    case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
   }
 }
@@ -277,7 +277,7 @@ export function describeStep(step: Step): string {
     case "farm": return `farm ${step.crop ?? "the crop it has"} (${step.size}x${step.size})${step.x === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}`;
     case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
-    case "abandon_house": return "give up your unfinished house";
+    case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;
   }
 }

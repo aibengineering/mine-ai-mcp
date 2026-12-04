@@ -1,6 +1,7 @@
 // Whose word may make a character let go of what it has, and the check of an ordered step against it (specs
 // 2026-11-18-destructive-order-checks A, 2026-11-29-destructive-orders-rest A).
 import { dropEntries, type Step } from "./actions.ts";
+import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
@@ -88,6 +89,8 @@ export interface ConsentInput {
   readonly areas: readonly ProtectedArea[];
   /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
   readonly houseOwner?: string | undefined;
+  /** The unfinished record's structure (`UnfinishedHouse.structure`): its noun names it in a refusal; undefined: a house. */
+  readonly houseStructure?: StructureId | undefined;
   readonly tally: LetGoTally;
   /** The monotonic clock, as the tally was recorded with. */
   readonly now: number;
@@ -127,9 +130,10 @@ function refusalOfStep(input: ConsentInput, requester: string, trusted: readonly
 function houseRefusal(input: ConsentInput, requester: string, trusted: readonly string[]): string | null {
   const owner = input.houseOwner;
   if (owner !== undefined && owner.toLowerCase() === requester.toLowerCase()) return null;
+  const noun = STRUCTURE_WORDS[input.houseStructure ?? "house"].noun;
   const orTrusted = trusted.length > 0 ? ` or on the word of someone you trust (${namesWords(trusted, "or")})` : "";
-  if (owner === undefined || owner.toLowerCase() === input.persona.username.toLowerCase()) return `you give up your house only for your own goal${orTrusted}`;
-  return `you give up the house you build for ${owner} only on ${owner}'s word${orTrusted}`;
+  if (owner === undefined || owner.toLowerCase() === input.persona.username.toLowerCase()) return `you give up your ${noun} only for your own goal${orTrusted}`;
+  return `you give up the ${noun} you build for ${owner} only on ${owner}'s word${orTrusted}`;
 }
 
 /** A release of an area the requester does not own; an unknown id is left to the skill, which fails as it always did. */

@@ -2,7 +2,7 @@
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
-import { STRUCTURE_WORDS } from "./building/structures.ts";
+import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
 import type { KnownPlace } from "./mind.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -137,34 +137,40 @@ interface SiteHouses extends Owner {
   readonly templates?: ReadonlyMap<string, Template> | undefined;
 }
 
-/** The words {@link newSiteNote} opens with: a result holding them offered a new site, so its first step is the old house's. */
-export const NEW_HOUSE_NOTE = "this would be a new house here";
+/**
+ * The words {@link newSiteNote} opens with for a new structure's noun ("house", "wall"): a result holding them, `this would
+ * be a new <noun> here`, offered a new site, so its first step is the old structure's (`carried-now-note.ts` reads any noun).
+ */
+export const newStructureNote = (noun: string) => `this would be a new ${noun} here`;
 
 /**
- * What a new house here would do to the unfinished one: said, with the step that goes on with it, before anything is
+ * What a new structure here would do to the unfinished one: said, with the step that goes on with it, before anything is
  * replaced (live 2026-11-10: a step copied from 380 blocks away started a second house and left the first untracked).
- * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). Starting the new house stays the
+ * `way` is where the unfinished house lies from the new door ("380 blocks north-west"). `structure` is the new site's
+ * (its noun is the new one's: a house over an unfinished wall says "house"). Starting the new house stays the
  * model's choice: this only informs. Starts with "; " (it follows a sentence of the result). `self` names whose house it is
  * (an unfinished house of another player is named with him).
  */
-export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, templates?: ReadonlyMap<string, Template>): string {
+export function newSiteNote(unfinished: UnfinishedHouse, way: string, self: string | undefined, structure: StructureId, templates?: ReadonlyMap<string, Template>): string {
   const { door } = unfinished.site;
   const goesOn = templateOfHouse(unfinished, templates) === undefined ? "gives it up" : "goes on with it";
-  return `; ${NEW_HOUSE_NOTE}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new house here leaves it untracked`;
+  const noun = STRUCTURE_WORDS[structure].noun;
+  return `; ${newStructureNote(noun)}: ${unfinishedName(unfinished, self)} is ${way} (${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} ${coords(door)}), and ${resumeStep(unfinished, templates)} ${goesOn}; a new ${noun} here leaves it untracked`;
 }
 
 /**
- * What an area in the way of a new house site is. Her own area around the door of her unfinished house, or of a house
- * she finished, is that house (run 17b: a restart left her half-built house as "protected area #1 (yours: leveling
+ * What an area in the way of a new site is. Her own area around the door of her unfinished structure, or of one she
+ * finished, is that structure (run 17b: a restart left her half-built house as "protected area #1 (yours: leveling
  * would dig it up)" and she was refused her own site); any other area as {@link describeOverlaps} says it.
  */
 export function describeSiteBlocker(houses: SiteHouses, area: ProtectedArea): string {
   const holds = (label: string, door: Position) => earlierProtections(houses, label, door, -1, [area]).length > 0;
   const { unfinished } = houses;
   if (unfinished !== null && unfinished !== undefined && holds(unfinished.kind, unfinished.site.door)) {
-    const heading = `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (area #${area.regionId}, ${STRUCTURE_WORDS[unfinished.structure ?? "house"].entry} at ${coords(unfinished.site.door)})`;
-    // A house whose template is gone has no step that goes on with it: only giving it up is left.
-    if (templateOfHouse(unfinished, houses.templates) === undefined) return `${heading}: its template is no longer a house you know how to build: {"skill":"abandon_house"} gives it up`;
+    const { noun, entry } = STRUCTURE_WORDS[unfinished.structure ?? "house"];
+    const heading = `an area of yours, that is ${unfinishedName(unfinished, houses.self)} (area #${area.regionId}, ${entry} at ${coords(unfinished.site.door)})`;
+    // A structure whose template is gone has no step that goes on with it: only giving it up is left.
+    if (templateOfHouse(unfinished, houses.templates) === undefined) return `${heading}: its template is no longer a ${noun} you know how to build: {"skill":"abandon_house"} gives it up`;
     return `${heading}: ${resumeStep(unfinished, houses.templates)} goes on with it, or {"skill":"abandon_house"} to give it up`;
   }
   for (const { house } of houses.places) {

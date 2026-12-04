@@ -121,7 +121,7 @@ test("abandon_house without an unfinished house fails and touches nothing", asyn
   ownAreaAround(runtime, 5, "small medieval house", HUT_DOOR);
   for (const building of [{ unfinished: null as UnfinishedHouse | null }, undefined]) {
     const result = await runStep({ skill: "abandon_house" }, contextFor(runtime, { self: "self", ...(building !== undefined && { building }) }));
-    assert.deepEqual(result, { status: "failed", detail: "you have no unfinished house to give up" });
+    assert.deepEqual(result, { status: "failed", detail: "you have no unfinished house or wall to give up" });
   }
   assert.deepEqual(runtime.submitted, []);
   assert.equal(runtime.areas.length, 1, "a finished house's area is not an unfinished house's");

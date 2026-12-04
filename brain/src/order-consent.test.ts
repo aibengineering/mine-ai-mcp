@@ -88,6 +88,13 @@ test("the player a house is built for may have it given up; anyone else untruste
   assert.equal(consentRefusal(input({ step: abandon, houseOwner: "Ayla", objective: order("Server") })), null, "a trusted speaker");
 });
 
+// Plan 2026-11-29-build-engine-stages-order-registry-a3 T19: a wall's give-up refusal names a wall, not a house.
+test("giving up a wall on an untrusted word is refused in the wall's words", () => {
+  const abandon: Step = { skill: "abandon_house" };
+  assert.equal(consentRefusal(input({ step: abandon, houseStructure: "wall", houseOwner: "Mia", objective: order("Tom") })), `${NOT_TRUSTED} Tom is not someone you trust with that: you give up the wall you build for Mia only on Mia's word or on the word of someone you trust (Server)`);
+  assert.equal(consentRefusal(input({ step: abandon, houseStructure: "wall", objective: order("Mia") })), `${NOT_TRUSTED} Mia is not someone you trust with that: you give up your wall only for your own goal or on the word of someone you trust (Server)`, "an older wall record names nobody");
+});
+
 test("a give is allowed up to the share of each item kind, one more is refused", () => {
   assert.equal(consentRefusal(input({ step: give(10) })), null);
   const refused = consentRefusal(input({ step: give(11) }));

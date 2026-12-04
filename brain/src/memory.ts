@@ -273,7 +273,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
       const { house } = memory;
       if (house !== null && templateOfHouse(house, templates) === undefined) {
-        gone.push(`your unfinished ${house.kind} is no longer a house you know how to build; its protected area stays until you release_area it`);
+        gone.push(`your unfinished ${house.kind} is no longer a ${STRUCTURE_WORDS[house.structure ?? "house"].noun} you know how to build; its protected area stays until you release_area it`);
         unfinished = null;
       } else unfinished = house;
     }

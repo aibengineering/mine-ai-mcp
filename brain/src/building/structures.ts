@@ -12,3 +12,6 @@ export const STRUCTURE_WORDS: Readonly<Record<StructureId, { readonly entry: str
   house: { entry: "door", noun: "house" },
   wall: { entry: "start", noun: "wall" },
 };
+
+/** Every structure's noun joined by "or" ("house or wall"): what a text names when no one structure is on record. */
+export const STRUCTURE_NOUNS = STRUCTURE_IDS.map((id) => STRUCTURE_WORDS[id].noun).join(" or ");

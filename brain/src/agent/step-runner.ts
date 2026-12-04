@@ -133,7 +133,7 @@ export class StepRunner {
     work.startInventory ??= inventoryTotals(snapshot.inventory);
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), derived: options.trustDerived === true, objective: work.objective, step,
-      inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner,
+      inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       tally: this.letGo, now: monotonicNow(),
     });
   }

@@ -40,3 +40,10 @@ test("the carried-now note stops only after a done at the refusal's own site, an
     else assert.equal(note, "", label);
   }
 });
+
+// T19: a refusal whose new-site note names a wall is the same as a house's: its first step is the old wall's, so no nudge.
+test("a refusal that offered a new wall site gets no carried-now note, as a house's does", () => {
+  const wallNote = `; this would be a new wall here: your unfinished stone wall is 2 blocks east (start 1 64 2), and {"skill":"build","structure":"wall","template":"stone-wall","x":1,"y":64,"z":2,"facing":"east"} goes on with it; a new wall here leaves it untracked`;
+  const refusal: StepRecord = { ...REFUSAL, detail: `${REFUSAL.detail}${wallNote}` };
+  assert.equal(nowCarried(workWith([refusal])), "");
+});

@@ -134,15 +134,20 @@ test("a refusal's nearest clear site is measured from the asked site, not from t
 // T9: a wall's record, in the note of a new site and in the blocker's heading, is named by its start.
 test("a new site over an unfinished wall names its start in the note and the blocker", () => {
   const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
-  assert.match(newSiteNote(wall, "2 blocks east", "Ayla"), /your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
+  assert.match(newSiteNote(wall, "2 blocks east", "Ayla", "wall"), /your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new wall here leaves it untracked$/u);
+  // The new site's noun is the new structure's: a house over an unfinished wall says "house", the wall's own start stays.
+  assert.match(newSiteNote(wall, "2 blocks east", "Ayla", "house"), /^; this would be a new house here: your unfinished stone wall is 2 blocks east \(start 10 64 3\), and .* a new house here leaves it untracked$/u);
   const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
   assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): /u);
+  // T19: a gone wall's template is named as a wall, not a house, in the blocker (protected-areas.ts `describeSiteBlocker`).
+  const gone: UnfinishedHouse = { ...wall, template: "no-such-wall" };
+  assert.match(describeSiteBlocker({ self: "Ayla", unfinished: gone, places: [] }, area), /^an area of yours, that is your unfinished stone wall \(area #7, start at 10 64 3\): its template is no longer a wall you know how to build: \{"skill":"abandon_house"\} gives it up$/u);
 });
 
 // T2 (plan 2026-11-29-destructive-orders-rest-a2): a wall built for another player is named with him in the note, the blocker and the replaced record.
 test("an unfinished wall built for Tom is named with him in a new site's note, the blocker and the replaced record", () => {
   const wall: UnfinishedHouse = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {}, owner: "Tom", dimension: "minecraft:overworld" };
-  assert.match(newSiteNote(wall, "2 blocks east", "Ayla"), /^; this would be a new house here: your unfinished stone wall for Tom is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new house here leaves it untracked$/u);
+  assert.match(newSiteNote(wall, "2 blocks east", "Ayla", "wall"), /^; this would be a new wall here: your unfinished stone wall for Tom is 2 blocks east \(start 10 64 3\), and .* goes on with it; a new wall here leaves it untracked$/u);
   const area = { regionId: 7, label: "stone wall", owner: "Ayla", min: { x: 9, y: 63, z: 2 }, max: { x: 11, y: 65, z: 4 } };
   assert.match(describeSiteBlocker({ self: "Ayla", unfinished: wall, places: [] }, area), /^an area of yours, that is your unfinished stone wall for Tom \(area #7, start at 10 64 3\): /u);
   assert.equal(replacedHouseNote(contextFor(botAtOrigin(), { self: "Ayla" }), wall, []), "; your unfinished stone wall for Tom at 10 64 3 is no longer tracked");

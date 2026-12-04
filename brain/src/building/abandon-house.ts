@@ -1,6 +1,7 @@
 // `abandon_house`: giving up the unfinished house for good (plan 2026-11-09-house-templates Task 4c).
 import { earlierProtections, ownLevelingOver } from "../protected-areas.ts";
 import { unfinishedName } from "./house-facts.ts";
+import { STRUCTURE_NOUNS } from "./structures.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 
@@ -11,7 +12,7 @@ import { releaseArea } from "../skills/protect-area.ts";
  */
 export async function abandonHouse(context: SkillContext): Promise<SkillResult> {
   const unfinished = context.building?.unfinished;
-  if (context.building === undefined || unfinished === null || unfinished === undefined) return { status: "failed", detail: "you have no unfinished house to give up" };
+  if (context.building === undefined || unfinished === null || unfinished === undefined) return { status: "failed", detail: `you have no unfinished ${STRUCTURE_NOUNS} to give up` };
   const { door } = unfinished.site;
   const regions = await context.runtime.protectedRegions();
   const house = earlierProtections(context, unfinished.kind, door, -1, regions);
