@@ -24,10 +24,18 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // (plan 2026-11-29-destructive-orders-rest T1b step 4 and its review item 1).
   // 6870 for the walls clause of the build line: 406 characters (about 119 tokens) measured the work worst case 6710
   // against 6600 (6750 less 150 reserved), so the allowance is 6720 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
-  work: 6870,
+  // 6900 for the done-at-once rule of the work tier (DONE_RULE, `work-rules.ts`): measured 6742 against 6720 at the worst
+  // case (6710 before the rule), so the excess 22 rounds up to 30 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
+  // 6920 for the compass line beside the coordinates rule (COMPASS_RULE): measured 6761 against 6750 at the worst case,
+  // so the excess 11 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
+  // 6940 for the walls clause's send-first order (WALL_FIRST_CLAUSE): measured 6786 against 6770 at the worst case,
+  // so the excess 16 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
+  work: 6940,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
-  goal: 6090,
+  // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,
+  // so the excess 13 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
+  goal: 6110,
   narrate: 6000,
   sign: 6000,
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.

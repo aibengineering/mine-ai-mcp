@@ -5,6 +5,7 @@ import { STRUCTURE_IDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { FAR_TRIES } from "./gathering/limits.ts";
+import { WALL_FIRST_CLAUSE } from "./work-rules.ts";
 
 const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/u, "a Minecraft username");
 const minecraftId = z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log");
@@ -176,7 +177,7 @@ function wallsUsage(templates: ReadonlyMap<string, Template>): string {
   const walls = [...templates.values()].filter((template) => template.structure === "wall");
   if (walls.length === 0) return "";
   const facings = FACINGS.map((facing) => `"${facing}" runs it ${turnFacing("east", facing)}`).join(", ");
-  return `. Walls: {"skill":"build","structure":"wall","template":"<id>","x","y","z","facing":"<${FACINGS.join("|")}>"} builds a straight wall whose first block stands at x y z (walking level), its front toward facing: ${facings} from there. Walls you know: ${walls.map(wallLine).join(", ")}`;
+  return `. Walls: {"skill":"build","structure":"wall","template":"<id>","x","y","z","facing":"<${FACINGS.join("|")}>"} builds a straight wall whose first block stands at x y z (walking level), its front toward facing: ${facings} from there${WALL_FIRST_CLAUSE}. Walls you know: ${walls.map(wallLine).join(", ")}`;
 }
 
 /**

@@ -118,12 +118,12 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
   "log-palisade": "82f8049c99db9832f8274aad0d337618d6498fdf848aed86df537448b7c37ebe",
 };
 
-/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken with the walls clause (T10). */
+/** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken with the walls clause (T10) and the send-first order (plan a3 T16). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "d1249f068613ada2280f7af71eccc76a445aff915d89070d400996ddd9107ef6",
-  "east-asia": "57e240ff110d3517b705e537ee61b144d0737fe29b505276e84c8e6192fcbba4",
-  "europe": "15c21415b3da3b6a70613fddbfc3d1723c148b77b47de7093498670d51c7e8cc",
-  "north-america": "168fd712470d28d3ddb6d44fda4cce4c2c9a92a366a0725a25ab6d2f8c83544b",
+  "africa": "c9f3142e73d9cd62474196b8e7fa04b0bdabc6d2eb31023a293a04e818f5c475",
+  "east-asia": "67187ddb63838cbc15fc9536459fef99a51574cf89a64f814b2bd756097f946f",
+  "europe": "8bbe82168782a5cfb9828d1400c311fba7fea5a41b071d52628f614378bda080",
+  "north-america": "be4e75e732e7044bd1aa8495bce7671dcc38ddf4abf0a8dd6ff3a76aff08e583",
 };
 
 /** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, at 608ad01f: the house text the walls clause leaves as it was. */

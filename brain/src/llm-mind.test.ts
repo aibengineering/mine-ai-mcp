@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
-import { calledNames, chatSystemPrompt, describeConversation, LlmMind, personaPrompt } from "./llm-mind.ts";
+import { ACTIVITIES } from "./activities.ts";
+import { calledNames, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey, stepSchema } from "./actions.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
@@ -209,7 +210,21 @@ test("the work tier knows crops ripen over time near water and bread is made fro
   await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
   assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
-  assert.match(action.requests[0]?.[0]?.content ?? "", /answer done only when the steps so far did every part of it/u);
+  assert.match(action.requests[0]?.[0]?.content ?? "", /Answer done only when the steps so far did every part of it: making something for\n  someone is not giving it to them/u);
+});
+
+// Plan 2026-11-29-build-engine-stages-order-registry-a3 T16 (a): a reached objective is answered done at once, before the own goal.
+test("the work tier answers done at once when the objective is reached; the goal tier has no such rule", async () => {
+  const prompt = await workPrompt();
+  assert.ok(prompt.includes("answer done at once, before anything for your own goal or for an objective set aside"), "the done-at-once rule");
+  assert.ok(!goalSystemPrompt(testPersona(), ACTIVITIES).includes("answer done at once"), "the goal tier is not changed");
+});
+
+// Plan 2026-11-29-build-engine-stages-order-registry-a3 T16 (b): the axes of the coordinates, beside the coordinates rule.
+test("the work tier reads the axes: x grows toward east, z toward south; the goal tier has no such line", async () => {
+  const prompt = await workPrompt();
+  assert.match(prompt, /never invent them\. x grows toward east and z toward south \(north is -z, west is -x\)\.\n/u);
+  assert.ok(!goalSystemPrompt(testPersona(), ACTIVITIES).includes("x grows toward east"), "the goal tier is not changed");
 });
 
 // Plan 2026-11-29-destructive-orders-rest T1b step 3: whom the character trusts with what it has, in the authority paragraph.
