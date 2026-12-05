@@ -151,20 +151,13 @@ export interface StageShortfall {
   readonly scaffold: ScaffoldNeed | null;
 }
 
-/** The verb of a stage stop: what the stage lacks beyond what the bot carries, never the stage's whole need (scale6 seq 61-69). */
-const SHORT_VERB = "lacks";
-
 /** The words of a shortfall that are not items ("about 4 blocks to stand on for ..."): a result holding them lacks what an inventory list cannot show. */
 export const STAND_ON_WORDS = "blocks to stand on";
 
-/** "about 4 blocks to stand on for its cells 5 above the ground (...)": the stand-on part of a shortfall, "" when none. */
-export function standOnClause(scaffold: ScaffoldNeed | null): string {
-  return scaffold === null ? "" : `about ${scaffold.count} ${STAND_ON_WORDS} for its cells ${scaffold.height} above the ground (scaffold the build lays and takes back: one of ${scaffold.admitted.join(", ")})`;
-}
-
 /** "7 spruce_slab and about 4 blocks to stand on for its cells 5 above the ground (...)": what is lacking, as the model reads it. */
 export function describeShortfall({ missing, scaffold }: Pick<StageShortfall, "missing" | "scaffold">): string {
-  return [describeMaterials(missing), standOnClause(scaffold)].filter((part) => part !== "").join(" and ");
+  const standOn = scaffold === null ? "" : `about ${scaffold.count} ${STAND_ON_WORDS} for its cells ${scaffold.height} above the ground (scaffold the build lays and takes back: one of ${scaffold.admitted.join(", ")})`;
+  return [describeMaterials(missing), standOn].filter((part) => part !== "").join(" and ");
 }
 
 /**
@@ -208,10 +201,5 @@ export function stagesBuilt(plan: HousePlan, from: number, index: number, shortf
   const { door } = plan.site;
   const { owedNote } = shortfall;
   const { entry, noun } = STRUCTURE_WORDS[plan.template.structure];
-  const owed = owedNote === "" ? "" : ` (${owedNote})`;
-  // The items are what the bot does not carry; the stand-on blocks are what the stage needs, never a part beyond what is carried.
-  const items = describeMaterials(shortfall.missing);
-  const standOn = standOnClause(shortfall.scaffold);
-  const lack = items === "" ? `needs ${standOn}${owed}` : `${SHORT_VERB} ${items} beyond what you carry${owed}${standOn === "" ? "" : ` and needs ${standOn}`}`;
-  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} ${lack}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(noun)}`;
+  return `stages ${from + 1}-${index} of ${plan.stages.length} of the ${plan.template.kind} are built (${entry} at ${door.x} ${door.y} ${door.z}): ${stageName(plan, index)} needs ${describeShortfall(shortfall)}${owedNote === "" ? "" : ` (${owedNote})`}: ${fetchClause(shortfall)}, then ${buildAgain(plan, again)} again to go on${otherChoice(noun)}`;
 }
