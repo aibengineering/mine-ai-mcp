@@ -1,4 +1,5 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
+import { SIGN_LINE_MAX } from "#src/actions/place-sign/contract.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
@@ -34,8 +35,6 @@ const PLAYERS_SHOWN = [Infinity, 8, 3];
 const AREAS_SHOWN = [10, 5, 2];
 /** Others' claims shown per level: the nearest; the brain reads at most 200, nearest first. */
 export const CLAIMS_SHOWN = [6, 3, 1];
-/** Characters a sign line holds (the runtime's `SIGN_LINE_MAX`, `src/actions/place-sign/contract.ts`). */
-const SIGN_LINE_CHARS = 45;
 const PAUSED_SHOWN = [Infinity, 2, 1];
 const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
@@ -148,7 +147,7 @@ function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: nu
 
 /** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
 function quotedSignText(text: string): string {
-  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_CHARS).join(""));
+  return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
 }
 
 /** One claim: what, whose, where, the sign's words and whether its owner is here, every player word inside quotes. */

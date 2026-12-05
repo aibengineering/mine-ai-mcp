@@ -9,13 +9,15 @@ export const VIEW_PROTECTED_REGIONS_DESCRIPTION =
   "holding them). Read-only; runs beside the foreground action.";
 /** At most this many regions are listed, nearest first; `truncated` says when more were near. */
 export const VIEW_PROTECTED_REGIONS_LIMIT = 200;
+/** The widest radius a read takes, in horizontal blocks. */
+export const VIEW_PROTECTED_REGIONS_MAX_RADIUS = 1024;
 
 const coordinate = z.number().int().safe();
 export const viewProtectedRegionsInputSchema = z.strictObject({
   x: coordinate.describe("Absolute X of the point; give x, y and z together, or none for the bot's block.").optional(),
   y: coordinate.describe("Absolute Y of the point.").optional(),
   z: coordinate.describe("Absolute Z of the point.").optional(),
-  radius: z.number().int().min(1).max(1024).default(128).describe("Horizontal blocks from the point to a region's nearest side."),
+  radius: z.number().int().min(1).max(VIEW_PROTECTED_REGIONS_MAX_RADIUS).default(128).describe("Horizontal blocks from the point to a region's nearest side."),
   peers_only: z.boolean().default(false).describe("List only the other bots' regions."),
 });
 export type ViewProtectedRegionsRequest = z.output<typeof viewProtectedRegionsInputSchema>;

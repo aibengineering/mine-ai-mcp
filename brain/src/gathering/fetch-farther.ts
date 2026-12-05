@@ -1,4 +1,5 @@
 // Collecting a block, and going to the nearest place she saw it when none is near; the words for a collect that found none.
+import { VIEW_PROTECTED_REGIONS_MAX_RADIUS } from "#src/actions/view-protected-regions/contract.ts";
 import type { ActOutcome } from "../body.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -89,9 +90,6 @@ export async function knownPlaces(runtime: BotRuntime, block: string, from: Posi
   return places.filter((place) => !guarded(place));
 }
 
-/** The farthest the other bots' areas are read for far places (plan sign-claims-a3 A9: a place past it is not checked against them). */
-const PEER_READ_LIMIT = 1024;
-
 /**
  * The protected areas that keep far `places` off: hers and the other bots' (plan 2026-11-25-sign-claims-a3 T15), the
  * latter read around `from` out to the farthest place. Either read failing leaves the other (a place is then offered as
@@ -100,7 +98,8 @@ const PEER_READ_LIMIT = 1024;
 async function areasAround(runtime: BotRuntime, from: Position, places: readonly SeenBlock[]): Promise<readonly ProtectedArea[]> {
   const farthest = Math.max(...places.map((place) => Math.hypot(place.x - from.x, place.z - from.z)));
   // Whole blocks: the tool takes an integer radius, and a refused read would leave her own areas only (task review F1).
-  const radius = Math.min(PEER_READ_LIMIT, Math.ceil(farthest + KEEP_OFF));
+  // The tool's widest read (plan sign-claims-a3 A9: a place past it is not checked against the other bots' areas).
+  const radius = Math.min(VIEW_PROTECTED_REGIONS_MAX_RADIUS,Math.ceil(farthest + KEEP_OFF));
   return await everyArea({
     protectedRegions: () => runtime.protectedRegions().catch(() => []),
     peerRegions: (center) => runtime.peerRegions(center, radius),
