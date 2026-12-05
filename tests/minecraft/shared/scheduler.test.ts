@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Scenario } from "mine-labs";
+import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
+import { placeScenario } from "./placement.ts";
+import { fixtureScenario } from "./scenario-fixture.ts";
 import { lanePlacement, ownPlacement, SchedulerRig } from "./scheduler-rig.ts";
 
 const resultNames = (rig: SchedulerRig): string[] => rig.events.flatMap(event => (event.type === "result" ? [`${event.name}:${event.outcome}`] : []));
@@ -201,6 +205,43 @@ test("a server that fails to start twice in a row ends its trial as an error wit
   const event = rig.events.find(candidate => candidate.type === "result");
   assert.match(event?.type === "result" ? event.error ?? "" : "", /no port/u);
   assert.equal(rig.factory.created.length, 0);
+});
+
+/** The placement the daemon gives a resettable scenario tagged exclusive (a reusable server of its own), with or without `server`. */
+function exclusivePlacement(name: string, server?: Scenario["server"]) {
+  const scenario = { ...fixtureScenario(60, name), tags: ["exclusive"], reset: ["fill -6 -60 -6 6 -55 6 air"], ...(server ? { server } : {}) };
+  return placeScenario(scenario, FRESH_SERVER_GAMERULES);
+}
+
+test("a scenario with server properties is admitted only on a new server made with them, which stops after it and takes no other scenario", async () => {
+  const rig = new SchedulerRig();
+  const server = { properties: { pvp: "false" } };
+  const plain = { name: "plain", placement: exclusivePlacement("plain") };
+  const off = { name: "off", placement: exclusivePlacement("off", server), server };
+  const run = async (entry: Parameters<SchedulerRig["submit"]>[0][number]): Promise<string> => {
+    const handle = rig.submit([entry]);
+    rig.clock += 5_000;
+    rig.sample();
+    await rig.settle();
+    const on = rig.serverOf(entry.name);
+    rig.finishNamed(entry.name);
+    await handle.finished;
+    await rig.settle();
+    return on;
+  };
+
+  const first = await run(plain);
+  const second = await run(off);
+  const third = await run(off);
+  const fourth = await run(plain);
+
+  assert.equal(new Set([first, second, third]).size, 3, "an idle server of the same world is not taken, and a pvp-off server is not taken again");
+  assert.equal(fourth, first, "the plain scenario goes back to its own warm server, never to a pvp-off one");
+  assert.deepEqual(rig.factory.requests.map(request => [request.kind, request.properties]), [["single", undefined], ["single", { pvp: "false" }], ["single", { pvp: "false" }]]);
+  // The sampler's reap, with no key wanted: a retired server goes at once, the warm one not before SERVER_IDLE.
+  rig.pool.reap(rig.clock, new Set());
+  await rig.settle();
+  assert.deepEqual(rig.factory.created.map(made => made.stopped), [false, true, true]);
 });
 
 test("nothing is admitted before the first sample", async () => {

@@ -98,10 +98,10 @@ export class SchedulerRig {
     this.scheduler.onSample({ cpuBusy: 0.2, memAvailableMb: 28_000, threads: 24, ...overrides }, this.clock);
   }
 
-  submit(entries: { name: string; placement: Placement; /** Fields of this scenario's client command to change (another driver, another command). */ client?: Partial<Scenario["client"]>; /** Fields of this scenario's world to change (the type). */ world?: Partial<Scenario["world"]> }[], overrides: Partial<SubmissionSpec> = {}): SubmissionHandle {
+  submit(entries: { name: string; placement: Placement; /** Fields of this scenario's client command to change (another driver, another command). */ client?: Partial<Scenario["client"]>; /** Fields of this scenario's world to change (the type). */ world?: Partial<Scenario["world"]>; /** The scenario's `server` key (its server.properties). */ server?: Scenario["server"] }[], overrides: Partial<SubmissionSpec> = {}): SubmissionHandle {
     return this.scheduler.submit({
       entries: entries.map(entry => {
-        const base = fixtureScenario(60, entry.name);
+        const base = { ...fixtureScenario(60, entry.name), ...(entry.server ? { server: entry.server } : {}) };
         const withClient = entry.client ? { ...base, client: { ...base.client, ...entry.client } } : base;
         const scenario = entry.world ? { ...withClient, world: { ...withClient.world, ...entry.world } } as Scenario : withClient;
         return { name: entry.name, scenario, placement: entry.placement.kind === "lane" ? { ...entry.placement, scenario } : entry.placement };

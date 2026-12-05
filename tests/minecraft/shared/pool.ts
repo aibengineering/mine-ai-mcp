@@ -17,6 +17,8 @@ export interface ServerSpec {
   /** Run once after the server is up (the key's settings, the block limit); empty for a single-scenario server. */
   readonly setup: readonly string[];
   readonly scenario: Scenario;
+  /** `server.properties` lines the server is made with (a scenario's `server.properties`); absent for a probe or lane server. */
+  readonly properties?: Readonly<Record<string, string>>;
   /** The locked batch this server was made for: no other submission's trial uses it, and it stops when that batch ends. */
   readonly reservedFor?: number;
   /** The template world, in MB, the server's root may hold in RAM (its size, from the daemon); 0 or absent: none. The ledger holds it until the copy ends. */

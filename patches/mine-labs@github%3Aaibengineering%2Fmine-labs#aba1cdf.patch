@@ -1285,7 +1285,7 @@ index f4c37c45f6877faa2d5dda1de5b3eb1e575f1281..4b46f5ef8075413df2e400d8fdd9b983
    const input: ScenarioInput = {
      client: { command: "test-client" },
 diff --git a/src/scenario/schema.ts b/src/scenario/schema.ts
-index d7a0ad6fef9ea04eb8c4d3b7b74e33a33e653b5f..a8e5ebd482721ac67791811b7c0b4043c8e254a6 100644
+index d7a0ad6fef9ea04eb8c4d3b7b74e33a33e653b5f..09af5ee86292a4d437a2fc767aa14beea8b5cb37 100644
 --- a/src/scenario/schema.ts
 +++ b/src/scenario/schema.ts
 @@ -108,6 +108,12 @@ const playerSpecSchema = z.strictObject({
@@ -1310,6 +1310,15 @@ index d7a0ad6fef9ea04eb8c4d3b7b74e33a33e653b5f..a8e5ebd482721ac67791811b7c0b4043
  });
  export type PlayerSpec = z.infer<typeof playerSpecSchema>;
  
+@@ -171,6 +179,8 @@ const scenarioFields = {
+   tags: z.array(z.string().trim().min(1)),
+   minecraft: minecraftSchema,
+   world: worldSchema,
++  /** Settings of the server itself, not of its world: extra `server.properties` lines, any key, passed as written. */
++  server: z.strictObject({ properties: z.record(z.string(), z.string()) }).optional(),
+   geometry: z.array(geometrySchema),
+   entities: z.array(entitySchema),
+   players: z.array(playerSpecSchema).min(1),
 diff --git a/src/server/rcon.ts b/src/server/rcon.ts
 index 0baaaf1da393b7176ce747d589ea43722846f633..7806cedda3296cffaa0d3002e77cff4fc39fa0f2 100644
 --- a/src/server/rcon.ts
@@ -1518,6 +1527,61 @@ index 51aeb8961776014337dacca592d98d9d0d3889a7..a16f58828ce7dff08ff9f42ac02f890d
        stdio: ["ignore", "pipe", "pipe"],
        windowsHide: true,
      });
+diff --git a/src/session/reuse.ts b/src/session/reuse.ts
+index 932120058a18e39a0593ee89696a63c9fbe8337c..b74976d3beb301df7aacaff69924fd9a194f0c6e 100644
+--- a/src/session/reuse.ts
++++ b/src/session/reuse.ts
+@@ -3,7 +3,8 @@ import type { Scenario } from "../scenario/schema.js";
+ 
+ /** A declared reset and bounded arena are the existing fixture restoration contract. */
+ export function canResetScenario(scenario: Scenario): boolean {
+-  if (scenario.verification || scenario.reset.length === 0) return false;
++  // A server with its own properties is made for one trial and never held for the next one.
++  if (scenario.server || scenario.verification || scenario.reset.length === 0) return false;
+   if (!scenario.players.every(player => Array.isArray(player.pos))) return false;
+   const { snapshot } = compileScenario(scenario);
+   return snapshot !== null && snapshot.pin.reduce((sum, region) => sum + region.chunks, 0) <= FORCELOAD_CHUNK_LIMIT;
+@@ -19,5 +20,7 @@ export function worldCompatibilityKey(scenario: Scenario): string {
+     difficulty: scenario.world.difficulty ?? "normal",
+     spawn: scenario.world.spawn ?? null,
+     gamerules: Object.entries(scenario.world.gamerules).sort(([a], [b]) => a.localeCompare(b)),
++    // Absent without the key (JSON drops undefined). A server is created with them, so no other server stands in.
++    properties: scenario.server && Object.entries(scenario.server.properties).sort(([a], [b]) => a.localeCompare(b)),
+   });
+ }
+diff --git a/src/session/verification.ts b/src/session/verification.ts
+index 978b36e96e88cf2375f58c7c4739d447593c3750..160fe9848cc3da1005762c72f020594d8b61b3e4 100644
+--- a/src/session/verification.ts
++++ b/src/session/verification.ts
+@@ -58,6 +58,7 @@ function worldKey(scenario: Scenario): string {
+     version: scenario.minecraft.version,
+     ...scenario.world,
+     gamerules: Object.entries(scenario.world.gamerules).sort(([a], [b]) => a.localeCompare(b)),
++    server: scenario.server,
+   });
+ }
+ 
+@@ -160,6 +161,7 @@ export async function runVerification(options: VerificationOptions): Promise<Ver
+           version: first.minecraft.version, root: serverDir, log: options.log,
+           worldType: "default", seed: first.world.seed, preferPort: options.preferPort,
+           structures: first.world.structures,
++          properties: first.server?.properties,
+           maxPlayers: batch.length + 1,
+         });
+         try {
+diff --git a/src/session/worker.ts b/src/session/worker.ts
+index 1785043a831fde47ac79abc2945b655bd92b0037..87bca4369636412167b0041dc1f72322c8eb7203 100644
+--- a/src/session/worker.ts
++++ b/src/session/worker.ts
+@@ -58,7 +58,7 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+                 version: scenario.minecraft.version, root, log: message => currentLog(message),
+                 host: options.host, preferPort: options.preferPort, worldType: scenario.world.type,
+                 seed: scenario.world.seed, structures: scenario.world.structures,
+-                spectatorNames: username ? [username] : [],
++                properties: scenario.server?.properties, spectatorNames: username ? [username] : [],
+               });
+               held = { server, key, id: `worker-${workerIndex + 1}-world-${randomUUID()}` };
+               await prepareWorldDir(server.worldDir);
 diff --git a/node_modules/mine-labs/src/trial/arena.ts b/src/trial/arena.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..02bc518048e62b92393e1c15e73b0cd555dc8637
@@ -1718,7 +1782,7 @@ index 1972e636589472673c03c9c035b25b3f8b235fc7..7bc46aeb2fc86c598df952304abd5739
    const server = {
      worldDir: join(root, "world"), host: "127.0.0.1", operatorNames: [], gamePort: 12345,
 diff --git a/src/trial/run.ts b/src/trial/run.ts
-index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf73b6b12c 100644
+index 2465cf9c9b2f22c55e754543ec34d44f60b11202..f6ad75fa4aaebac7d72e20a8bde3853205afb1f8 100644
 --- a/src/trial/run.ts
 +++ b/src/trial/run.ts
 @@ -31,16 +31,16 @@ import {
@@ -1795,7 +1859,15 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  
  /** Run one isolated scenario with a fresh server and world. */
  export async function runScenario(opts: RunOptions): Promise<RunResult> {
-@@ -148,37 +176,48 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+@@ -119,6 +147,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+       worldType: opts.scenario.world.type,
+       seed: opts.scenario.world.seed,
+       structures: opts.scenario.world.structures,
++      properties: opts.scenario.server?.properties,
+     });
+     // Nested so each block has one job: the inner one guarantees the server is
+     // stopped once it exists, the outer one turns any failure — including a
+@@ -148,37 +177,48 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
    }
  }
  
@@ -1859,7 +1931,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
      try {
        await waitForClientPhase(Promise.resolve(opts.onWorldPrepared?.()), opts.signal, "trial cancelled while world was prepared");
        await connectScenarioClients({ ...opts, clients });
-@@ -210,15 +249,22 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+@@ -210,15 +250,22 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
    } finally {
      result.elapsedMs = Date.now() - startedAt;
      operatorWatch?.stop();
@@ -1883,7 +1955,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    return result;
  }
  
-@@ -267,6 +313,7 @@ interface TrialClientState {
+@@ -267,6 +314,7 @@ interface TrialClientState {
    processes: Map<string, ScenarioClientProcess>;
    chat: Map<string, string[]>;
    completions: Map<string, ClientCompletion>;
@@ -1891,7 +1963,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  }
  
  function createTrialClientState(): TrialClientState {
-@@ -274,6 +321,7 @@ function createTrialClientState(): TrialClientState {
+@@ -274,6 +322,7 @@ function createTrialClientState(): TrialClientState {
      processes: new Map(),
      chat: new Map(),
      completions: new Map(),
@@ -1899,7 +1971,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    };
  }
  
-@@ -296,8 +344,10 @@ async function connectScenarioClients(
+@@ -296,8 +345,10 @@ async function connectScenarioClients(
        username: player.name,
        version: scenario.minecraft.version,
        artifactsDirectory,
@@ -1910,7 +1982,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
        onCompletion: (completion) => recordClientCompletion(player.name, completion, clients, log),
      });
      clients.processes.set(player.name, client);
-@@ -312,6 +362,8 @@ async function connectScenarioClients(
+@@ -312,6 +363,8 @@ async function connectScenarioClients(
        player,
        dimension: scenario.world.dimension,
        resetReusablePlayer: Boolean(opts.reuseServer),
@@ -1919,7 +1991,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
      });
      await server.rcon.preparePlayerMetrics(player.name);
      if (player.pos) await delay(300);
-@@ -349,77 +401,252 @@ interface GoalSettlement {
+@@ -349,77 +402,252 @@ interface GoalSettlement {
    log: string;
  }
  
@@ -2220,7 +2292,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
  }
  
-@@ -443,9 +670,10 @@ async function snapshotArena(
+@@ -443,9 +671,10 @@ async function snapshotArena(
    server: MinecraftServer,
    scenario: Scenario,
    log: (message: string) => void,
@@ -2232,7 +2304,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    if (!snapshot) throw new Error("Reused scenarios need absolute arena coordinates; use an isolated server for an undeclared arena");
    const pinned = await pinRegions(server.rcon, snapshot.pin, log);
    if (!pinned) throw new Error("Arena exceeds the force-load limit; use an isolated server for this scenario");
-@@ -455,7 +683,7 @@ async function snapshotArena(
+@@ -455,7 +684,7 @@ async function snapshotArena(
      }
      return snapshot;
    } finally {
@@ -2241,7 +2313,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
  }
  
-@@ -465,15 +693,22 @@ async function clearScenario(
+@@ -465,15 +694,22 @@ async function clearScenario(
    scenario: Scenario,
    backup: ArenaSnapshot,
    log: (message: string) => void,
@@ -2269,7 +2341,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    try {
      for (const command of [...teardown, ...backup.restore]) {
        try {
-@@ -485,7 +720,8 @@ async function clearScenario(
+@@ -485,7 +721,8 @@ async function clearScenario(
        }
      }
    } finally {
@@ -2279,7 +2351,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
    if (failures.length) throw new AggregateError(failures, "Arena cleanup failed; refusing to reuse the dirty world");
  }
-@@ -496,40 +732,100 @@ async function clearScenario(
+@@ -496,40 +733,100 @@ async function clearScenario(
   * far-off arena — the Nether, say — then lands in chunks that are already
   * loaded, rather than in ones the server is still generating around it.
   */
@@ -2390,7 +2462,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  /** Spawn the scenario's live entities only after every client is prepared. */
  async function activateScenario(server: MinecraftServer, scenario: Scenario, deferredTick: boolean): Promise<void> {
    if (!server.rcon) throw new Error("rcon unavailable before activation");
-@@ -586,8 +882,8 @@ async function pinRegions(
+@@ -586,8 +883,8 @@ async function pinRegions(
  const REGION_LOAD_TIMEOUT_MS = 30_000;
  
  /** Release what `pinRegions` pinned, in every dimension it pinned. */

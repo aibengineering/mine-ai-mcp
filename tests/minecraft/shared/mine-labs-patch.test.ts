@@ -76,6 +76,70 @@ test("a server created without the new options keeps the 2G heap", () => {
   assert.deepEqual(mineLabs.serverJavaArgs({ maxHeap: undefined }, "server.jar"), ["-Xms512M", "-Xmx2G", "-jar", "server.jar", "nogui"]);
 });
 
+/** The smallest scenario that parses, with `extra` fields (a YAML's `server` among them). */
+const minimalScenario = (extra: Record<string, unknown> = {}) =>
+  mineLabs.scenarioSchema.safeParse({ client: { command: "true" }, players: [{ name: "Actor" }], goal: { kind: "survive", seconds: 1 }, ...extra });
+
+test("a scenario may set server properties of any name, strings only; without the key it parses with none", () => {
+  const parsed = minimalScenario({ server: { properties: { pvp: "false", "any-new-key": "x" } } });
+  assert.deepEqual(parsed.data?.server, { properties: { pvp: "false", "any-new-key": "x" } });
+  assert.equal(Object.hasOwn(minimalScenario().data!, "server"), false);
+  // A value that is not a string is refused through the file loader (`scenario-files.test.ts`).
+  for (const [name, server] of [["a misspelled field", { property: { pvp: "false" } }], ["no properties", {}]] as const) {
+    assert.equal(minimalScenario({ server }).success, false, name);
+  }
+});
+
+test("server properties are part of the world's identity; without them the key is the one it was before", () => {
+  const keyOf = (properties?: Record<string, string>) => mineLabs.worldCompatibilityKey(minimalScenario(properties ? { server: { properties } } : {}).data!);
+  assert.equal(keyOf(), '{"version":"1.21.4","type":"flat","seed":null,"structures":false,"difficulty":"normal","spawn":null,"gamerules":[]}');
+  assert.notEqual(keyOf({ pvp: "false" }), keyOf());
+  assert.notEqual(keyOf({ pvp: "false" }), keyOf({ pvp: "true" }));
+  assert.equal(keyOf({ pvp: "false", motd: "a" }), keyOf({ motd: "a", pvp: "false" }), "the order the YAML lists them in is no difference");
+});
+
+/** The `properties` of each server `body` asks Mine Labs to create; every create fails, so no server starts. */
+async function propertiesAskedFor(body: (root: string) => Promise<unknown>): Promise<(Readonly<Record<string, string>> | undefined)[]> {
+  const real = mineLabs.MinecraftServer.create;
+  const asked: (Readonly<Record<string, string>> | undefined)[] = [];
+  mineLabs.MinecraftServer.create = async options => {
+    asked.push(options.properties);
+    throw new Error("no server in this test");
+  };
+  const root = await mkdtemp(join(tmpdir(), "mine-labs-properties-"));
+  try {
+    await body(root);
+    return asked;
+  } finally {
+    mineLabs.MinecraftServer.create = real;
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+/** What a verification scenario needs beside `minimalScenario`. */
+const VERIFIED = { world: { type: "default", seed: 1 }, players: [{ name: "Actor", pos: [0, 64, 0] }], verification: { radius: 8, locations: [[0, 64, 0]] } };
+
+// Mine Labs' three ways to a server of its own: `mine-labs run` (a session worker), a replayed scenario, a verification batch.
+const SERVER_CREATORS: readonly { readonly what: string; readonly extra: Record<string, unknown>; readonly run: (scenario: mineLabs.Scenario, root: string) => Promise<unknown> }[] = [
+  { what: "a mine-labs run session", extra: {}, run: (scenario, root) => mineLabs.runSession({ scenarios: [{ scenario }], rootDir: root, cycles: 1, delayMs: 0, log: () => {} }) },
+  { what: "runScenario", extra: {}, run: (scenario, root) => mineLabs.runScenario({ scenario, runDir: root, log: () => {} }) },
+  { what: "a shared verification batch", extra: VERIFIED, run: (scenario, root) => assert.rejects(mineLabs.runVerification({ scenarios: [scenario], rootDir: join(root, "verify"), mode: "shared", jobs: 1, log: () => {} }), /no server in this test/u) },
+];
+
+for (const { what, extra, run } of SERVER_CREATORS) {
+  test(`${what} creates its server with the scenario's properties, and with none when it has none`, async () => {
+    const off = await propertiesAskedFor(root => run(minimalScenario({ ...extra, server: { properties: { pvp: "false" } } }).data!, root));
+    const plain = await propertiesAskedFor(root => run(minimalScenario(extra).data!, root));
+    assert.deepEqual([off, plain], [[{ pvp: "false" }], [undefined]]);
+  });
+}
+
+test("a scenario with server properties is never reset onto a held server: it is made for its trial", () => {
+  const resettable = { reset: ["fill -8 -59 -8 8 -40 8 air"], players: [{ name: "Actor", pos: [0.5, -60, 0.5] }] };
+  assert.equal(mineLabs.canResetScenario(minimalScenario(resettable).data!), true);
+  assert.equal(mineLabs.canResetScenario(minimalScenario({ ...resettable, server: { properties: { pvp: "false" } } }).data!), false);
+});
+
 test("a server asked for command blocks and a heap writes the line and passes -Xmx", async () => {
   const properties = await serverProperties({ enableCommandBlocks: true, maxHeap: "4G" });
   assert.ok(properties.includes("enable-command-block=true"));
