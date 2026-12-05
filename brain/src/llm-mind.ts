@@ -21,7 +21,6 @@ import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./promp
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
-import { COMPASS_RULE, DONE_RULE } from "./work-rules.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
 /** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
@@ -566,7 +565,7 @@ ${skillList(persona, ownsTemporaryHouse)}
 Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.
 - Use exact Minecraft ids. Take coordinates from the situation (your position, places you know) or the objective;
-  never invent them. ${COMPASS_RULE}
+  never invent them.
 - A step that failed or was refused comes back with its reason: follow what the reason says, or choose a different
   step. The same step is accepted once more at most. When nothing works for an objective, give it up and choose
   another one: giving up is better than trying again.
@@ -577,7 +576,8 @@ ${persona.preferences === undefined ? "" : `- When there are several ways to rea
   inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
   something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
   to look for things first.
-${DONE_RULE} When it is impossible, unclear, or you do not know how, give up and
+- When the objective is reached, answer done only when the steps so far did every part of it: making something for
+  someone is not giving it to them (a give step must have succeeded); never claim what no step did. When it is impossible, unclear, or you do not know how, give up and
   say why in a few words; when no skill can do it (teleporting, server commands, flying), give up at once.
 Reply with only one JSON object: {"thought": "<one short sentence>", "step": {...}} or {"done": "<what you achieved>"}
 or {"give_up": "<why>"}.`;
