@@ -33,7 +33,7 @@ const NO_WAIT_PARAMS = { walkMs: 1, silentMs: 0, cancelAfterMs: 0 };
 /** These drivers need physical observations or richer action results than the coordinate stand-in supplies. */
 const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
   "arrow-reservation.ts": "view_status", "ground-first-barter.ts": "view_status",
-  "netherrack-bank.ts": "view_blocks", "preserve-storage.ts": "use_container",
+  "netherrack-bank.ts": "view_blocks", "level-parts.ts": "view_blocks", "preserve-storage.ts": "use_container",
   "workshop.ts": "craft_item", "lava-pool-escape.ts": "view_status", "explore-frontier.ts": "explore_frontier",
   // The drivers read the toss's or the build's result (`drop`, `blocks`), which the stand-in's bare success does not carry.
   "hand-over.ts": "drop_item", "hand-over-walks-off.ts": "drop_item", "toss-rest-distance.ts": "drop_item",

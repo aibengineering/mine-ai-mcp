@@ -5,6 +5,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
+import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
@@ -468,7 +469,7 @@ const blockKindSchema = z.object({
   known: z.boolean().optional(),
 }).transform(({ full_cube, ...kind }) => (full_cube === undefined ? kind : { ...kind, fullCube: full_cube }));
 
-const viewBoxSchema = z.object({
+export const viewBoxSchema = z.object({
   result: z.object({
     blocks: z.object({
       box: z.object({
@@ -483,8 +484,8 @@ const viewBoxSchema = z.object({
 });
 
 /** `view_blocks` box limits (src/actions/view-blocks/contract.ts): 9 wide, 7 high per read. */
-const BOX_HALF_WIDTH = 4;
-const BOX_HALF_HEIGHT = 3;
+export const BOX_HALF_WIDTH = 4;
+export const BOX_HALF_HEIGHT = 3;
 
 const sayResultSchema = z.object({
   result: z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
@@ -666,20 +667,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
-    const blocks = new Map<string, string>();
-    const kinds: Record<string, BlockKind> = {};
-    const [W, H] = [BOX_HALF_WIDTH * 2 + 1, BOX_HALF_HEIGHT * 2 + 1];
-    for (let x = min.x; x <= max.x; x += W) for (let z = min.z; z <= max.z; z += W) for (let y = min.y; y <= max.y; y += H) {
-      const box = { x: x + BOX_HALF_WIDTH, y: y + BOX_HALF_HEIGHT, z: z + BOX_HALF_WIDTH, half_width: BOX_HALF_WIDTH, half_height: BOX_HALF_HEIGHT };
-      const read = viewBoxSchema.parse(await this.call("view_blocks", { box }, "Look at the ground I am to work.")).result.blocks?.box;
-      if (read === null || read === undefined) continue;
-      Object.assign(kinds, read.kinds);
-      for (const layer of read.layers) for (const row of layer.rows) row.blocks.forEach((name, index) => {
-        const cell = { x: box.x - BOX_HALF_WIDTH + index, y: layer.y, z: row.z };
-        if (cell.x <= max.x && cell.y >= min.y && cell.y <= max.y && cell.z >= min.z && cell.z <= max.z) blocks.set(areaKey(cell.x, cell.y, cell.z), name);
-      });
-    }
-    return { blocks, kinds };
+    return readBlockBox((input) => this.call("view_blocks", input, "Look at the ground I am to work."), min, max);
   }
 
   async cellsAt(positions: readonly Position[]): Promise<readonly BlockCell[]> {
