@@ -242,6 +242,12 @@ function hasState(bot: FakeBot, name: string, state: string): boolean {
   return (bot.registry.blocksByName[name]?.states ?? []).some((candidate: { name: string }) => candidate.name === state);
 }
 
+/** A slab, read from the registry: its `type` state lists `double` (as the runtime's `takesTwoSlabs`). */
+function takesDouble(bot: FakeBot, name: string): boolean {
+  const states = bot.registry.blocksByName[name]?.states ?? [];
+  return states.some((state) => state.name === "type" && state.values?.includes("double") === true);
+}
+
 function isDoor(bot: FakeBot, name: string): boolean {
   return hasState(bot, name, "hinge");
 }
@@ -324,8 +330,8 @@ function finishSignPlacement(bot: FakeBot, parts: PlacementParts, destination: V
  * open face, or its side face in the half it does not fill), `neighbour` when the destination holds a single slab of the same name
  * (contract check `slab-merge`, 1.21.4), else null.
  */
-function mergeOf(world: FakeWorld, name: string, clicked: Vec3, destination: Vec3, face: Vec3, cursorY: number): "self" | "neighbour" | null {
-  if (!name.endsWith("_slab")) return null;
+function mergeOf(bot: FakeBot, world: FakeWorld, name: string, clicked: Vec3, destination: Vec3, face: Vec3, cursorY: number): "self" | "neighbour" | null {
+  if (!takesDouble(bot, name)) return null;
   const single = (cell: Vec3): string | null => {
     const block = world.blockAt(cell);
     if (block?.name !== name) return null;
@@ -362,7 +368,7 @@ function answerPlacement(bot: FakeBot, parts: PlacementParts, click: BlockPlaceC
   const takeOne = () => {
     if (bot.game.gameMode !== "creative") parts.windows.setPlayerSlot(held.slot, held.count > 1 ? itemOf(bot.registry, held.name, held.count - 1) : null);
   };
-  const merge = mergeOf(world, block.name, click.location, destination, face, cursor.y);
+  const merge = mergeOf(bot, world, block.name, click.location, destination, face, cursor.y);
   if (merge !== null) {
     const double = blockWith(bot, block.name, { type: "double" });
     if (merge === "self") {

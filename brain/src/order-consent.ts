@@ -124,8 +124,8 @@ function refusalOfStep(input: ConsentInput, requester: string, trusted: readonly
 }
 
 /**
- * Giving up the unfinished house: on the word of the player it is built for (owner Q1, 2026-11-29), else refused. Her own
- * house, and an older record that names nobody, go only for her own goal or on a trusted word.
+ * Giving up the unfinished house: on the word of the player it is built for (owner Q1, 2026-11-29), else refused. Its own
+ * house, and an older record that names nobody, go only for its own goal or on a trusted word.
  */
 function houseRefusal(input: ConsentInput, requester: string, trusted: readonly string[]): string | null {
   const owner = input.houseOwner;
