@@ -10,6 +10,7 @@ import { Vec3 } from "vec3";
 import { type FakeBot, type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { ChatCommandRing } from "./chat-commands.js";
+import { observeDamageRegistry } from "../world/damage-registry.js";
 import { observePlayerEvents } from "./player-events.js";
 
 /** A bot at (12.5, 64, -3.25); `added(event)` counts the listeners on `event` beyond the idle bot's own. */
@@ -516,10 +517,18 @@ test("localized talk during a database lock does not throw out of the listener",
   assert.deepEqual(readRecentEvents(data, bot.username, 50).events.map((event) => event.summary), ["Alex: second, after the lock"]);
 });
 
-/** A bot with a player "Alex", a zombie and an arrow near her, and the store the runtime writes to; `hurts()` reads the `hurt_by` events. */
+/** The damage types the fake server's login registers, in its id order: what its `registry_data` carries. */
+function loginDamageTypes(bot: FakeBot): { key: string }[] {
+  const { loginPacket } = bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } };
+  return loginPacket.dimensionCodec["minecraft:damage_type"]!.entries;
+}
+
+/** A bot with a player "Alex", a zombie six blocks off, an arrow near her, and the store the runtime writes to; `hurts()` reads the `hurt_by` events. */
 function hurtScene(t: TestContext, clock?: FakeClock) {
   const harness = createFakeBot({ username: "MineAI", position: { x: 0.5, y: 64, z: 0.5 }, clock });
   const { bot, entities, combat } = harness;
+  observeDamageRegistry(bot);
+  bot._client.emit("registry_data", { id: "minecraft:damage_type", entries: loginDamageTypes(bot) });
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
     identity: { worldId: "player-events-hurt-test", scope: { kind: "bot", botId: bot.username } },
@@ -530,33 +539,53 @@ function hurtScene(t: TestContext, clock?: FakeClock) {
     data.close();
   });
   const player = entities.spawn({ name: "player", type: "player", username: "Alex", position: { x: 2.5, y: 64, z: 0.5 } });
-  const zombie = entities.spawn({ name: "zombie", type: "hostile", position: { x: -2.5, y: 64, z: 0.5 } });
+  const zombie = entities.spawn({ name: "zombie", type: "hostile", position: { x: -5.5, y: 64, z: 0.5 } });
   const arrow = entities.spawn({ name: "arrow", type: "projectile", position: { x: 2.5, y: 65, z: 0.5 } });
   const hurts = () => readRecentEvents(data, bot.username, 50).events.filter((event) => event.type === "hurt_by").map(({ summary, payload }) => ({ summary, payload }));
-  return { bot, combat, player, zombie, arrow, hurts, stopObserving };
+  return { bot, combat, player, zombie, arrow, entities, hurts, stopObserving };
 }
 
-test("a player's hit records hurt_by naming the player, with no other direct entity and the wall-clock time", (t) => {
+test("a player's hit records hurt_by naming the player, its damage kind, nothing hostile beside the bot and the wall-clock time", (t) => {
   // Live the two clocks read unrelated values (uptime vs epoch): the wall step makes a start taken on the wrong one visible.
   const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
   using _installed = clock.install();
   clock.stepWallClock(5_000);
   const { combat, player, hurts } = hurtScene(t, clock);
   const at = Date.now();
-  combat.hurtBot(2, player.id);
+  combat.hurtBot(2, player.id, undefined, "player_attack");
 
   const [hurt, ...rest] = hurts();
   assert.equal(rest.length, 0);
-  assert.equal(hurt?.summary, "Alex hurt MineAI.");
-  assert.deepEqual({ ...hurt?.payload, at: undefined }, { attacker: "Alex", direct: null, at: undefined });
+  assert.equal(hurt?.summary, "Alex hurt MineAI (player_attack).");
+  assert.deepEqual({ ...hurt?.payload, at: undefined }, { attacker: "Alex", direct: null, kind: "player_attack", near: [], at: undefined });
   assert.equal((hurt?.payload as { at: number }).at, at);
 });
 
-test("an arrow from a player records the shooter with direct arrow", (t) => {
+test("an arrow from a player records the shooter with direct arrow and kind arrow", (t) => {
   const { combat, player, arrow, hurts } = hurtScene(t);
   combat.hurtBot(2, player.id, arrow.id);
 
-  assert.deepEqual(hurts().map(({ payload }) => ({ ...payload, at: undefined })), [{ attacker: "Alex", direct: "arrow", at: undefined }]);
+  assert.deepEqual(hurts().map(({ payload }) => ({ ...payload, at: undefined })), [{ attacker: "Alex", direct: "arrow", kind: "arrow", near: [], at: undefined }]);
+});
+
+test("the kind is the registry's name for the packet's type, minecraft: dropped; an id the registry lacks, or none, is unknown", (t) => {
+  const { bot, combat, player, hurts } = hurtScene(t);
+  combat.hurtBot(2, player.id, undefined, "thorns");
+  bot._client.emit("damage_event", { entityId: bot.entity.id, sourceTypeId: 9_999, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+  bot._client.emit("damage_event", { entityId: bot.entity.id, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+
+  assert.deepEqual(hurts().map(({ payload }) => payload.kind), ["thorns", "unknown", "unknown"]);
+});
+
+test("near names each hostile within 4 blocks of the bot once, sorted: a 4-block zombie and a 2-block zombie give one zombie; a 4.5-block creeper is left out", (t) => {
+  const { combat, player, entities, hurts } = hurtScene(t);
+  entities.spawn({ name: "zombie", type: "hostile", position: { x: -1.5, y: 64, z: 0.5 } });
+  entities.spawn({ name: "zombie", type: "hostile", position: { x: -3.5, y: 64, z: 0.5 } });
+  entities.spawn({ name: "creeper", type: "hostile", position: { x: 0.5, y: 64, z: -1.5 } });
+  entities.spawn({ name: "creeper", type: "hostile", position: { x: -4.0, y: 64, z: 0.5 } });
+  combat.hurtBot(2, player.id, undefined, "player_attack");
+
+  assert.deepEqual(hurts().map(({ payload }) => payload.near), [["creeper", "zombie"]]);
 });
 
 test("damage with no player as its cause records nothing: a mob, no cause, the bot itself, an unknown entity, a hit on someone else", (t) => {

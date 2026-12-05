@@ -80,8 +80,10 @@ The event log captures these event types:
 - `player_dimension_change`: The bot crossing a portal, with the dimensions
   left and entered and where it arrived.
 - `hurt_by`: A player hurt the bot, by hand or by arrow: the attacker's username, the direct
-  entity (`arrow`) when it is not the attacker, and the wall-clock time. Mobs and the
-  environment record nothing; every hit is a row.
+  entity (`arrow`) when it is not the attacker, the damage kind (the damage type without
+  `minecraft:`, `unknown` when the server gives none), the hostiles within 4 blocks of the bot
+  (`near`, sorted, each once), and the wall-clock time. Mobs and the environment record nothing;
+  every hit is a row.
 - `hostile_encounter`: Combat reflex engagements detailing the response mode
   (`fight`, `evade`, or `hide`), outcome, health before and after, engaged
   threat IDs, combat styles used, and for a hide how deep it dug, whether it

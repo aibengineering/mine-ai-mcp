@@ -183,7 +183,16 @@ function formatHurtBy(event: Extract<BotEvent, { type: "hurt_by" }>): string {
     `- Observed: ${event.observedAt}`,
     `- Attacker: \`${event.payload.attacker}\``,
     `- Direct source: ${event.payload.direct ?? "the attacker itself"}`,
+    `- Kind: ${event.payload.kind === undefined ? "not recorded" : `\`${event.payload.kind}\``}`,
+    `- Beside you: ${hurtNearLine(event.payload.near)}`,
   ].join("\n");
+}
+
+/** The hostiles within 4 blocks when the bot was hit: their names, or that none was near; an old row has none recorded. */
+function hurtNearLine(near: readonly string[] | undefined): string {
+  if (near === undefined) return "not recorded";
+  if (near.length === 0) return "nothing hostile";
+  return near.map((name) => `\`${name}\``).join(", ");
 }
 
 function formatPlayerDeath(

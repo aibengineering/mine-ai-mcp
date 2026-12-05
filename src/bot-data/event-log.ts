@@ -137,6 +137,10 @@ const playerHurtEventInputSchema = z.strictObject({
     attacker: z.string().min(1),
     /** The direct entity's name when it is not the player itself (`arrow`). */
     direct: z.string().min(1).nullable(),
+    /** The damage type's registry name without `minecraft:` (`player_attack`, `arrow`); `unknown` when the packet gave none. Optional: rows from before it. */
+    kind: z.string().min(1).optional(),
+    /** Registry names of the hostile entities within 4 blocks of the bot when it was hit, sorted, each once. Optional: rows from before it. */
+    near: z.array(z.string().min(1)).optional(),
     /** Wall-clock ms (`Date.now()`) when the client heard the hit. */
     at: z.number().int().nonnegative(),
   }),
