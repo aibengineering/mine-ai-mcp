@@ -254,7 +254,8 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs, takesClick });
-  const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing });
+  const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities });
+  const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing, players: otherPlayers });
   attachFakeLavaFlow({ server, world });
   attachFakeFire(bot, server, combat.burn);
   attachFakeFindBlocks(bot);
@@ -264,7 +265,6 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const chat = attachFakeChat(bot, { server, ...(options.chat !== undefined && { options: options.chat }) });
   attachHeldShooterCommands(bot, server);
   attachHealCommand(bot, server, combat);
-  const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities });
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));
   return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, chat, otherPlayers, emitTags: (groups) => emitFakeTags(bot, groups) };
 }

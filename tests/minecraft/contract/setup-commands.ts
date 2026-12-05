@@ -61,6 +61,7 @@ export function setupCommands(fixture: ContractFixture): ContractArrangement {
     ...(fixture.timeOfDay === undefined ? [] : [`time set ${fixture.timeOfDay}`]),
     ...(fixture.weather === undefined ? [] : [`weather ${fixture.weather}`]),
     ...(fixture.tickRate === undefined ? [] : [`tick rate ${fixture.tickRate}`]),
+    ...(fixture.naturalRegeneration === undefined ? [] : [`gamerule naturalRegeneration ${fixture.naturalRegeneration}`]),
   ];
   assertInArena("feet", fixture.position);
   return {

@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-player-hits-seen-pvp-off
+tags:
+  - contract
+  - exclusive
+description: "A bot attacks a second player on a server with pvp off: no damage_event reaches the other within 40 ticks, and its server health stays. Contract check tests/minecraft/contract/checks/player-hits-seen.ts (playerHitsSeenPvpOff), real server only (the fake does not model pvp); setup from setupCommands(fixture)."
+server:
+  properties:
+    pvp: "false"
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: player-hits-seen-pvp-off
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - difficulty normal
+  - gamerule naturalRegeneration false
+tick: []
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+    inventory:
+      - item: stone_sword
+        count: 1
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor
