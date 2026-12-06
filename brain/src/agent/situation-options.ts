@@ -6,7 +6,7 @@ import type { KnownPlace, Objective } from "../mind.ts";
 import { BOLDNESS, type Boldness } from "../persona.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -164,6 +164,8 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
   const hidden: string[] = [];
+  // A hit offers carry on only here; the fight back option comes with the fight_player skill (plan W2 T2, after W2 T1).
+  if (info.kind === "hit") return { options: result, hidden };
   const home = nearestOwnHome(places, snapshot);
   const nightEvent = night && info.kind !== "low_health";
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
@@ -190,10 +192,27 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   return { options: result, hidden };
 }
 
+/** "a zombie and a skeleton": the hostiles that stood beside a hit, in the words the runtime sends. */
+function besideList(near: readonly string[]): string {
+  const names = near.map((name) => `a ${name}`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join("");
+}
+
+/** The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the bot is in. */
+export function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): string[] {
+  if (hit === undefined) return [];
+  const facts = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
+  if (hit.near.length > 0) facts.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
+  facts.push(`your health ${Number(snapshot.health.toFixed(1))}/20`);
+  if (hit.relation !== null) facts.push(hit.relation);
+  if (snapshot.foes !== undefined && snapshot.foes.length > 0) facts.push(`you are fighting: ${snapshot.foes.join(", ")}`);
+  return facts;
+}
+
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
-  const facts = [
+  const facts = info.kind === "hit" ? hitFacts(info.hit, snapshot) : [
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(info.kind === "low_health" ? hungerFacts(snapshot.food) : []),

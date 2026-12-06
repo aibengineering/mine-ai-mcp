@@ -115,7 +115,7 @@ export class Agent {
     this.facts = new GameFacts(options.runtime, options.log);
     this.memory = new AgentMemory(options, this.body);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -256,7 +256,9 @@ export class Agent {
   private async readChat(unreadable: boolean): Promise<boolean> {
     try {
       const { messages, hurts } = await this.options.runtime.readEvents();
-      for (const hurt of hurts) this.relations?.hurt(hurt);
+      // The hits are scored first, so a raised hit's relation line already shows them. A failed status read loses that read's hits (logged, not retried).
+      const scored = Promise.all(hurts.map((hurt) => this.relations?.hurt(hurt)));
+      void this.situations.raiseHits(hurts, scored).catch((error: unknown) => this.options.log(`could not raise the hits of this read (not retried): ${String(error)}`));
       for (const message of messages) if (takeMessage(this.chatHost, message)) this.wakeChat?.();
       return false;
     } catch (error) {

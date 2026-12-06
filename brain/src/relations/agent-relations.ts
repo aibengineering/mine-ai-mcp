@@ -230,9 +230,9 @@ export class AgentRelations {
   }
 
   /** A player hit me: it scores as a `hurt` unless this attacker's last hit is inside the debounce window (decided inside the update, so two hits in one tick score once). */
-  hurt(h: HurtBy): void {
+  hurt(h: HurtBy): Promise<void> {
     const now = this.now();
-    void this.scoredUpdate(h.attacker, (r) => withHurt(r, h.direct, now, this.book.scoring))
+    return this.scoredUpdate(h.attacker, (r) => withHurt(r, h.direct, now, this.book.scoring))
       .catch((error: unknown) => this.deps.log(`could not note the hit by ${h.attacker}: ${String(error)}`));
   }
 
@@ -273,6 +273,11 @@ export class AgentRelations {
   /** The records of those the character has dealt with, for the goal tier. */
   lines(partners: readonly string[]): string[] {
     return this.book.summaries(partners.filter((partner) => this.book.get(partner) !== null), (id) => this.trades.giveProgress(id));
+  }
+
+  /** One partner's relation line as the relations write it, a stranger's included ("not dealt with before"): a hit's facts (spec D7). */
+  lineOf(partner: string): string {
+    return this.book.summaries([partner], (id) => this.trades.giveProgress(id)).join("");
   }
 
   /**

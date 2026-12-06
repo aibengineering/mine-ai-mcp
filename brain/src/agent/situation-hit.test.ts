@@ -1,0 +1,195 @@
+// The `hit` situation: its facts and options (spec D7), and how the hurts of a read raise it (one per attacker, thorns never).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { SKILL_NAMES } from "../actions.ts";
+import type { KnownPlace } from "../mind.ts";
+import { snapshotWith } from "../prompt-fixtures.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { FakeRuntime } from "../testing.ts";
+import { situationView, type SituationViewInput } from "./situation-options.ts";
+import { reaches, setup, FETCH, CARRY, ordinary } from "./situation-fixtures.test.ts";
+import type { HitFact, SituationInfo } from "./situations.ts";
+import { newWork } from "./work.ts";
+
+const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
+  ...snapshotWith([]),
+  position: { x: 0, y: 64, z: 0 },
+  dimension: "overworld",
+  health: 20,
+  food: 20,
+  foods: [],
+  lastDeath: null,
+  respawn: null,
+  clock: { phase: "day", minutesUntilChange: 5, timeOfDay: 2_000 },
+  ...facts,
+});
+const hitInfo = (hit: Partial<HitFact> = {}): SituationInfo => ({
+  kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, ...hit },
+});
+const viewOf = (info: SituationInfo, facts: Partial<BotSnapshot> = {}, input: Partial<SituationViewInput> = {}) => situationView({
+  info, snapshot: snapshot(facts), places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null,
+  deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 2_000, ...input,
+});
+const bed = [{ name: "white_bed", count: 1, families: ["bed"] }];
+const house = (name: string, x: number): KnownPlace => ({ name, detail: "", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
+/** The prompts the action tier was sent, as text. */
+const sent = (h: ReturnType<typeof setup>): string => JSON.stringify(h.action.requests);
+const hitsRaised = (h: ReturnType<typeof setup>): string[] => h.situations().filter((event) => event.event === "raised" && event.situation === "hit").map((event) => event.text);
+
+/** Counts the status reads a runtime serves, and fails the next `failNext` of them. */
+function countStatusReads(runtime: FakeRuntime): { reads: number; failNext: number } {
+  const counter = { reads: 0, failNext: 0 };
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => {
+    counter.reads++;
+    if (counter.failNext > 0) { counter.failNext--; throw new Error("runtime down"); }
+    return status();
+  };
+  return counter;
+}
+
+test("a hit's facts name who hit, how, the hostiles beside, the health and the fight; an older runtime's row reads as unknown", () => {
+  const cases: [Partial<HitFact>, Partial<BotSnapshot>, string[]][] = [
+    [{ near: ["zombie"], relation: "You and Bob: 40, friendly." }, { health: 17, foes: ["Bob"] }, [
+      "Bob hit you (player_attack)", "a zombie was beside you", "your health 17/20", "You and Bob: 40, friendly.", "you are fighting: Bob",
+    ]],
+    [{ kind: "arrow", direct: "arrow", near: ["zombie", "skeleton"] }, {}, [
+      "Bob hit you (arrow, by arrow)", "a zombie and a skeleton were beside you", "your health 20/20",
+    ]],
+    [{ kind: null, near: [] }, {}, ["Bob hit you (unknown)", "your health 20/20"]],
+  ];
+  for (const [hit, facts, expected] of cases) assert.deepEqual(viewOf(hitInfo(hit), facts).facts, expected);
+});
+
+test("a hit offers the same options to a friend's and a rival's relation, and none of the night ones", () => {
+  const night = { clock: { phase: "night" as const, minutesUntilChange: 2, timeOfDay: 13_000 }, inventory: bed };
+  const friend = viewOf(hitInfo({ relation: "You and Ayla: 80, friendly." }), night, { boldness: "cautious", night: true, timeOfDay: 13_000, places: [house("home", 5)] });
+  const rival = viewOf(hitInfo({ relation: "You and Bob: -60, hostile." }), night, { boldness: "bold", night: true, timeOfDay: 13_000, places: [house("home", 5)] });
+  assert.deepEqual(friend.options, rival.options);
+  assert.deepEqual(friend.options.map(({ label }) => label), ["go back to your own goals"]);
+  assert.deepEqual(friend.hidden, []);
+});
+
+test("the model is sent the hit's facts: who, how, the hostiles beside, health, the fight and the attacker's relation line", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, CARRY);
+  try {
+    await h.start();
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 17, foes: ["Bob"] };
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], at: 1 });
+    await reaches(clock, () => sent(h).includes("you are fighting: Bob"));
+    assert.ok(sent(h).includes("Bob hit you (player_attack); a zombie was beside you; your health 17/20"));
+    assert.match(sent(h), /You and Bob: /u, "the line the hit just scored, not the one before it");
+  } finally { await h.stop(); }
+});
+
+test("a hit from an older runtime, with no kind and no near, is sent as unknown and raises", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, CARRY);
+  try {
+    await h.start();
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, at: 1 });
+    await reaches(clock, () => sent(h).includes("Bob hit you (unknown)"));
+    assert.deepEqual(hitsRaised(h), ["Bob hit you"]);
+  } finally { await h.stop(); }
+});
+
+test("a thorns hit raises nothing and reads no status", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const reads = countStatusReads(h.runtime);
+  await h.agent["situations"].raiseHits([{ attacker: "Bob", direct: null, kind: "thorns", near: [], at: 1 }], Promise.resolve());
+  assert.equal(reads.reads, 0);
+  assert.deepEqual(hitsRaised(h), []);
+});
+
+test("a batch raises one hit situation per attacker, carry on as its option, and no thorns hit; the same attacker twice raises one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, CARRY);
+  try {
+    await h.start();
+    h.runtime.hurtEvents.push(
+      { attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 },
+      { attacker: "Dan", direct: null, kind: "thorns", near: [], at: 2 },
+      { attacker: "Carl", direct: null, kind: "player_attack", near: [], at: 3 },
+      { attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 4 },
+    );
+    await reaches(clock, () => hitsRaised(h).length === 2);
+    assert.deepEqual(hitsRaised(h), ["Bob hit you", "Carl hit you"]);
+    const first = h.situations().find((event) => event.event === "raised" && event.situation === "hit");
+    assert.equal(first?.options?.length, 1);
+    assert.match(first?.options?.[0] ?? "", /^carry on with/u);
+  } finally { await h.stop(); }
+});
+
+test("a hit on the death blow raises nothing: no decision is asked for a dead bot", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, CARRY);
+  try {
+    await h.start();
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 0 };
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
+    await reaches(clock, () => h.events.some((event) => event.kind === "relation" && event.event === "scored" && event.scoreKind === "hurt" && event.partner === "Bob"));
+    await flush();
+    assert.deepEqual(hitsRaised(h), []);
+    assert.equal(sent(h).includes("Bob hit you"), false);
+  } finally { await h.stop(); }
+});
+
+test("a failed status read raises no hit, and its error reaches the caller that logs it", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const reads = countStatusReads(h.runtime);
+  reads.failNext = 1;
+  await assert.rejects(h.agent["situations"].raiseHits([{ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 }], Promise.resolve()), /runtime down/u);
+  assert.equal(reads.reads, 1);
+  assert.deepEqual(hitsRaised(h), []);
+});
+
+test("a death ends every hit situation on the stack at once, each one journaled", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  // Two pushed hits with no running step: their ending is then complete at once, with no stop to wait for.
+  for (const attacker of ["Bob", "Carl"]) {
+    const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit: { attacker, direct: null, kind: "player_attack", near: [], relation: null } };
+    h.stack.push(newWork({ text: `answer ${attacker}`, requester: null, purpose: null }, null, { info, order: null, told: false }, null));
+  }
+  // One observation of a dead bot, as the status reads make it: the death is seen once and both hits end then.
+  h.agent["situations"].observe({ ...h.runtime.snapshot, health: 0 });
+  const ended = h.situations().filter((event) => event.event === "ended" && event.situation === "hit");
+  assert.deepEqual(ended.map((event) => event.text), ["Bob hit you", "Carl hit you"]);
+  assert.deepEqual(ended.map((event) => event.detail), ["died", "died"]);
+  assert.deepEqual(h.stack, []);
+});
+
+test("a hit by a new attacker is decided and pushed while an earlier hit's answer is on the stack", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, FETCH, FETCH);
+  try {
+    await h.start();
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
+    await reaches(clock, () => h.stack.some((work) => work.situation?.info.kind === "hit"));
+    h.runtime.hurtEvents.push({ attacker: "Carl", direct: null, kind: "player_attack", near: [], at: 2 });
+    await reaches(clock, () => h.situations().filter((event) => event.event === "decided" && event.situation === "hit").length === 2);
+    assert.equal(h.stack.filter((work) => work.situation?.info.kind === "hit").length, 2, "each answer is on the stack once its decision is made");
+  } finally { await h.stop(); }
+});

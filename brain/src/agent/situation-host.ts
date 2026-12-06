@@ -3,17 +3,18 @@ import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { ModelUnavailable } from "../chat-model.ts";
+import { same } from "../conversation/state.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
-import type { BotSnapshot, Position, SignClaimFact } from "../runtime-client.ts";
+import type { BotSnapshot, HurtBy, Position, SignClaimFact } from "../runtime-client.ts";
 import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import { situationView } from "./situation-options.ts";
 import { restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
-import { pushSituation, situationOf, topWork } from "./stack.ts";
+import { pushSituation, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
 export interface DecisionsHost {
@@ -22,6 +23,8 @@ export interface DecisionsHost {
   places(): readonly KnownPlace[];
   /** Others' sign claims at the last read (a situation is raised at once, so it reads none of its own). */
   claims(): readonly SignClaimFact[];
+  /** The attacker's relation line as the relations write it (spec D7); null without relations. */
+  relationLine(partner: string): string | null;
   runSignal(): AbortSignal;
   wake(): void;
   journal(event: BrainEvent): void;
@@ -51,7 +54,13 @@ interface PendingStop {
 function objectiveText(info: SituationInfo): string {
   if (info.kind === "night") return "night has fallen: decide what to do until day";
   if (info.kind === "respawn") return "you died and respawned: decide what to do now";
+  if (info.kind === "hit") return "someone hit you: decide what to do now";
   return `your health is low (${info.health}/20): decide what to do now`;
+}
+
+/** The situation a hurt raises (spec D7): the attacker, how it hit, the hostiles beside it and its relation line. */
+function hitSituation(hurt: HurtBy, relation: string | null): SituationInfo {
+  return { kind: "hit", cause: `${hurt.attacker} hit you`, raisedAt: monotonicNow(), hit: { attacker: hurt.attacker, direct: hurt.direct, kind: hurt.kind ?? null, near: hurt.near ?? [], relation } };
 }
 
 export class SituationDecisions implements SituationHost {
@@ -118,12 +127,49 @@ export class SituationDecisions implements SituationHost {
 
   raise(info: SituationInfo, snapshot: BotSnapshot): void {
     if (this.host.runSignal().aborted || this.busy().includes(info.kind)) return;
+    this.enqueue(info, snapshot);
+  }
+
+  /**
+   * Hits taken from players raise one situation per attacker (spec D7): a thorns hit raises none, and an attacker whose
+   * situation is queued or deciding adds nothing. One status read serves the batch; `recorded` settles the relation
+   * scores first, so the attacker's line shows the hit it was given.
+   */
+  async raiseHits(hurts: readonly HurtBy[], recorded: Promise<unknown>): Promise<void> {
+    if (this.hitsToRaise(hurts).length === 0) return;
+    await recorded;
+    if (this.host.runSignal().aborted) return;
+    // Through `status()`, so a death this read shows ends the old life's events before any hit is raised.
+    const snapshot = await this.status();
+    if (this.host.runSignal().aborted || snapshot.health <= 0) return;
+    for (const hurt of this.hitsToRaise(hurts)) this.enqueue(hitSituation(hurt, this.host.relationLine(hurt.attacker)), snapshot);
+  }
+
+  /** The hurts that raise now: a player's, one per attacker, none from an attacker already queued or deciding. */
+  private hitsToRaise(hurts: readonly HurtBy[]): HurtBy[] {
+    const picked: HurtBy[] = [];
+    for (const hurt of hurts) {
+      if (hurt.kind === "thorns" || this.hitOpen(hurt.attacker) || picked.some((other) => same(other.attacker, hurt.attacker))) continue;
+      picked.push(hurt);
+    }
+    return picked;
+  }
+
+  /** Busy for `hit` is keyed by attacker and reads the queue and the deciding request only, never the work stack (spec D7). */
+  private hitOpen(attacker: string): boolean {
+    const isFrom = (pending: PendingDecision) => pending.info.hit !== undefined && same(pending.info.hit.attacker, attacker);
+    return this.queue.some(isFrom) || (this.active !== null && isFrom(this.active));
+  }
+
+  /** Queues one decision for a raised situation: its view and input, and the work it sets aside. */
+  private enqueue(info: SituationInfo, snapshot: BotSnapshot): void {
     const running = this.host.stack.at(-1);
     const runningStep = running?.running ?? null;
     const ordinary = topWork(this.host.stack);
     const order = ordinary?.objective.requester != null ? ordinary : null;
     const view = this.view(info, snapshot, running, ordinary, false);
-    if (info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1) {
+    // Only night and respawn skip on one option: a hit is always told (carry on is its answer, and any step is open to the model).
+    if ((info.kind === "night" || info.kind === "respawn") && this.watch.nightActive() && view.options.length === 1) {
       this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, reason: "one option", hidden: view.hidden });
       return;
     }
@@ -242,12 +288,17 @@ export class SituationDecisions implements SituationHost {
   /** Watch endings detach decisions immediately; pushed events leave after their exact step returns. */
   end(kind: SituationKind, detail: string, _snapshot: BotSnapshot): void {
     this.dropDecisions((pending) => pending.info.kind === kind, detail);
-    const work = situationOf(this.host.stack, kind);
-    if (work === undefined || this.endings.has(work)) return;
+    // Every pushed event of the kind ends: several hits from different attackers can be on the stack at once.
+    for (const work of this.host.stack) if (work.situation?.info.kind === kind) this.endWork(work, detail);
+    this.finishEndings();
+  }
+
+  /** Marks one pushed event as ending: its stops are dropped, and a running step stops at its safe point unless the detail is a heal. */
+  private endWork(work: Work, detail: string): void {
+    if (this.endings.has(work)) return;
     this.dropStops(work);
     this.endings.set(work, detail);
     if (work.running !== null && !detail.startsWith("health back")) this.stopAtSafePoint(work, work.running.controller);
-    this.finishEndings();
   }
 
   /** No model call or old-life queued decision may survive a death, even before respawn is reported. */
