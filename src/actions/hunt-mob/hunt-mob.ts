@@ -460,7 +460,7 @@ function stoppedResult(
 /** The stop a fight that ended without a verdict on the target owes the caller. */
 function fightStop(
   mob: string,
-  outcome: Exclude<CombatOutcome, { kind: "died" | "target_lost" }>,
+  outcome: Exclude<CombatOutcome, { kind: "died" | "target_lost" | "goal_met" }>,
   signal?: AbortSignal,
 ): string {
   switch (outcome.kind) {
@@ -475,6 +475,7 @@ function fightStop(
     case "bot_died":
       return huntMobOutcomes.botDied(mob);
     case "cancelled":
+    case "called_off":
       signal?.throwIfAborted();
       return huntMobOutcomes.combatStopped(mob);
   }
@@ -543,9 +544,8 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
   observation.projectileGuards += outcome.projectileGuards;
   for (const style of outcome.stylesUsed) observation.combatStyles.add(style);
 
-  // Incidental pack kills can leave the requested item even when the selected
-  // target survives or disappears. Gather that evidence before choosing another mob.
-  if (outcome.kind === "target_lost" || outcome.kind === "unreachable") {
+  // Incidental pack kills can leave the requested item whether the target survives or disappears: gather it first.
+  if (outcome.kind === "target_lost" || outcome.kind === "goal_met" || outcome.kind === "unreachable") {
     // A count already carried walks to no other loaded drop, under fire or not.
     if (settleInventory(bot, drop, observation)) return { kind: "defeated" };
     await dependencies.gatherLoadedDrops(drop, context);
@@ -554,8 +554,8 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
 
   // A target that vanished without dying - despawned, or killed by the reflex a
   // moment before the hunt reached it - is not a verdict on the hunt. The next
-  // loaded one is.
-  if (outcome.kind === "target_lost") return { kind: "target_lost" };
+  // loaded one is. A met goal the carried count no longer shows reads the same.
+  if (outcome.kind === "target_lost" || outcome.kind === "goal_met") return { kind: "target_lost" };
   // The pursuit's own stop rule applies: the raw observation is kept so the
   // process can phrase the final verdict once, as it does for a refused route.
   if (outcome.kind === "unreachable") return { kind: "unreachable", reason: outcome.observation };

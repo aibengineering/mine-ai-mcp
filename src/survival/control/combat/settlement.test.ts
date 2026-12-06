@@ -122,6 +122,25 @@ test("a fight released by its request's goal or stall resumes with no remembered
   }
 });
 
+// The two outcomes a caller ends a fight with (plan 2026-12-05-pvp-by-relationship-w1 T3): neither is a lost target or a failed fight.
+test("a met goal settles like a lost target that remembers no failure; a call-off settles like a cancel", () => {
+  const lost = responseResults()[6]!;
+  assert.equal(lost.response, "fight");
+  if (lost.response !== "fight") return;
+  const fightEndedBy = (kind: "goal_met" | "called_off") =>
+    completeResponse({ ...lost, result: { ...lost.result, kind } as FightResponseResult["result"] }, new AbortController().signal);
+  const goalMet = fightEndedBy("goal_met");
+  assert.equal(encounterReceipt(goalMet).outcome, "target_lost");
+  assert.match(String(encounterReceipt(goalMet).error), /left alive/, "the target did not disappear: the text says so");
+  assert.equal(responseFailure(goalMet), null);
+  assert.deepEqual(responseContinuation(goalMet), { kind: "resume" });
+  const calledOff = fightEndedBy("called_off");
+  assert.equal(encounterReceipt(calledOff).outcome, "cancelled");
+  assert.match(String(encounterReceipt(calledOff).error), /called off/);
+  assert.equal(responseFailure(calledOff), null);
+  assert.equal(responseContinuation(calledOff).kind, "return");
+});
+
 test("an occupied hide settles its one follow-up without losing the refusal", () => {
   const original = responseResults()[15]!;
   if (original.response !== "hide" || original.result.kind !== "failed" || !original.result.refusal)

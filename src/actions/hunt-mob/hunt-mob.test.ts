@@ -136,7 +136,7 @@ test("the hunt's engagement hands combat the caller's quantity predicate as the 
   assert.equal(seen[1], undefined, "an engagement with no caller goal passes no option");
 });
 
-for (const engagementEnd of ["target_lost on the predicate", "target_lost always"] as const)
+for (const engagementEnd of ["goal_met on the predicate", "target_lost always"] as const)
   test(`a hunt whose quantity was carried by another kill ends at its engagement without a death or a drop sweep (${engagementEnd})`, async () => {
     const inventory = { count: 0 };
     const bot = huntBot([mob(7, minecraftData("1.21.4").entitiesByName.sheep.id, "sheep", 3)], inventory);
@@ -153,7 +153,7 @@ for (const engagementEnd of ["target_lost on the predicate", "target_lost always
           engaged = true;
           inventory.count += 1;
           const goalMet = engagementEnd === "target_lost always" || satisfied?.() === true;
-          return goalMet ? { outcome: outcome("target_lost", 1), deathPosition: null } : died(1, 3);
+          return goalMet ? { outcome: outcome(engagementEnd === "target_lost always" ? "target_lost" : "goal_met", 1), deathPosition: null } : died(1, 3);
         },
         gatherLoadedDrops: async () => {
           if (engaged) gathersAfterEngagement++;

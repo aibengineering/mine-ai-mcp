@@ -36,8 +36,8 @@ export async function runEngagement(signal: AbortSignal, operations: EngagementO
       signal.throwIfAborted();
       const facts = operations.observe();
       if (facts.health <= 0) return { ...evidence, kind: "bot_died" };
-      // The caller's own goal is met: the target is no longer this engagement's.
-      if (operations.satisfied?.()) return { ...evidence, kind: "target_lost" };
+      // The caller's own goal is met: the target is no longer this engagement's, and it may still live.
+      if (operations.satisfied?.()) return { ...evidence, kind: "goal_met" };
       const response = decideCombatResponse(facts, operations.purpose);
       operations.record(facts, response);
       const tickBefore = operations.ticks();

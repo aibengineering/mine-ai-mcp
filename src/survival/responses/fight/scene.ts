@@ -42,7 +42,7 @@ export interface FightRequest {
   readonly signal: AbortSignal;
   readonly ownerSignal: AbortSignal;
   readonly minimumHealth: number;
-  /** The caller's own goal: once true, the fight ends `target_lost` at its next tactic boundary. */
+  /** The caller's own goal: once true, the fight ends `goal_met` at its next tactic boundary. */
   readonly satisfied?: () => boolean;
 }
 /** The observed scene and evidence of one physical fight, shared by its tactics. */

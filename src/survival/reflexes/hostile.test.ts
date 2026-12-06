@@ -3310,7 +3310,7 @@ function goalReflex(rate: number, entities: Record<number, FakeEntitySpec>, metA
     for (;;) {
       await fixture.clock.sleep(GOAL_READ_TICKS * 1_000 / rate);
       if (signal.aborted) { end("cancelled"); return { ...died(targetId), kind: "cancelled" }; }
-      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "target_lost" }; }
+      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "goal_met" }; }
       if (fixture.bot.time.age - from >= GOAL_FIGHT_TICKS) {
         fixture.entities.remove(targetId);
         end("died");
@@ -3469,7 +3469,7 @@ function stallReflex(rate: number, target: FakeEntitySpec) {
       await fixture.clock.sleep(GOAL_READ_TICKS * 1_000 / rate);
       const elapsed = fixture.bot.time.age - from;
       if (signal.aborted) { end("cancelled"); return { ...died(targetId), kind: "cancelled" }; }
-      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "target_lost" }; }
+      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "goal_met" }; }
       if (elapsed >= ceiling) { fixture.entities.remove(targetId); end("died"); return died(targetId); }
       if (elapsed >= (marked + 1) * STALL_PROGRESS_EVERY_TICKS) { marked++; fixture.combat.hurt(targetId, null, 1); }
     }

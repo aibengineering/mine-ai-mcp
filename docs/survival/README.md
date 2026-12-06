@@ -164,7 +164,7 @@ the combat terrain permission.
 Closed shelters and fighting cover share
 [`recoverUnderCover`](../../src/survival/responses/recover.ts). Recovery requires
 observed hunger, food or regeneration and targets
-`max(recover_to_health, engage_min_health)` for hostile pursuit.
+`max(recover_to_health, engage_min_health)` for hostile or player pursuit.
 Loss of protection interrupts eating before defence resumes. Exhausted recovery
 is retained independently of successful enclosure construction.
 

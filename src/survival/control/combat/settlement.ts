@@ -55,6 +55,9 @@ function responseSummary(physical: HostileResponseResult): { outcome: string; er
           return { outcome: "contact_ended", error: null };
         case "target_lost":
           return { outcome: "target_lost", error: `Target ${result.targetId} disappeared without an observed death.` };
+        case "goal_met":
+          // Reported as `target_lost` since the reflex's request ended its fights through `satisfied` (the receipt's `released` names why).
+          return { outcome: "target_lost", error: `Target ${result.targetId} was left alive: the request that owned the fight ended it.` };
         case "unreachable":
           return { outcome: "target_unreachable", error: result.observation };
         case "capability_blocked":
@@ -67,6 +70,8 @@ function responseSummary(physical: HostileResponseResult): { outcome: string; er
           return { outcome: "bot_died", error: "The bot died during combat." };
         case "cancelled":
           return { outcome: "cancelled", error: "Combat stopped after a policy change." };
+        case "called_off":
+          return { outcome: "cancelled", error: "Combat was called off by its caller." };
       }
     }
   }
@@ -117,7 +122,7 @@ export function responseContinuation(settlement: HostileSettlement): ResponseCon
     const physical = settledResponse(settlement.physical);
     const resume =
       physical.response === "fight"
-        ? ["died", "target_lost", "unreachable", "contact_ended"].includes(physical.result.kind)
+        ? ["died", "target_lost", "goal_met", "unreachable", "contact_ended"].includes(physical.result.kind)
         : physical.response === "hide"
           ? physical.result.kind === "recovered"
           : physical.response === "evade"
@@ -141,7 +146,7 @@ export function responseFailure(settlement: HostileSettlement): AnsweredEntry["f
   switch (physical.response) {
     case "fight": {
       const result = physical.result;
-      if (["died", "contact_ended", "cancelled", "bot_died"].includes(result.kind)) return null;
+      if (["died", "contact_ended", "cancelled", "called_off", "goal_met", "bot_died"].includes(result.kind)) return null;
       return {
         kind: result.kind === "unreachable" && result.premise === "no_confirmed_damage" ? result.premise : result.kind,
         why: "observation" in result ? result.observation : "The target left observation without a death.",

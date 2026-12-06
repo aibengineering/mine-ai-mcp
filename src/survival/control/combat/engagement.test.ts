@@ -399,14 +399,14 @@ test("a caller goal met during a fight ends the engagement at the next turn, kee
       throw new Error("No recovery is needed.");
     },
   });
-  assert.equal(outcome.kind, "target_lost");
+  assert.equal(outcome.kind, "goal_met");
   assert.equal(outcome.attacks, 2);
   assert.equal(fights, 1);
 });
 
 // A goal already met at the first turn: abort, then death, then the goal decide (order of runEngagement).
 for (const row of [
-  { name: "ends the engagement before any fight", health: 20, aborted: false, kind: "target_lost" },
+  { name: "ends the engagement before any fight", health: 20, aborted: false, kind: "goal_met" },
   { name: "loses to an aborted signal", health: 20, aborted: true, kind: "cancelled" },
   { name: "loses to a dead bot", health: 0, aborted: false, kind: "bot_died" },
 ] as const)

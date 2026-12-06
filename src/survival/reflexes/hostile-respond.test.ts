@@ -588,7 +588,7 @@ const FIGHT_CEILING_TICKS = 2_000;
 const FIGHT_READ_TICKS = 20;
 
 /**
- * An `engage` that reads its caller's `satisfied` every 20 world ticks: `target_lost` when true, else `died` at the
+ * An `engage` that reads its caller's `satisfied` every 20 world ticks: `goal_met` when true, else `died` at the
  * ceiling. The zombie stands in reach, so the fight's contact watch (which ends a fight out of reach) leaves it be.
  */
 function pollingFight(fixture: ReturnType<typeof journeyFixture>, rate: number, ceilingTicks = FIGHT_CEILING_TICKS): CombatController["engage"] {
@@ -598,7 +598,7 @@ function pollingFight(fixture: ReturnType<typeof journeyFixture>, rate: number, 
     for (;;) {
       await fixture.clock.sleep(FIGHT_READ_TICKS * 1_000 / rate);
       if (signal.aborted) return { ...killed(targetId), kind: "cancelled" };
-      if (options?.satisfied?.()) return { ...killed(targetId), kind: "target_lost" };
+      if (options?.satisfied?.()) return { ...killed(targetId), kind: "goal_met" };
       if (fixture.bot.time.age - startedAt >= ceilingTicks) return killed(targetId);
     }
   };
@@ -623,7 +623,7 @@ for (const rate of [20, 10]) test(`a reflex fight whose request meets its goal a
   assert.ok(endedAfter >= 300 && endedAfter <= 300 + FIGHT_READ_TICKS, `ended ${endedAfter} ticks after its start`);
   // The continuation and the unremembered failure of a released settlement: settlement.test.ts; the next decision: hostile.test.ts.
   assert.deepEqual([settlement.kind, fightResult(settlement), settlement.released, settlement.stall?.limit ?? null],
-    ["completed", "target_lost", "goal_met", null]);
+    ["completed", "goal_met", "goal_met", null]);
   fixture.assertNoListenersLeft();
 });
 
@@ -680,7 +680,7 @@ test("a met goal read again during the one fight it released stays true", async 
   const reads: boolean[] = [];
   fixture.engage.run = async (targetId, _signal, _movement, options) => {
     for (let read = 0; read < 3; read++) reads.push(options?.satisfied?.() === true);
-    return { ...killed(targetId), kind: "target_lost" };
+    return { ...killed(targetId), kind: "goal_met" };
   };
   const settlement = await fixture.respond();
   assert.deepEqual([reads, settlement.released], [[true, true, true], "goal_met"], "the once-per-request rule spends on the first release, not on its re-reads");
@@ -724,7 +724,7 @@ for (const rate of [20, 10]) test(`a second reflex fight on a journey with no pr
   const ticks = second.stall?.ticks ?? -1;
   assert.ok(ticks >= STALL_TICKS_LIMIT && ticks <= STALL_TICKS_LIMIT + FIGHT_READ_TICKS - 1, `stall over ${ticks} ticks, the fight ended ${fixture.bot.time.age - startAge} ticks after its start`);
   assert.deepEqual([second.kind, fightResult(second), second.released, second.stall?.limit, second.stall?.responses],
-    ["completed", "target_lost", "stalled", "ticks", 2]);
+    ["completed", "goal_met", "stalled", "ticks", 2]);
   const continuation = responseContinuation(second);
   assert.equal(continuation.kind, "return");
   assert.match(continuation.kind === "return" ? continuation.reason ?? "" : "", STALL_REASON);
@@ -758,7 +758,7 @@ for (const rate of [20, 10]) for (const dip of [false, true]) test(`a second fig
   // Written into the stall's best at 840 ticks, the dip would have restarted the count from there: no stop at 1680.
   if (dip) {
     assert.deepEqual([fightResult(second), second.released, second.stall?.limit, second.stall?.best, second.stall?.responses],
-      ["target_lost", "stalled", "ticks", 100, 2]);
+      ["goal_met", "stalled", "ticks", 100, 2]);
     const ticks = second.stall?.ticks ?? -1;
     assert.ok(ticks >= STALL_TICKS_LIMIT && ticks < STALL_TICKS_LIMIT + FIGHT_READ_TICKS, `counted from the first reading: ${ticks} ticks`);
   } else {
@@ -780,7 +780,7 @@ for (const rate of [20, 10]) test(`progress landing right after the stall ended 
   } });
   const second = await fixture.respond();
   assert.deepEqual([fightResult(second), second.released, second.stall?.limit, second.stall?.responses, second.stall?.best, responseContinuation(second).kind],
-    ["target_lost", "stalled", null, 1, 99, "resume"], "the receipt says the stall read ended the fight; the request was not returned");
+    ["goal_met", "stalled", null, 1, 99, "resume"], "the receipt says the stall read ended the fight; the request was not returned");
   assert.equal(fixture.counted(), 1);
   fixture.engage.run = pollingFight(fixture, rate, 200);
   const nextAge = fixture.bot.time.age;
@@ -802,7 +802,7 @@ for (const rate of [20, 10]) test(`a second fight on a stopped server ends at th
     for (;;) {
       await fixture.clock.sleep(POLL_MS);
       if (signal.aborted) return { ...killed(targetId), kind: "cancelled" };
-      if (options?.satisfied?.()) return { ...killed(targetId), kind: "target_lost" };
+      if (options?.satisfied?.()) return { ...killed(targetId), kind: "goal_met" };
     }
   };
   const second = await fixture.clock.settle(fixture.respond(), serverPacedWallMs(STALL_TICKS_LIMIT) + 10 * POLL_MS);

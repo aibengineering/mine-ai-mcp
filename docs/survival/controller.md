@@ -15,6 +15,7 @@ engage(
   targetId: number,
   signal: AbortSignal,
   movement: "pursue" | "hold",
+  options?: { satisfied?: () => boolean; callOff?: AbortSignal },
 ): Promise<CombatOutcome>
 ```
 
@@ -200,7 +201,7 @@ releases its item use before handing back to navigation.
 Recovery retains the combat owner when current cover is usable. Otherwise the
 shared recovery decision can select an enclosure or withdrawal. Food, current
 health and policy determine eligibility; the required health is
-`max(recover_to_health, engage_min_health)` for hostile pursuit. The pure
+`max(recover_to_health, engage_min_health)` for hostile or player pursuit. The pure
 [`fight boundary decision`](../../src/survival/policy/combat/fight-boundary.ts) admits recovery
 inside an already owned refuge. One hold (90 seconds by default) cannot be renewed by eating or
 healing. An exhausted recovery returns its reason without erasing the enclosure.
@@ -212,11 +213,13 @@ Each bite releases any shield use that intruder defence raised during that hold.
 | -------------------- | -------------------------------------------------------------------------- |
 | `died`               | The requested target's death was observed.                                 |
 | `target_lost`        | It disappeared or became invalid without an observed death.                |
+| `goal_met`           | The caller's own goal (`satisfied`) held; the target may live.             |
 | `bot_died`           | The bot died during execution.                                             |
 | `unreachable`        | An approach, position or progress window ended with a concrete limitation. |
 | `capability_blocked` | Policy, materials, ranged equipment or recovery prevented continuation.    |
 | `defence_required`   | A different immediate hazard must own the body.                            |
 | `cancelled`          | The owning signal ended the effect.                                        |
+| `called_off`         | The caller's `callOff` signal ended the effect.                            |
 | `failed`             | An execution or cleanup error occurred.                                    |
 
 Every outcome retains attack, equipment, guard and explosion evidence.
