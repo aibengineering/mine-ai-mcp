@@ -1,5 +1,6 @@
 import type { BotEvents } from "mineflayer";
 import { isThreat } from "../../src/survival/perception/combat/threats.ts";
+import { NO_FOES } from "../../src/survival/state/foe-marks.ts";
 import { meleeDistance } from "../../src/survival/weapons/melee.ts";
 import { hasExposedBody } from "../../src/world/entity-visibility.ts";
 import { readEncounters } from "../flat/combat/reflex.ts";
@@ -61,7 +62,7 @@ export const run: MineAiScenario = async (context) => {
       log(`OWNER ${owner}`);
     }
     if (
-      isThreat(bot, enderman, { resolvedIds: new Set(), attackerIds: attackers }) &&
+      isThreat(bot, enderman, { resolvedIds: new Set(), attackerIds: attackers, foes: NO_FOES }) &&
       meleeDistance(bot, enderman) <= 3 &&
       hasExposedBody(bot, enderman)
     )

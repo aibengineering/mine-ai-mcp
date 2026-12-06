@@ -33,6 +33,7 @@ import { observeCombatDecision, observeHostileResponse } from "../control/combat
 import { CONTACT_GRACE_TICKS, executeHostileResponse } from "../control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../control/combat/settlement.js";
 import { CombatPerception } from "../perception/combat/observations.js";
+import { FoeMarks } from "../state/foe-marks.js";
 import { responseScope } from "../control/combat/scopes/response.js";
 import { isIncomingArrow } from "../perception/combat/shield-projectiles.js";
 import { attachHostileReflex } from "./hostile.js";
@@ -544,6 +545,8 @@ interface FixtureOptions extends Pick<FakeBotOptions, "clock" | "entities" | "ca
   readonly stand?: { readonly position: Vec3; readonly groundY: number };
   /** The navigation the reflex and the runner use, made on the fixture's bot; a double that only answers `navigate` when omitted. */
   readonly navigationOn?: (bot: FakeBot) => NavigationRuntime;
+  /** The marks the perception reads; none marked when omitted. */
+  readonly foes?: FoeMarks;
 }
 
 /** The recorded encounter receipts, oldest first. */
@@ -605,7 +608,7 @@ function reflexFixture(engage: CombatController["engage"], navigate: NavigationR
   } as unknown as NavigationRuntime;
   const controller = engagingCombat(bot, engage);
   const driver = new ReflexDriver(bot, runner, { now: clock.now });
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, options.foes ?? new FoeMarks());
   if (options.onHeldEnded) watchHeldEnded(driver, options.onHeldEnded);
   const attached = attachHostileReflex(bot, driver, navigation, controller, perception);
   const status = new SurvivalObserver(bot, runner, driver, controller);
@@ -1200,7 +1203,7 @@ for (const ticksPerSecond of [20, 10]) {
       const scene: HostileScene = { ...fixture, policy, activeResponse: null, chains: new ThreatChains(), stalls: new RequestStalls(), covers: new CoverObligations(),
         encounterThreats: new Set(), transition: (pending) => { void pending; },
         context: { survival: fixture.driver, policy: policy.combat, food: policy.food, perception: fixture.perception,
-          resolvedIds: fixture.perception.resolvedIds, attackerIds: fixture.perception.attackerIds } };
+          resolvedIds: fixture.perception.resolvedIds, attackerIds: fixture.perception.attackerIds, foes: fixture.perception.foes } };
       const observed = senseHostile(scene);
       assert.equal(observed?.kind, "observed");
       assert.deepEqual(heldThreatEnded(scene, { kind: "fight", targetId: 7,
@@ -3524,5 +3527,46 @@ test(`a navigate returned stalled inside its second reflex fight leaves the refl
   const next = await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, navigations, "navigate"), {}), 2 * GOAL_FIGHT_TICKS * 1_000 / rate);
   assert.deepEqual([next.result.status, navigations.count], ["succeeded", 1], JSON.stringify(next.result));
   for (const event of ["physicsTick", "time", "entityGone", "death"]) assert.equal(added(event), 0, event);
+});
+
+/** The reflex beside the marked player Kevin (id 7, 2 blocks off), the targets it engaged and the evidence of its claims. */
+function besideMarkedPlayer(ticksPerSecond: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const installed = clock.install();
+  const engaged: number[] = [];
+  const foes = new FoeMarks();
+  foes.mark("Kevin");
+  const fixture = reflexFixture(
+    async (targetId) => { engaged.push(targetId); return died(targetId); },
+    undefined,
+    { clock, server: { ticksPerSecond }, foes, entities: { 7: { name: "player", username: "Kevin", position: new Vec3(2, 64, 0) } } },
+  );
+  const claims: string[] = [];
+  const dangers: { id: number; confirmedAttacker: boolean }[][] = [];
+  fixture.driver.onTransition((event) => {
+    if (event.kind === "claim") claims.push(JSON.stringify(event.evidence));
+    if (event.kind === "danger") dangers.push((event.evidence as { danger: { threats?: { id: number; confirmedAttacker: boolean }[] } | null }).danger?.threats ?? []);
+  });
+  const close = async () => {
+    try { await fixture.observer[Symbol.asyncDispose](); }
+    finally { fixture.data.close(); installed[Symbol.dispose](); }
+  };
+  return { ...fixture, engaged, claims, dangers, close };
+}
+
+// The 400 silent server ticks and the answered hit are one case: a reflex that cannot sense at all would pass the silence alone.
+for (const rate of [20, 10]) test(`a marked player starts no reflex for 400 server ticks, and their hit is answered by one (${rate} tps)`, async () => {
+  const scene = besideMarkedPlayer(rate);
+  try {
+    const age = scene.bot.time.age;
+    await scene.clock.advance((400 * 1000) / rate + 50);
+    assert.ok(scene.bot.time.age - age >= 400, `${scene.bot.time.age - age} server ticks of world age`);
+    assert.deepEqual([scene.claims, scene.engaged, scene.recorded()], [[], [], []], "a mark alone starts nothing");
+    scene.combat.hurtBot(2, 7, undefined, "player_attack");
+    await scene.clock.advance(500);
+    assert.match(scene.claims[0] ?? "", /"response":"fight"/, "claimed");
+    assert.ok(scene.dangers.flat().some((threat) => threat.id === 7 && threat.confirmedAttacker), "with their entity among the threats");
+    assert.equal(scene.engaged[0], 7, "and fought back");
+  } finally { await scene.close(); }
 });
 

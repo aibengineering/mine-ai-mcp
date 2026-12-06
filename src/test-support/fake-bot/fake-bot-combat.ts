@@ -14,6 +14,7 @@
  */
 import { Vec3 } from "vec3";
 import type { Entity } from "prismarine-entity";
+import { damageTypeId } from "../damage-types.js";
 import type { ServerEntities } from "./fake-bot-entities.js";
 import { BOAT_NAME, inEntityReach } from "./fake-bot-entity-reach.js";
 import { PLAYER_KNOCKBACK_TICKS, type FakeOtherPlayers } from "./fake-bot-other-players.js";
@@ -83,14 +84,6 @@ interface Creature {
   invulnerableTicks: number;
   lastHurt: number;
   dying: boolean;
-}
-
-/** The id the server gives a damage type: its place in the registry the login sends. */
-function damageTypeId(bot: FakeBot, name: string): number {
-  const { loginPacket } = bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } };
-  const index = loginPacket.dimensionCodec["minecraft:damage_type"]!.entries.findIndex(({ key }) => key === `minecraft:${name}`);
-  if (index < 0) throw new Error(`the registry has no damage type ${name}`);
-  return index;
 }
 
 /** The server's ticks, what runs after some of them, and the packets it sends to the client. */

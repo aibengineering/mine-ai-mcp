@@ -9,6 +9,7 @@ import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.
 import { FakeNavigationBot, movementStep, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { entityDimensions } from "../../world/entity-dimensions.js";
 import { DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
+import { NO_FOES } from "./foe-marks.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../policy/contract.js";
 import { createHostileStepFieldProvider, HIDE_EXPOSURE_PENALTY } from "../positioning/combat/hostile-field.js";
 import { coverAdmission, type CoverObligation } from "./cover-obligation.js";
@@ -169,7 +170,7 @@ async function navigateArena(lane: number, wallEnd: number, allowPlacing = false
     if (allowPlacing && event.kind === "search_started") control.abort("The placing control reached search");
   }) });
   const field = createHostileStepFieldProvider(scene.bot, {
-    policy: { ...DEFAULT_COMBAT_POLICY, hide: "never" }, resolvedIds: new Set(), attackerIds: new Set(),
+    policy: { ...DEFAULT_COMBAT_POLICY, hide: "never" }, resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES,
   }, () => null, () => DEFAULT_NAVIGATION_POLICY, () => [scene.owed]);
   if (wallEnd === 2) {
     const price = field();

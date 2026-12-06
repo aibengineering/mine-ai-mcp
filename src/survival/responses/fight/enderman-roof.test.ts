@@ -9,6 +9,7 @@ import { ProtectedAttackProgress } from "../../control/combat/attack-progress.js
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import type { CombatDecision } from "../../control/combat/contract.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { survivalResources } from "../../state/resources.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { FootingRecovery } from "../footing.js";
@@ -33,7 +34,7 @@ function occupiedLedge(blocks = 32, ticksPerSecond = 20) {
   const { bot, clock } = harness;
   const timers = clock.install();
   const navigation = createNavigationRuntime(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   perception.attackerIds.add(7);
   const footingRecovery = new FootingRecovery(bot, navigation.world);
   const survival = survivalResources();

@@ -92,6 +92,7 @@ export function createCombatController(
       perception,
       resolvedIds: perception.resolvedIds,
       attackerIds: perception.attackerIds,
+      foes: perception.foes,
       policy: policy.combat,
       food: policy.food,
       survival,
@@ -238,6 +239,7 @@ export function createCombatController(
         {
           resolvedIds: perception.resolvedIds,
           attackerIds: perception.attackerIds,
+          foes: perception.foes,
           perception,
           policy: policy.combat,
           food: policy.food,

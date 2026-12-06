@@ -6,6 +6,7 @@ import { createNavigationRuntime } from "../../../navigation/index.js";
 import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { FootingRecovery } from "../../responses/footing.js";
 import { survivalResources } from "../../state/resources.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
@@ -345,7 +346,7 @@ for (const exit of ["normal", "abort", "throw"] as const) {
     const { bot } = createFakeBot({ clock, carried: { diamond_sword: 1 },
       entities: { 7: { name: "cow", position: new Vec3(2, 64, 0) } } });
     await using navigation = createNavigationRuntime(bot);
-    using perception = new CombatPerception(bot);
+    using perception = new CombatPerception(bot, new FoeMarks());
     using footingRecovery = new FootingRecovery(bot, navigation.world);
     using _pace = serverTickPace(bot);
     using _readiness = swingReadiness(bot);

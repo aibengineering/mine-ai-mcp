@@ -27,6 +27,7 @@ import { guardRetreatProjectiles } from "../../weapons/projectile-guard.js";
 
 import { SupportedPositionHold } from "../../../navigation/index.js";
 import { CombatPerception, positionThreat } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { incomingShieldProjectiles } from "../../perception/combat/shield-projectiles.js";
 import { FootingRecovery } from "../../responses/footing.js";
 import { type FakeClock, type FakeHarness, type FakeInventory, type FakeWorld, createFakeBot, createFakeClock, createFakeWorld, listenersAddedSince } from "../../../test-support/fake-bot/index.js";
@@ -189,7 +190,7 @@ type Entity = Parameters<Bot["attack"]>[0];
 /** These defense fixtures use target #7; a real bot-directed hit authorizes
  * their guard. Anger metadata alone also covers Endermen fighting the dragon. */
 function controllerAfterObservedHit(fixture: { readonly bot: Bot; readonly combat: FakeHarness["combat"] }, navigation: NavigationRuntime) {
-  const perception = new CombatPerception(fixture.bot);
+  const perception = new CombatPerception(fixture.bot, new FoeMarks());
   const controller = createCombatController(fixture.bot, navigation, perception);
   fixture.combat.hurtBot(1, 7);
   return {
@@ -276,7 +277,7 @@ test("blaze admission prices no cover for a blaze whose protected wait ended wit
   const { bot, target, navigation } = fixture;
   bot.inventory.items().find((item) => item.name === "cobblestone")!.count = 0;
   const survival = survivalResources();
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const price = () => priceBlazeAdmission(bot, navigation, target, DEFAULT_COMBAT_POLICY, perception, survival.answered);
   assert.match(price() ?? "", /COMBAT_BUILD_MATERIALS_MISSING/, "with no answer the missing blocks refuse admission");
   // The admission price reads the runtime's answers (`controller.ts` passes `survival.answered`): with cover spent for
@@ -512,7 +513,7 @@ for (const ticksPerSecond of [20, 10]) {
       const fixture = protectedEndermanFixture(undefined, { ticksPerSecond });
       const { bot, combat, script } = fixture;
       const survival = survivalResources();
-      using perception = new CombatPerception(bot);
+      using perception = new CombatPerception(bot, new FoeMarks());
       perception.attackerIds.add(7);
       using footing = new FootingRecovery(bot, fixture.navigation.world);
       const controller = createCombatController(bot, fixture.navigation, perception, footing, survival);
@@ -663,7 +664,7 @@ test("an explicitly requested angry Enderman can commit its roof without head-ga
   const fixture = protectedEndermanFixture();
   // The elevated quarry's angry flag is observed, but its quantized head look
   // does not intersect this bot. That cannot authorize an automatic attack.
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   assert.equal(perception.attackerIds.has(7), false);
   fixture.script.onWait = () => {
     if (fixture.clock.tick > 20) fixture.target.position.set(2, 64, 0.5);
@@ -684,7 +685,7 @@ test("an explicitly pursued angry Enderman in reach is guarded and hit before se
   fixture.target.position.set(2, 64, 0.5);
   const world = fixture.navigation.world as MemoryWorld;
   world.load({ x: -1, y: 63, z: 0 }, { stateId: 0 });
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   assert.equal(perception.attackerIds.has(7), false, "the quarry's angry flag is not automatic attack attribution");
   fixture.script.onAttack = () => fixture.combat.kill(fixture.target.id);
   const outcome = await createCombatController(fixture.bot, fixture.navigation, perception).engage(
@@ -1398,7 +1399,7 @@ test("a carried bow cannot satisfy a route that is finding a safe melee stance",
 
 test("a shielded defender retains facing instead of routing away from contact on a ledge", async () => {
   const fixture = combatFixture(["iron_sword", "shield"]);
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   fixture.combat.hurtBot(1, 7);
   fixture.bot.entity.position.set(6.5, 64, 0.5);
   fixture.target.position.set(5.5, 64, 0.5);
@@ -3241,7 +3242,7 @@ test("an answered pursuit of a target returns unreachable without walking, and t
       return { status: "stopped", reason: "no path; closest node was 9,64,0", elapsedMs: 1 };
     },
   } as unknown as NavigationRuntime;
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   using footing = new FootingRecovery(fixture.bot, navigation.world);
   const controller = createCombatController(fixture.bot, navigation, perception, footing, survival);
 

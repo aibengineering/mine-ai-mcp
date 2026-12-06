@@ -6,6 +6,7 @@ import type { Vec3 } from "vec3";
 import { segmentHitsBox } from "../../world/segment-box.js";
 import { canBeBystander, hostileRelationship, type HostileKnowledge } from "../perception/combat/threats.js";
 import { entityDimensions } from "../../world/entity-dimensions.js";
+import { NO_FOES } from "../state/foe-marks.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
 
@@ -50,7 +51,7 @@ export async function deflectFireball(
   bot: Bot,
   targetId: number,
   signal: AbortSignal,
-  knowledge: HostileKnowledge = { resolvedIds: new Set(), attackerIds: new Set() },
+  knowledge: HostileKnowledge = { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES },
 ) {
   const target = bot.entities[targetId];
   if (!target?.isValid)

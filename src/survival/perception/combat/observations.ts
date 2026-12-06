@@ -10,11 +10,15 @@ import { holdsRangedWeapon } from "./contact.js";
 import { readProjectileHit, readProjectileSpawn } from "./projectile-spawn.js";
 import { hasSelfExplosion } from "../../../world/combat-data.js";
 import { ObservedHits } from "./observed-hits.js";
-import { canBeBystander, isHostile } from "./threats.js";
+import { canBeBystander, isHostile, isOpponent, type HostileKnowledge } from "./threats.js";
+import { damageSourceName } from "../../../world/damage-registry.js";
+import type { FoeMarkChange, FoeMarks } from "../../state/foe-marks.js";
 import { trackArrowFlights } from "./arrow-flight.js";
 import { bowReleaseInTicks, trackBowDraws } from "./bow-timing.js";
 import { CreeperClearance } from "./creepers.js";
 type Entity = Parameters<Bot["attack"]>[0];
+/** The thorns damage type's registry name, as the server names it (contract check `player-hits-seen`, by `/damage`). */
+const THORNS = "minecraft:thorns";
 const RANGED_SPECIES = new Set(["blaze"]);
 const BLAZE_CHARGING_FLAG = 1;
 const BLAZE_MELEE_RANGE = 2;
@@ -52,8 +56,14 @@ const MELEE_REACH = 3;
 const MOB_CLOSING_SPEED = 0.25;
 const MELEE_CLOSING_ALLOWANCE = Math.ceil(SHIELD_READY_TICKS * MOB_CLOSING_SPEED);
 
+/** A hostile mob that may attack, or a marked player already hitting the bot: a shield is not raised at a passer-by. */
+function canSwingAtBot(bot: Bot, entity: Entity, { attackerIds, foes }: Pick<HostileKnowledge, "attackerIds" | "foes">): boolean {
+  if (entity.type === "player") return isOpponent(entity, foes) && attackerIds.has(entity.id);
+  return isHostile(entity) && !canBeBystander(bot, entity);
+}
+
 /**
- * This hostile can hurt the bot with the next thing it does, hand to hand.
+ * This hostile, or marked player already hitting it, can hurt the bot with the next thing it does, hand to hand.
  *
  * The counterpart to `isWindingUp` for everything that does not shoot. Vanilla
  * gives a melee mob no windup to read - no draw, no charge flag, nothing on the
@@ -78,8 +88,8 @@ const MELEE_CLOSING_ALLOWANCE = Math.ceil(SHIELD_READY_TICKS * MOB_CLOSING_SPEED
  * further out, and a creeper because a raised shield is not the answer to a
  * fuse - blast defence owns that, and needs the hands.
  */
-export function meleeImminent(bot: Bot, entity: Entity): boolean {
-  if (!isHostile(entity) || canBeBystander(bot, entity) || hasSelfExplosion(entity.name, bot.version)) return false;
+export function meleeImminent(bot: Bot, entity: Entity, knowledge: Pick<HostileKnowledge, "attackerIds" | "foes">): boolean {
+  if (!canSwingAtBot(bot, entity, knowledge) || hasSelfExplosion(entity.name, bot.version)) return false;
   if (isRangedAttacker(bot, entity)) return false;
   if (entity.position.distanceTo(bot.entity.position) > MELEE_REACH + MELEE_CLOSING_ALLOWANCE) return false;
   return hasExposedBody(bot, entity);
@@ -172,8 +182,14 @@ export class CombatPerception implements Disposable {
   #incoming: Entity[] | null = null;
   readonly #listeners = new DisposableStack();
   readonly #hits: ObservedHits;
+  /** The damage type of the last hit on the bot the server told. */
+  #hurtType: string | null = null;
+  readonly foes: Pick<FoeMarks, "has" | "list">;
 
-  constructor(readonly bot: Bot) {
+  constructor(readonly bot: Bot, foes: FoeMarks) {
+    this.foes = foes;
+    this.#listeners.defer(foes.onChange((change) => this.#applyMark(change)));
+    this.#listeners.use(this.#readHurtTypes());
     this.creeperClearance = new CreeperClearance(bot);
     this.#hits = new ObservedHits(bot, () => this.#tick);
     const invalidate = () => {
@@ -190,9 +206,9 @@ export class CombatPerception implements Disposable {
       }
     };
     const hurt: BotEvents["entityHurt"] = (entity, source) => {
-      this.#hits.hurt(entity, source);
-      if (isHostile(source)) {
-        if (entity.id === bot.entity.id) this.attackerIds.add(source.id);
+      this.#hits.hurt(entity, this.#hurtType === THORNS ? undefined : source); // thorns are the bot's own swing, no cost of theirs
+      if (isOpponent(source, this.foes)) {
+        if (entity.id === bot.entity.id) this.#nameAttacker(source.id);
         // Neutral Endermen can switch to the dragon or another victim. Their
         // anger flag cannot keep an old bot-target attribution alive.
         else if (source.name === "enderman") this.attackerIds.delete(source.id);
@@ -249,6 +265,40 @@ export class CombatPerception implements Disposable {
     const health = (packet: { health: number }) => this.#hits.recordHealth(packet.health);
     bot._client.on("update_health", health);
     this.#listeners.defer(() => bot._client.off("update_health", health));
+  }
+
+  /**
+   * The damage type of each hit on the bot, read ahead of Mineflayer's own `damage_event` handler: it reports the hurt
+   * from inside that packet (`entities.js:398-402`), so a listener added after it would be too late.
+   */
+  #readHurtTypes(): Disposable {
+    const read = (packet: { entityId?: number; sourceTypeId?: number }) => {
+      if (packet.entityId !== this.bot.entity.id) return;
+      this.#hurtType = damageSourceName(this.bot, packet.sourceTypeId ?? -1);
+    };
+    this.bot._client.prependListener("damage_event", read);
+    return { [Symbol.dispose]: () => void this.bot._client.removeListener("damage_event", read) };
+  }
+
+  /** An opponent's hit names them an attacker, unless it is thorns: the bot's own swing answered. */
+  #nameAttacker(entityId: number): void {
+    if (this.#hurtType !== THORNS) this.attackerIds.add(entityId);
+  }
+
+  /** A dropped mark ends that player's standing as an attacker at once. */
+  #applyMark({ username, marked }: FoeMarkChange): void {
+    if (!marked) {
+      for (const id of this.attackerIds) {
+        if (this.bot.entities[id]?.username === username) this.attackerIds.delete(id);
+      }
+    }
+    this.#snapshot = null;
+  }
+
+  /** Stop treating one entity as an attacker: only a hit after this names it again. */
+  forgetAttacker(entityId: number): void {
+    this.attackerIds.delete(entityId);
+    this.#snapshot = null;
   }
 
   /** Keep confirmed shot evidence after the projectile disappears on impact. */
@@ -334,7 +384,7 @@ export class CombatPerception implements Disposable {
           },
           lastShotTick,
           lastShotAge: lastShot?.age ?? null,
-          meleeImminent: meleeImminent(this.bot, entity),
+          meleeImminent: meleeImminent(this.bot, entity, this),
           // Without sight a blaze can retain its charge indefinitely. No inferred cooldown promise.
           phase: windingUp ? "winding_up" : lastShotTick === this.#tick ? "shot_observed" : "unknown",
           hasHitUs: this.attackerIds.has(entity.id),

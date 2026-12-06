@@ -17,6 +17,7 @@ import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import { CombatTactics } from "../../control/combat/tactics.js";
 import { CreeperClearance } from "../../perception/combat/creepers.js";
 import { runFightTurn } from "./turn.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 
 /** Real readiness, guard holds and strikes; only the enclosing fight's lifecycle is controlled here. */
 function pacedMelee(rate: number) {
@@ -31,7 +32,7 @@ function pacedMelee(rate: number) {
   const scene = {
     bot, target: bot.entities[7]!, targetId: 7, movement: "hold", holdsGround: false,
     position: { plan: null }, policy: DEFAULT_SURVIVAL_POLICY, signal: stop.signal,
-    perception: { read: () => [], attackerIds: new Set<number>() },
+    perception: { read: () => [], attackerIds: new Set<number>(), foes: NO_FOES },
     footingRecovery: { needed: false }, dead: new Set<number>(), attacks: 0, elapsedTicks: 0,
     stylesUsed: new Set(), weaponsUsed: new Set(), settled: () => lifecycle.dead,
     reportDecision: () => {}, result: (kind: string) => ({ kind }),
@@ -213,7 +214,7 @@ function guardedTurn(options: {
       },
     },
     footingRecovery: { needed: false, active: false },
-    perception: { attackerIds: new Set([7]), read: () => Object.values(bot.entities)
+    perception: { attackerIds: new Set([7]), foes: NO_FOES, read: () => Object.values(bot.entities)
       .filter(entity => entity.id !== bot.entity.id).map(entity => ({ id: entity.id, meleeImminent: true })) },
     policy: { combat: { melee: true, terrain: { dig: false, place: false } } }, settled: () => false, result: (kind: string) => ({ kind }),
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() },

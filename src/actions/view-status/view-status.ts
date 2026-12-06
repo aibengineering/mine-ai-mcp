@@ -21,6 +21,7 @@ import { statusThreatLines, statusThreats } from "./status-threat.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
+import { NO_FOES } from "../../survival/state/foe-marks.js";
 import { isBurning } from "../../survival/perception/body.js";
 import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
@@ -55,7 +56,7 @@ import {
 } from "./contract.js";
 
 type LiveNearby = LiveSituation["nearby"];
-const EMPTY_COMBAT_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set() };
+const EMPTY_COMBAT_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES };
 export type ObserveStatusActivity = () => LiveSituation["activity"];
 
 /** Refresh the queryable status rows, then report the same facts plus what is loaded nearby. */

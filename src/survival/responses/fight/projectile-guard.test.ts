@@ -7,6 +7,7 @@ import { FightWeapons } from "./weapons.js";
 import { FightScene } from "./scene.js";
 import { createNavigationRuntime } from "../../../navigation/index.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { FootingRecovery } from "../footing.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { survivalResources } from "../../state/resources.js";
@@ -365,7 +366,7 @@ for (const rate of [20, 10]) test(`release grace lasts 12 server ticks at ${rate
 test("guard limit reports its server tick budget and 18 s backstop", async () => {
   const { bot } = createFakeBot({ entities: { 8: { name: "blaze", position: new Vec3(0, 64, 8) } } });
   await using navigation = createNavigationRuntime(bot);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footingRecovery = new FootingRecovery(bot, navigation.world);
   const survival = survivalResources(), policy = new SurvivalPolicyState(bot);
   using protectedProgress = new ProtectedAttackProgress(survival.budgets, 8, 300);

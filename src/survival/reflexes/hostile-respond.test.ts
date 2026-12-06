@@ -17,6 +17,7 @@ import type { CombatController, CombatOutcome } from "../control/combat/contract
 import type { HostileSettlement } from "../control/combat/response-result.js";
 import { ReflexDriver } from "../control/driver.js";
 import { CombatPerception } from "../perception/combat/observations.js";
+import { FoeMarks } from "../state/foe-marks.js";
 import type { HostileScene } from "./hostile-scene.js";
 import { attachHostileReflex } from "./hostile.js";
 import { HOSTILE_TAKE_BACK_HITS, respondToHostile } from "./hostile-respond.js";
@@ -43,7 +44,7 @@ for (const recovery of [true, false]) test(recovery
     entities: { 7: { name: "zombie", position: new Vec3(17.5, 64, 0.5) } } });
   using _installed = clock.install();
   bot.health = 6;
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const context = { ...combatTestContext(bot), perception, attackerIds: new Set([7]) };
   const policy = { ...context.policy, hide: "never" as const };
   const world = new MemoryWorld();
@@ -107,7 +108,7 @@ function responseFixture(occluded = false, harness = createFakeBot({
   const controller = engagingCombat(bot, engage);
   const runner = new ActionRunner({ clock });
   const driver = new ReflexDriver(bot, runner, { now: clock.now });
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const reflex = attachHostileReflex(bot, driver, navigation, controller, perception);
   const scene: HostileScene = {
     bot, navigation, controller, driver, perception, policy: controller.policy,

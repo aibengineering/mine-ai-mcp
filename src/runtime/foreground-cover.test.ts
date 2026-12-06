@@ -9,6 +9,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { createCombatController } from "../survival/control/combat/controller.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
+import { FoeMarks } from "../survival/state/foe-marks.js";
 import { FootingRecovery } from "../survival/responses/footing.js";
 import { survivalResources } from "../survival/state/resources.js";
 
@@ -35,7 +36,7 @@ test("a real combat approach held by a foreground request never reports its exit
   const runner = new ActionRunner();
   const resources = new AsyncDisposableStack();
   const navigation = createForegroundNavigation(bot, runner, new RouteOutcomes(), resources, () => combat.activeEngagement() !== null);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footing = new FootingRecovery(bot, navigation.world);
   const combat = createCombatController(bot, navigation, perception, footing, survivalResources());
   await combat.policy.edit({ operation: "set", expected_revision: combat.policy.snapshot().revision,

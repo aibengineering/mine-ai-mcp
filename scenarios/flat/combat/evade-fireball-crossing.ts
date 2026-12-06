@@ -2,6 +2,7 @@ import type { HostileContext } from "../../../src/survival/control/combat/contex
 import { observeHostileResponse } from "../../../src/survival/control/combat/observation.ts";
 import { executeHostileResponse } from "../../../src/survival/control/combat/respond.ts";
 import { completeResponse, encounterReceipt } from "../../../src/survival/control/combat/settlement.ts";
+import { NO_FOES } from "../../../src/survival/state/foe-marks.ts";
 import { standStill } from "../../src/runtime.ts";
 import type { MineAiScenario } from "../../src/scenario-client.ts";
 import { ScenarioCombat } from "../../src/combat.ts";
@@ -18,6 +19,7 @@ export const run: MineAiScenario = async (context) => {
   const threats: HostileContext = {
     resolvedIds: new Set(),
     attackerIds: new Set(),
+    foes: NO_FOES,
   };
   const request = observeHostileResponse(bot, threats);
   if (request.kind !== "evade") throw new Error(`Expected evade, observed ${request.kind}.`);

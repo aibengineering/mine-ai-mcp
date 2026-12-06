@@ -18,6 +18,7 @@ import { protectedRegion } from "../../test-support/protected-region.js";
 import { observeHostileResponse } from "../control/combat/observation.js";
 import { addItemsToServerTag } from "../../test-support/datapack-tags.js";
 import { DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
+import { NO_FOES } from "../state/foe-marks.js";
 import { exactBlockGoal } from "../../navigation/goals/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
 import { createNavigationRuntime } from "../../navigation/runtime.js";
@@ -900,7 +901,7 @@ test("a foreign-region shaft cell fails the hide and the decision evades", async
   // The failed hide is on record (`blocked`): the wounded bot's next answer is to evade.
   const wounded = scene({ health: DEFAULT_COMBAT_POLICY.engage_min_health - 1, entities: { 7: { name: "zombie", kind: "Hostile mobs", metadata: [], position: new Vec3(3.5, 64, 0.5) } } }).bot;
   const directive = observeHostileResponse(wounded, {
-    resolvedIds: new Set(), attackerIds: new Set([7]), blockedResponses: new Set(["hide"]),
+    resolvedIds: new Set(), attackerIds: new Set([7]), foes: NO_FOES, blockedResponses: new Set(["hide"]),
   });
   assert.equal(directive.kind === "evade" ? directive.reason : directive.kind, "outmatched");
 });

@@ -50,6 +50,7 @@ import { SurvivalObserver } from "../survival/evidence/status.js";
 import { attachEndermanGazeControl } from "../survival/guards/enderman-gaze.js";
 import { createCombatController, type CombatController } from "../survival/index.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
+import { FoeMarks } from "../survival/state/foe-marks.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
@@ -337,9 +338,9 @@ interface BodyIncidents {
  * `routesAsEscape` reaches the navigation built after the runner, which needs it only once a pinned bot escapes.
  * The action runner and the body observations it reads: physics ticks (the stall watch's clock), server repositions,
  * and the vehicle the server lets her off. A stall or a reflex limit is recorded and physics turned
- * back on where she is (run 14b).
+ * back on where she is (run 14b). `foes` are the players the brain chose to fight, dropped with the life.
  */
-function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack, record: BodyIncidents): { readonly runner: ActionRunner; readonly routes: RouteOutcomes } {
+function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack, record: BodyIncidents): { readonly runner: ActionRunner; readonly routes: RouteOutcomes; readonly foes: FoeMarks } {
   resources.use(serverTickPace(bot));
   resources.use(swingReadiness(bot));
   const position = () => bot.entity?.position ? {
@@ -376,10 +377,12 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     runner.samplePosition();
   };
   const resetProgress = () => runner.samplePosition("server_reposition");
-  // A new life starts where it respawns: the old place, failures and refusal are not its.
+  const foes = new FoeMarks();
+  // A new life starts where it respawns: the old place, failures, refusal and fights (spec D2) are not its.
   const died = () => {
     resetProgress();
     pinned.clear();
+    foes.clear();
   };
   resources.defer(observeCombatResourceEvents(bot, runner));
   bot.on("physicsTick", sampleProgress);
@@ -395,7 +398,7 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
   resources.defer(placeOffsetShapes(bot));
   resources.defer(watchGhostBlocks(bot));
   resources.defer(watchServerSeat(bot).stop);
-  return { runner, routes };
+  return { runner, routes, foes };
 }
 
 /**
@@ -436,12 +439,12 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   // Set once the incident observer exists: no action, so no stall, comes before the runtime is built.
   // The incident observer is built after the runner and reads it: the runner records through this until it exists.
   const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {} };
-  const { runner, routes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
+  const { runner, routes, foes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
   installMinecraftKnowledge(botData, bot.registry);
   const frontier = observeWorld(bot, botData, options, resources);
-  const perception = resources.use(new CombatPerception(bot));
+  const perception = resources.use(new CombatPerception(bot, foes));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
   const combat = (options.createCombatController ?? createCombatController)(
     bot,
@@ -557,7 +560,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
       frontier,
       navigation,
       strongholdEyeFlights,
-      combat, combatContext: { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds },
+      combat, combatContext: { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes },
       cancelForegroundAction: runner.cancelActive,
       observeStatusActivity: () => {
         const { owner, activeAction } = runner.status();

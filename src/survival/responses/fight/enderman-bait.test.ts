@@ -12,6 +12,7 @@ import { selectMeleeLoadout } from "../../weapons/equipment.js";
 import { familyIndexOf } from "../../../world/item-families.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { Budgets } from "../../state/budgets.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 
 /** Run `action` while the clock turns one physics tick at a time, until it settles; its outcome is returned as it came. */
 async function drive<T>(clock: FakeClock, action: Promise<T>): Promise<T> {
@@ -105,7 +106,7 @@ for (const ticksPerSecond of [20, 10]) test(`a shielded lure lands ready shared 
   const scene = { bot, target, requestedTarget: target, targetId: 7, movement: "pursue", navigation: { world },
     signal: new AbortController().signal, settled: () => false, roofTargetHostile: () => true,
     elapsedTicks: 20, attacks: 0, stylesUsed: new Set(), weaponsUsed: new Set(), dead: new Set(),
-    policy: { combat: { melee: true, shield: true } }, perception: { read: () => [] },
+    policy: { combat: { melee: true, shield: true } }, perception: { read: () => [], attackerIds: new Set<number>(), resolvedIds: new Set<number>(), foes: NO_FOES },
     position: { hasHeightProtection: () => true, at: () => bot.entity.position.x < 0.7 },
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() }, reportDecision: () => {},
   } as unknown as FightScene;

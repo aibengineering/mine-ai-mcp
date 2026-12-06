@@ -7,6 +7,7 @@ import { useNativeDigging } from "../../../test-support/fake-bot/native-digging.
 import { installNativeDigClock } from "../../../navigation/index.js";
 import { createNavigationRuntime } from "../../../navigation/index.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { ProtectedAttackProgress } from "../../control/combat/attack-progress.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { survivalResources } from "../../state/resources.js";
@@ -25,7 +26,7 @@ test("a drowned's incoming trident exposes a cover cell and invalidates its refu
     3: { name: "trident", position: new Vec3(0.5, 65, 5) },
   } });
   await using navigation = createNavigationRuntime(bot);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footingRecovery = new FootingRecovery(bot, navigation.world);
   const survival = survivalResources();
   using progress = new ProtectedAttackProgress(survival.budgets, 2, 100);
@@ -61,7 +62,7 @@ for (const ticksPerSecond of [20, 10]) test(`fire lit during a cover hold is cle
   installNativeDigClock(bot);
   using _timers = clock.install();
   await using navigation = createNavigationRuntime(bot);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footingRecovery = new FootingRecovery(bot, navigation.world);
   const survival = survivalResources();
   using progress = new ProtectedAttackProgress(survival.budgets, 2, 100);
@@ -108,7 +109,7 @@ async function shellFixture(limit: number) {
   const { bot, world, clock } = harness;
   const timers = clock.install();
   const navigation = createNavigationRuntime(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const footingRecovery = new FootingRecovery(bot, navigation.world);
   const survival = survivalResources();
   const progress = new ProtectedAttackProgress(survival.budgets, 2, limit);

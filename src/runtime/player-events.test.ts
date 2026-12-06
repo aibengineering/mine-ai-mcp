@@ -10,7 +10,7 @@ import { Vec3 } from "vec3";
 import { type FakeBot, type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { ChatCommandRing } from "./chat-commands.js";
-import { observeDamageRegistry } from "../world/damage-registry.js";
+import { hearDamageTypes } from "../test-support/damage-types.js";
 import { observePlayerEvents } from "./player-events.js";
 
 /** A bot at (12.5, 64, -3.25); `added(event)` counts the listeners on `event` beyond the idle bot's own. */
@@ -517,18 +517,11 @@ test("localized talk during a database lock does not throw out of the listener",
   assert.deepEqual(readRecentEvents(data, bot.username, 50).events.map((event) => event.summary), ["Alex: second, after the lock"]);
 });
 
-/** The damage types the fake server's login registers, in its id order: what its `registry_data` carries. */
-function loginDamageTypes(bot: FakeBot): { key: string }[] {
-  const { loginPacket } = bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } };
-  return loginPacket.dimensionCodec["minecraft:damage_type"]!.entries;
-}
-
 /** A bot with a player "Alex", a zombie six blocks off, an arrow near her, and the store the runtime writes to; `hurts()` reads the `hurt_by` events. */
 function hurtScene(t: TestContext, clock?: FakeClock) {
   const harness = createFakeBot({ username: "MineAI", position: { x: 0.5, y: 64, z: 0.5 }, clock });
   const { bot, entities, combat } = harness;
-  observeDamageRegistry(bot);
-  bot._client.emit("registry_data", { id: "minecraft:damage_type", entries: loginDamageTypes(bot) });
+  hearDamageTypes(bot);
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
     identity: { worldId: "player-events-hurt-test", scope: { kind: "bot", botId: bot.username } },

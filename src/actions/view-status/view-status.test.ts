@@ -12,6 +12,7 @@ import { setNavigationPolicyProvider } from "../../survival/state/navigation-pol
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
+import { FoeMarks } from "../../survival/state/foe-marks.js";
 
 test("status names unknown melee cost instead of pricing a hoglin harmless", (t) => {
   const { bot } = createFakeBot({ entities: { 2: { name: "hoglin", position: new Vec3(2.5, 64, 0.5) } } });
@@ -24,10 +25,10 @@ test("status names unknown melee cost instead of pricing a hoglin harmless", (t)
 
 test("status uses observed hit damage and does not price a distant hostile", (t) => {
   const { bot, combat } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(4.5, 64, 0.5) } } });
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   combat.hurtBot(4, 2);
-  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
   const situation = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
   assert.equal(situation.nearby.hostiles[0]!.threat.damagePerHit, 4);
   bot.entities[2]!.position = new Vec3(12.5, 64, 0.5);

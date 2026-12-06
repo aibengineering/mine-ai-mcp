@@ -11,6 +11,7 @@ import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { QuarryProgress } from "../../control/combat/quarry-progress.js";
 import { CombatTactics } from "../../control/combat/tactics.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { survivalResources } from "../../state/resources.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { swingReadiness } from "../../weapons/swing-readiness.js";
@@ -26,7 +27,7 @@ for (const rate of [20, 10]) for (const mode of ["bow", "melee", "guard", "footi
     const { bot, clock } = harness;
     using _installed = clock.install();
     await using navigation = createNavigationRuntime(bot);
-    using perception = new CombatPerception(bot);
+    using perception = new CombatPerception(bot, new FoeMarks());
     using footingRecovery = new FootingRecovery(bot, navigation.world);
     // These observers belong to the connection, before any physical fight or listener baseline (a11 T2/T3a).
     using _pace = serverTickPace(bot);

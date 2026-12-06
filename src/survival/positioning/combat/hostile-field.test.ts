@@ -3,6 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { HostileContext } from "../../control/combat/context.js";
 import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "../../policy/combat/contract.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../policy/contract.js";
 import type { CoverObligation } from "../../state/cover-obligation.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
@@ -75,6 +76,7 @@ function context(
     policy: DEFAULT_COMBAT_POLICY,
     resolvedIds: new Set(options.resolved),
     attackerIds: new Set(options.attackers),
+    foes: NO_FOES,
   };
 }
 

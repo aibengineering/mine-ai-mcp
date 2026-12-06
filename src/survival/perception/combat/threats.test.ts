@@ -13,7 +13,8 @@ import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
 import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import { survivalResources } from "../../state/resources.js";
 import { responseScope } from "../../control/combat/scopes/response.js";
-import { isThreat, observeHostileContact, shouldAvoidEntity, SPIDER_PASSIVE_SKY_LIGHT } from "./threats.js";
+import { FoeMarks } from "../../state/foe-marks.js";
+import { hostileRelationship, isOpponent, isThreat, observeHostileContact, shouldAvoidEntity, SPIDER_PASSIVE_SKY_LIGHT } from "./threats.js";
 
 interface Mob {
   readonly id: number;
@@ -24,7 +25,54 @@ interface Mob {
   /** minecraft-data type, which the policy must not rely on. */
   readonly type?: string;
   readonly metadata?: unknown[];
+  /** A player's name; a mark is by name. */
+  readonly username?: string;
 }
+
+/** The marks of a context: no player is a foe unless the test names them. */
+function marked(...usernames: string[]): FoeMarks {
+  const foes = new FoeMarks();
+  for (const username of usernames) foes.mark(username);
+  return foes;
+}
+
+test("a player is no opponent until marked", () => {
+  const bot = botWith({
+    items: ["iron_sword"],
+    mobs: [
+      { id: 7, name: "player", type: "player", username: "Kevin", x: 2 },
+      { id: 8, name: "zombie", x: 3 },
+    ],
+  });
+  const player = bot.entities[7]!;
+  const relationship = (foes: FoeMarks, attackers: number[] = []) =>
+    hostileRelationship(bot, player, { ...context({ attackers }), foes });
+
+  assert.equal(relationship(marked(), [7]).defend, false, "an unmarked player who hit us");
+  assert.equal(relationship(marked("Bob"), [7]).defend, false, "someone else is marked");
+  assert.deepEqual(relationship(marked("Kevin")), { avoid: false, defend: false, attention: "unknown" }, "marked, not an attacker");
+  assert.deepEqual(relationship(marked("Kevin"), [7]), { avoid: true, defend: true, attention: "observed_attack" });
+  assert.equal(isThreat(bot, player, { ...context({ attackers: [7], resolved: [7] }), foes: marked("Kevin") }), false, "resolved");
+  assert.deepEqual(hostileRelationship(bot, bot.entities[8], context()), { avoid: true, defend: true, attention: "on_sight" });
+});
+
+test("only a valid, named, marked player or a hostile mob is an opponent", () => {
+  const bot = botWith({
+    mobs: [
+      { id: 7, name: "player", type: "player", username: "Kevin", x: 2 },
+      { id: 8, name: "player", type: "player", x: 2 },
+      { id: 9, name: "zombie", x: 3 },
+      { id: 10, name: "cow", kind: "Passive mobs", type: "animal", x: 3 },
+    ],
+  });
+  assert.equal(isOpponent(bot.entities[7], marked("Kevin")), true);
+  assert.equal(isOpponent(bot.entities[8], marked("Kevin")), false, "a player with no name");
+  assert.equal(isOpponent(bot.entities[9], marked()), true);
+  assert.equal(isOpponent(bot.entities[10], marked("Kevin")), false);
+  assert.equal(isOpponent(undefined, marked("Kevin")), false);
+  bot.entities[7]!.isValid = false;
+  assert.equal(isOpponent(bot.entities[7], marked("Kevin")), false, "a removed entity");
+});
 
 test("waiting for contact is distinct from a response constrained by policy", () => {
   const waiting = botWith({ health: 20, mobs: [{ id: 7, name: "zombie", x: 5 }] });
@@ -89,6 +137,7 @@ function sceneWith(options: SceneOptions): { bot: Bot; world: FakeWorld } {
           name: mob.name,
           ...("kind" in mob && { kind: mob.kind }),
           ...(mob.type && { type: mob.type }),
+          ...(mob.username && { username: mob.username }),
           metadata: mob.metadata ?? [],
           position: { x: mob.x, y: 0, z: 0 },
         },
@@ -144,6 +193,7 @@ function context(
     resolvedIds: new Set(options.resolved),
     attackerIds: new Set(options.attackers),
     blockedResponses: new Set(options.blocked),
+    foes: marked(),
   };
 }
 
@@ -188,7 +238,7 @@ test("aimed bow draws bypass both observation radii, without treating other targ
   Reflect.set(mob.metadata, 8, 1);
   Reflect.set(mob, "headYaw", Math.PI / 2);
   mob.pitch = 0;
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const seen = { ...context(), perception };
   assert.equal(perception.read()[0]?.distance, 48);
   assert.equal(observeHostileResponse(bot, seen).kind, "fight");

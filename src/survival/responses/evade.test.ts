@@ -13,6 +13,7 @@ import { evade } from "./evade.js";
 import { EvadeObservation } from "./evade-observation.js";
 import { EvadeClock } from "./evade-clock.js";
 import { CombatPerception } from "../perception/combat/observations.js";
+import { FoeMarks } from "../state/foe-marks.js";
 import { arrowImpact, incomingShieldProjectiles } from "../perception/combat/shield-projectiles.js";
 import { projectileContact } from "../positioning/combat/exposure.js";
 import { RETREAT_PROJECTILE_ALLOWANCE, retreatGuardLimit } from "../weapons/projectile-guard.js";
@@ -116,7 +117,7 @@ async function settledArrowEscape(ticksPerSecond: number, mode: ArrowEscapeMode)
   const { bot, clock, server, entities, world } = harness;
   bot.entities[7]!.equipment[0] = itemOf(bot.registry, "bow");
   for (let y = 64; y <= 67; y++) for (let z = -2; z <= 2; z++) world.setCell(new Vec3(4, y, z), "stone");
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   swingReadiness(bot);
   const added = listenersAddedSince(bot), packets = listenersAddedSince(bot._client);
   const globalTimers = clock.pendingGlobalTimers();

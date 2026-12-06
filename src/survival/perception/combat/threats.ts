@@ -7,6 +7,7 @@ import type { HostileThreat } from "../../policy/combat/response.js";
 import { bowDrawAimedAtBot, lookingAtBot } from "./attention.js";
 import { type CombatPerception } from "./observations.js";
 import { lightAt } from "../../../world/light.js";
+import { type FoeMarks, NO_FOES } from "../../state/foe-marks.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
 
@@ -57,17 +58,29 @@ export interface HostileKnowledge {
   readonly perception?: Pick<CombatPerception, "read" | "observedHits" | "creeperClearance" | "tick">;
   /** Targets already killed whose dying entities are still loaded. */
   readonly resolvedIds: ReadonlySet<number>;
-  /** Hostiles observed attacking this bot, through damage or an incoming owned projectile. */
+  /** Opponents observed attacking this bot, through damage (thorns apart) or an incoming owned projectile. */
   readonly attackerIds: ReadonlySet<number>;
+  /** The players this bot's brain chose to fight (`FoeMarks`); every other player is no opponent. */
+  readonly foes: Pick<FoeMarks, "has">;
 }
 
 const NO_CONTEXT: HostileKnowledge = {
   resolvedIds: new Set(),
   attackerIds: new Set(),
+  foes: NO_FOES,
 };
 
 export function isHostile(entity: Entity | undefined): entity is Entity {
   return entity?.kind === HOSTILE_KIND && entity.isValid;
+}
+
+/**
+ * Whether this entity may be fought back: a hostile mob by its kind, a player only while its name is marked
+ * (spec 2026-12-05-pvp-by-relationship D3). Starting on a player is no part of it: they stay a bystander.
+ */
+export function isOpponent(entity: Entity | undefined, foes: Pick<FoeMarks, "has">): entity is Entity {
+  if (entity?.type !== "player") return isHostile(entity);
+  return entity.isValid && entity.username !== undefined && foes.has(entity.username);
 }
 
 /** The mob aggressive bit observes aggression, not the identity of its target. */
@@ -126,7 +139,7 @@ export function canBeBystander(bot: Bot, entity: Entity): boolean {
 export function isThreat(
   bot: Bot,
   entity: Entity | undefined,
-  context: Pick<HostileKnowledge, "resolvedIds" | "attackerIds">,
+  context: Pick<HostileKnowledge, "resolvedIds" | "attackerIds" | "foes">,
 ): entity is Entity {
   return hostileRelationship(bot, entity, context).defend;
 }
@@ -135,9 +148,9 @@ export function isThreat(
 export function hostileRelationship(
   bot: Bot,
   entity: Entity | undefined,
-  context: Pick<HostileKnowledge, "resolvedIds" | "attackerIds">,
+  context: Pick<HostileKnowledge, "resolvedIds" | "attackerIds" | "foes">,
 ): CombatContact["relationship"] {
-  if (!isHostile(entity) || context.resolvedIds.has(entity.id))
+  if (!isOpponent(entity, context.foes) || context.resolvedIds.has(entity.id))
     return { avoid: false, defend: false, attention: "unknown" };
   if (context.attackerIds.has(entity.id)) return { avoid: true, defend: true, attention: "observed_attack" };
   if (angryEndermanLookingAtBot(bot, entity)) return { avoid: true, defend: true, attention: "inferred_head_gaze" };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { HostileContext } from "../control/combat/context.js";
+import { NO_FOES } from "../state/foe-marks.js";
 import { type FakeEntitySpec, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
 import { swingReadiness } from "./swing-readiness.js";
@@ -34,7 +35,7 @@ for (const rate of [20, 10]) test(`retreat swings deal full sword damage at ${ra
     assert.equal(target.metadata[healthKey], 20 - 6 * hits.length, "every retreat hit deals 6 x 1.0");
     target.position.set(0.5, 64, 2.5);
   });
-  using _defence = defendWhileRetreating(bot, { resolvedIds: new Set(), attackerIds: new Set() }, new AbortController().signal);
+  using _defence = defendWhileRetreating(bot, { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES }, new AbortController().signal);
   await clock.advance(rate === 20 ? 1_450 : 2_800);
   assert.deepEqual(hits, rate === 20 ? [100, 750, 1_400] : [100, 1_400, 2_700]);
   assert.equal(server.gameTime - started, rate === 20 ? 29 : 28);
@@ -52,7 +53,7 @@ for (const exit of ["abort", "death", "target death", "stopped"] as const) test(
   const stop = new AbortController();
   const added = listenersAddedSince(bot);
   const resolvedIds = new Set<number>();
-  const defence = defendWhileRetreating(bot, { resolvedIds, attackerIds: new Set() }, stop.signal);
+  const defence = defendWhileRetreating(bot, { resolvedIds, attackerIds: new Set(), foes: NO_FOES }, stop.signal);
   if (exit === "stopped") server.stop();
   await clock.advance(100);
   if (exit === "abort") stop.abort();
@@ -116,6 +117,7 @@ function fixture(options: { neutral?: boolean; weapon?: string; datapackSwords?:
   const context: HostileContext = {
     resolvedIds,
     attackerIds: new Set(),
+    foes: NO_FOES,
   };
   return {
     bot,

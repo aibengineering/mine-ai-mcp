@@ -57,6 +57,7 @@ function engagementContext({ bot, policy, perception, survival }: FightEnvironme
   return {
     resolvedIds: perception.resolvedIds,
     attackerIds: perception.attackerIds,
+    foes: perception.foes,
     perception,
     survival,
     get policy() { return policy.combat; },
