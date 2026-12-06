@@ -1,4 +1,5 @@
 // The players this bot's own brain chose to fight, by username (spec 2026-12-05-pvp-by-relationship D2).
+import type { Bot } from "mineflayer";
 
 /** One name entering or leaving the marks. */
 export interface FoeMarkChange {
@@ -8,6 +9,20 @@ export interface FoeMarkChange {
 
 /** The marks of a context built without a bot's own: no player is a foe in it. */
 export const NO_FOES: Pick<FoeMarks, "has" | "list"> = { has: () => false, list: () => [] };
+
+/**
+ * A new life starts without the old life's fights (spec D8): every mark drops when the bot dies. `dropped` hears the names
+ * dropped, so the event log can say why the marks ended. Dispose to stop listening.
+ */
+export function dropMarksOnDeath(bot: Pick<Bot, "on" | "off">, foes: FoeMarks, dropped: (usernames: readonly string[]) => void): Disposable {
+  const onDeath = () => {
+    const names = foes.list();
+    foes.clear();
+    if (names.length > 0) dropped(names);
+  };
+  bot.on("death", onDeath);
+  return { [Symbol.dispose]: () => void bot.off("death", onDeath) };
+}
 
 /** In memory, one per bot: a mark is a choice to fight, so no score, stance, name or hit sets one. */
 export class FoeMarks {

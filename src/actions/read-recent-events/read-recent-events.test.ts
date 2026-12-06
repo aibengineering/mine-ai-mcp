@@ -312,3 +312,15 @@ test("formats a dimension change row with where the bot came from, went to and a
   const markdown = formatReadRecentEventsResult(readRecentBotEvents(data, "MineAI", { limit: 50 }));
   assert.match(markdown, /### Event 1: dimension change\n- Observed: 2026-10-29T01:02:03.000Z\n- From: `overworld`\n- To: `the_nether`\n- Arrived at: `1.5, 70, -2`/);
 });
+
+test("formats a foe_mark row and a fight_ended row as who, why and how the fight ended", (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  recordEvent(data, "MineAI", { type: "foe_mark", observedAt: "2026-12-06T01:02:03.000Z", summary: "MineAI marked Zed as a foe (fight_player).", payload: { username: "Zed", state: "marked", why: "fight_player" } });
+  recordEvent(data, "MineAI", { type: "fight_ended", observedAt: "2026-12-06T01:02:09.000Z", summary: "MineAI's fight with Zed ended: goal_met (hits_landed), 2 hits landed, 1 taken.", payload: { target: "Zed", outcome: "goal_met", met: "hits_landed", hitsLanded: 2, hitsTaken: 1, swings: 3, marked: true } });
+  recordEvent(data, "MineAI", { type: "fight_ended", observedAt: "2026-12-06T01:03:00.000Z", summary: "MineAI's fight with Zed ended: target_died, 5 hits landed, 0 taken.", payload: { target: "Zed", outcome: "target_died", met: null, hitsLanded: 5, hitsTaken: 0, swings: 5, marked: false } });
+
+  const markdown = formatReadRecentEventsResult(readRecentBotEvents(data, "MineAI", { limit: 50 }));
+  assert.match(markdown, /### Event 1: foe mark\n- Observed: 2026-12-06T01:02:03.000Z\n- Player: `Zed`\n- State: marked\n- Why: fight_player\n/);
+  assert.match(markdown, /### Event 2: fight with a player ended\n- Observed: 2026-12-06T01:02:09.000Z\n- Target: `Zed`\n- Outcome: goal_met \(stop that held: hits_landed\)\n- Hits landed: 2, taken: 1, swings: 3\n- Mark kept: yes\n/);
+  assert.match(markdown, /- Outcome: target_died\n- Hits landed: 5, taken: 0, swings: 5\n- Mark kept: no\n/);
+});

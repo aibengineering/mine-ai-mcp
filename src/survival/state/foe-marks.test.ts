@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { readRecentEventsResultSchema } from "../../actions/read-recent-events/contract.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { createCombatController } from "../index.js";
 import type { CombatPerception } from "../perception/combat/observations.js";
-import { FoeMarks } from "./foe-marks.js";
+import { dropMarksOnDeath, FoeMarks } from "./foe-marks.js";
 
 // check-reads: src/**/*.ts
 const sources = fileURLToPath(new URL("../../", import.meta.url));
@@ -87,6 +88,9 @@ test("the bot's death drops every mark of its runtime and the foe's standing as 
     assert.deepEqual([...perception.attackerIds], [5]);
     combat.setHealth(0);
     assert.deepEqual(foes.list(), []);
+    const read = runtime.actions.find((action) => action.name === "read_recent_events")!;
+    const marks = readRecentEventsResultSchema.parse((await runtime.run(read, {})).result).events.filter((event) => event.type === "foe_mark");
+    assert.deepEqual(marks.map((event) => event.type === "foe_mark" && [event.payload.username, event.payload.state, event.payload.why]), [["Bob", "unmarked", "death"], ["Kevin", "unmarked", "death"]], "the runtime's own death clear wrote one row per mark");
     assert.deepEqual([...perception.attackerIds], [], "the new life answers nobody from the old one");
     await clock.advance(NEW_LIFE_MS);
     assert.equal(bot.health, 20, "respawned");
@@ -99,6 +103,24 @@ test("the bot's death drops every mark of its runtime and the foe's standing as 
   } finally {
     await runtime.close();
   }
+});
+
+test("dropMarksOnDeath drops the marks of a death, tells who, stays silent with no mark, and leaves no listener once disposed", () => {
+  const { bot, combat } = createFakeBot({ loadedColumns: [] });
+  const foes = new FoeMarks();
+  const heard: (readonly string[])[] = [];
+  const added = listenersAddedSince(bot);
+  {
+    using _drop = dropMarksOnDeath(bot, foes, (names) => heard.push(names));
+    combat.setHealth(0);
+    assert.deepEqual(heard, [], "no mark: nobody to tell about");
+    foes.mark("Kevin");
+    foes.mark("Bob");
+    combat.setHealth(20);
+    combat.setHealth(0);
+    assert.deepEqual([foes.list(), heard], [[], [["Bob", "Kevin"]]]);
+  }
+  assert.equal(added("death"), 0);
 });
 
 test("no score or name marks: only fight_player marks a player (spec 2026-12-05-pvp-by-relationship D2)", () => {

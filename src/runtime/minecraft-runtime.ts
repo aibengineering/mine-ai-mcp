@@ -16,6 +16,7 @@ import {
   type IncidentRetention,
 } from "../bot-data/incident-log.js";
 import {
+  createFightEvents,
   installActionQueryCatalog,
   installMinecraftKnowledge,
   readNotificationSummary,
@@ -36,6 +37,7 @@ import { RouteOutcomes, type NavigationRuntime } from "../navigation/index.js";
 import { createForegroundNavigation } from "./foreground-cover.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner, type ActionRunnerStatus } from "../session/action-runner.js";
+import { watchConnectionEnd } from "./connection-end.js";
 import type { ReflexLimitKind } from "../session/abort.js";
 import { createPinnedEscape } from "../session/pinned-escape.js";
 import { PinnedWatch } from "../session/pinned-watch.js";
@@ -50,7 +52,7 @@ import { SurvivalObserver } from "../survival/evidence/status.js";
 import { attachEndermanGazeControl } from "../survival/guards/enderman-gaze.js";
 import { createCombatController, type CombatController } from "../survival/index.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
-import { FoeMarks } from "../survival/state/foe-marks.js";
+import { dropMarksOnDeath, FoeMarks } from "../survival/state/foe-marks.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
@@ -332,6 +334,8 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
 interface BodyIncidents {
   physicsStalled: (action: string) => void;
   reflexLimit: (reflex: string, limit: ReflexLimitKind) => void;
+  /** The players whose foe mark a death dropped, so the event log shows the mark ended (spec D8). */
+  foesDropped: (usernames: readonly string[]) => void;
 }
 
 /**
@@ -378,12 +382,12 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
   };
   const resetProgress = () => runner.samplePosition("server_reposition");
   const foes = new FoeMarks();
-  // A new life starts where it respawns: the old place, failures, refusal and fights (spec D2) are not its.
+  // A new life starts where it respawns: the old place, failures, refusal and fights (the marks drop below, spec D8) are not its.
   const died = () => {
     resetProgress();
     pinned.clear();
-    foes.clear();
   };
+  resources.use(dropMarksOnDeath(bot, foes, (usernames) => record.foesDropped(usernames)));
   resources.defer(observeCombatResourceEvents(bot, runner));
   bot.on("physicsTick", sampleProgress);
   bot.on("forcedMove", resetProgress);
@@ -438,7 +442,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const strongholdEyeFlights = resources.use(new StrongholdEyeFlights(bot));
   // Set once the incident observer exists: no action, so no stall, comes before the runtime is built.
   // The incident observer is built after the runner and reads it: the runner records through this until it exists.
-  const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {} };
+  const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {}, foesDropped: () => {} };
   const { runner, routes, foes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
@@ -488,6 +492,8 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   );
   bodyIncidents.physicsStalled = incidents.physicsStalled;
   bodyIncidents.reflexLimit = incidents.reflexLimit;
+  const fightEvents = createFightEvents(botData, bot.username);
+  bodyIncidents.foesDropped = (usernames) => usernames.forEach((username) => fightEvents.foeMark(username, false, "death"));
   resources.use(
     attachSurvivalReceipts(bot, botData, runner, reflexes, combat, survival, navigation,
       (receipt) => { incidents.recorder.record("survival_receipt", { receipt }); notifySurvivalReceipt(options.onSurvivalReceipt, receipt); }),
@@ -521,22 +527,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
       if (event.state === "ended") engagementRequests.delete(id);
     }),
   );
-  let disconnected = false;
-  const connectionLost = (reason: string) => {
-    if (disconnected) return;
-    disconnected = true;
-    incidents.connectionLost(reason);
-    runner.disconnect(reason);
-    void combat.policy
-      .reset("Connection ended; defaults restored.")
-      .catch((cause) => combat.policy.constrain(String(cause)));
-    options.onDisconnect?.(reason);
-  };
-  const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
-  bot.once("end", ended);
-  resources.defer(() => {
-    bot.off("end", ended);
-  });
+  const connectionLost = watchConnectionEnd(bot, { runner, combat, incidents, options }, resources);
   const commandLines = options.chatCommandPrefix ? { prefix: options.chatCommandPrefix, ring: new ChatCommandRing() } : null;
   const chatCommands = commandLines?.ring ?? null;
   resources.defer(observeBotEvents(bot, botData, runner, navigation, commandLines));
@@ -560,6 +551,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
       frontier,
       navigation,
       strongholdEyeFlights,
+      foes, perception, fightEvents,
       combat, combatContext: { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes },
       cancelForegroundAction: runner.cancelActive,
       observeStatusActivity: () => {

@@ -10,6 +10,14 @@ import {
   destroyEndCrystalInputSchema,
 } from "./destroy-end-crystal/contract.js";
 import {
+  CALL_OFF_FIGHT,
+  CALL_OFF_FIGHT_DESCRIPTION,
+  callOffFightInputSchema,
+  FIGHT_PLAYER,
+  FIGHT_PLAYER_DESCRIPTION,
+  fightPlayerInputSchema,
+} from "./fight-player/contract.js";
+import {
   SET_SURVIVAL_POLICY,
   SET_SURVIVAL_POLICY_DESCRIPTION,
   setSurvivalPolicyInputSchema,
@@ -182,6 +190,8 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(COLLECT_BLOCK, COLLECT_BLOCK_DESCRIPTION, collectBlockInputSchema),
     tool(CRAFT_ITEM, CRAFT_ITEM_DESCRIPTION, craftItemInputSchema),
     tool(SET_SURVIVAL_POLICY, SET_SURVIVAL_POLICY_DESCRIPTION, setSurvivalPolicyInputSchema, { foreground: false }),
+    tool(FIGHT_PLAYER, FIGHT_PLAYER_DESCRIPTION, fightPlayerInputSchema),
+    tool(CALL_OFF_FIGHT, CALL_OFF_FIGHT_DESCRIPTION, callOffFightInputSchema, { foreground: false }),
     tool(EAT_FOOD, EAT_FOOD_DESCRIPTION, eatFoodInputSchema),
     tool(DROP_ITEM, DROP_ITEM_DESCRIPTION, dropItemInputSchema),
     tool(EQUIP, EQUIP_DESCRIPTION, equipInputSchema),

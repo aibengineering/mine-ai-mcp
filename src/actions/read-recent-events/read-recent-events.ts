@@ -188,6 +188,30 @@ function formatHurtBy(event: Extract<BotEvent, { type: "hurt_by" }>): string {
   ].join("\n");
 }
 
+/** A foe mark began or ended: who, which way and why. */
+function formatFoeMark(event: Extract<BotEvent, { type: "foe_mark" }>): string {
+  return [
+    `### Event ${event.eventId}: foe mark`,
+    `- Observed: ${event.observedAt}`,
+    `- Player: \`${event.payload.username}\``,
+    `- State: ${event.payload.state}`,
+    `- Why: ${event.payload.why}`,
+  ].join("\n");
+}
+
+/** One `fight_player` request ended: how, which stop held, the hit counts and whether the foe mark stays. */
+function formatFightEnded(event: Extract<BotEvent, { type: "fight_ended" }>): string {
+  const { payload } = event;
+  return [
+    `### Event ${event.eventId}: fight with a player ended`,
+    `- Observed: ${event.observedAt}`,
+    `- Target: \`${payload.target}\``,
+    `- Outcome: ${payload.outcome}${payload.met === null ? "" : ` (stop that held: ${payload.met})`}`,
+    `- Hits landed: ${payload.hitsLanded}, taken: ${payload.hitsTaken}, swings: ${payload.swings}`,
+    `- Mark kept: ${payload.marked ? "yes" : "no"}`,
+  ].join("\n");
+}
+
 /** The hostiles within 4 blocks when the bot was hit: their names, or that none was near; an old row has none recorded. */
 function hurtNearLine(near: readonly string[] | undefined): string {
   if (near === undefined) return "not recorded";
@@ -282,49 +306,65 @@ Constraint: ${event.payload.constraint ?? "none"}`;
       return formatPlayerDimensionChange(event);
     case "hurt_by":
       return formatHurtBy(event);
+    case "foe_mark":
+      return formatFoeMark(event);
+    case "fight_ended":
+      return formatFightEnded(event);
     case "hostile_encounter":
-      return [
-        `### Event ${event.eventId}: hostile encounter`,
-        `- Observed: ${event.observedAt}`,
-        `- Response: ${event.payload.response}`,
-        `- Outcome: ${event.payload.outcome}`,
-        `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
-        `- Health: ${event.payload.healthBefore} → ${event.payload.healthAfter}`,
-        `- Threats: ${event.payload.threats.map((threat) => `\`${threat.name}#${threat.id}\``).join(", ")}`,
-        `- Killed target ids: ${event.payload.killedTargetIds.join(", ") || "none"}`,
-        `- Attacks: ${event.payload.attacks}`,
-        `- Combat styles: ${event.payload.combatStyles.join(" → ") || "none"}`,
-        `- Weapons used: ${event.payload.weaponsUsed.join(" → ") || "none"}`,
-        `- Target swings while shield was raised: ${event.payload.shieldRaisedSwings}`,
-        `- Bow draws met with a raised shield: ${event.payload.projectileGuards}`,
-        `- Explosions: ${event.payload.explosions}`,
-        ...(event.payload.hide
-          ? [
-              `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, walled in with ${event.payload.hide.walled} blocks` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
-            ]
-          : []),
-        `- Bot ended at: ${event.payload.finalPosition.x.toFixed(1)}, ${event.payload.finalPosition.y.toFixed(1)}, ${event.payload.finalPosition.z.toFixed(1)}`,
-        `- Reason: ${event.payload.reason}`,
-      ].join("\n");
+      return formatHostileEncounter(event);
     case "hunger_reflex":
-      return [
-        `### Event ${event.eventId}: ate without being asked`,
-        `- Observed: ${event.observedAt}`,
-        `- Food: ${event.payload.food}${event.payload.consumed ? "" : " (not consumed)"}`,
-        `- Hunger: ${event.payload.hungerBefore} → ${event.payload.hungerAfter}; saturation ${event.payload.saturationBefore.toFixed(1)} → ${event.payload.saturationAfter.toFixed(1)}`,
-        `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`, resumed afterwards` : "nothing; the bot was idle"}`,
-        ...(event.payload.error ? [`- Error: ${event.payload.error}`] : []),
-      ].join("\n");
+      return formatHungerReflex(event);
     case "breath_reflex":
-      return [
-        `### Event ${event.eventId}: surfacing attempt`,
-        `- Observed: ${event.observedAt}`,
-        `- Outcome: ${event.summary}`,
-        `- Air: ${event.payload.airBefore} → ${event.payload.airAfter} of 20; health ${event.payload.healthBefore.toFixed(1)} → ${event.payload.healthAfter.toFixed(1)}`,
-        ...(event.payload.dug > 0 ? [`- Dug through ${event.payload.dug} roof block(s) on the way up`] : []),
-        `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
-      ].join("\n");
+      return formatBreathReflex(event);
   }
+}
+
+function formatHostileEncounter(event: Extract<BotEvent, { type: "hostile_encounter" }>): string {
+  return [
+    `### Event ${event.eventId}: hostile encounter`,
+    `- Observed: ${event.observedAt}`,
+    `- Response: ${event.payload.response}`,
+    `- Outcome: ${event.payload.outcome}`,
+    `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
+    `- Health: ${event.payload.healthBefore} → ${event.payload.healthAfter}`,
+    `- Threats: ${event.payload.threats.map((threat) => `\`${threat.name}#${threat.id}\``).join(", ")}`,
+    `- Killed target ids: ${event.payload.killedTargetIds.join(", ") || "none"}`,
+    `- Attacks: ${event.payload.attacks}`,
+    `- Combat styles: ${event.payload.combatStyles.join(" → ") || "none"}`,
+    `- Weapons used: ${event.payload.weaponsUsed.join(" → ") || "none"}`,
+    `- Target swings while shield was raised: ${event.payload.shieldRaisedSwings}`,
+    `- Bow draws met with a raised shield: ${event.payload.projectileGuards}`,
+    `- Explosions: ${event.payload.explosions}`,
+    ...(event.payload.hide
+      ? [
+          `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, walled in with ${event.payload.hide.walled} blocks` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
+        ]
+      : []),
+    `- Bot ended at: ${event.payload.finalPosition.x.toFixed(1)}, ${event.payload.finalPosition.y.toFixed(1)}, ${event.payload.finalPosition.z.toFixed(1)}`,
+    `- Reason: ${event.payload.reason}`,
+  ].join("\n");
+}
+
+function formatHungerReflex(event: Extract<BotEvent, { type: "hunger_reflex" }>): string {
+  return [
+    `### Event ${event.eventId}: ate without being asked`,
+    `- Observed: ${event.observedAt}`,
+    `- Food: ${event.payload.food}${event.payload.consumed ? "" : " (not consumed)"}`,
+    `- Hunger: ${event.payload.hungerBefore} → ${event.payload.hungerAfter}; saturation ${event.payload.saturationBefore.toFixed(1)} → ${event.payload.saturationAfter.toFixed(1)}`,
+    `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`, resumed afterwards` : "nothing; the bot was idle"}`,
+    ...(event.payload.error ? [`- Error: ${event.payload.error}`] : []),
+  ].join("\n");
+}
+
+function formatBreathReflex(event: Extract<BotEvent, { type: "breath_reflex" }>): string {
+  return [
+    `### Event ${event.eventId}: surfacing attempt`,
+    `- Observed: ${event.observedAt}`,
+    `- Outcome: ${event.summary}`,
+    `- Air: ${event.payload.airBefore} → ${event.payload.airAfter} of 20; health ${event.payload.healthBefore.toFixed(1)} → ${event.payload.healthAfter.toFixed(1)}`,
+    ...(event.payload.dug > 0 ? [`- Dug through ${event.payload.dug} roof block(s) on the way up`] : []),
+    `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
+  ].join("\n");
 }
 
 /** Bind one bot's durable event cursor into the generic action contract. */

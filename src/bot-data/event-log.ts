@@ -3,6 +3,7 @@ import { combatExecutionSnapshotSchema } from "../survival/control/combat/execut
 import { survivalReceiptSchema } from "../survival/evidence/contract.js";
 import { changesSchema, policyLifetimeSchema, policySnapshotSchema } from "../survival/policy/contract.js";
 import { combatPolicySchema } from "../survival/policy/combat/contract.js";
+import { FIGHT_OUTCOMES, FOE_MARK_REASONS, STOP_WHEN_FIELDS } from "./fight-vocabulary.js";
 import type { SqlBotData } from "./sql-bot-data.js";
 
 const survivalEventInputSchema = z.strictObject({
@@ -143,6 +144,35 @@ const playerHurtEventInputSchema = z.strictObject({
     near: z.array(z.string().min(1)).optional(),
     /** Wall-clock ms (`Date.now()`) when the client heard the hit. */
     at: z.number().int().nonnegative(),
+  }),
+});
+
+/** The bot's brain marked a player as a foe, or the mark was dropped (`call_off_fight`, or the bot's death). */
+const foeMarkEventInputSchema = z.strictObject({
+  type: z.literal("foe_mark"),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: z.strictObject({
+    username: z.string().min(1),
+    state: z.enum(["marked", "unmarked"]),
+    why: z.enum(FOE_MARK_REASONS),
+  }),
+});
+
+/** One `fight_player` request ended: how, which stop held, what it cost each side, and whether the mark stays. */
+const fightEndedEventInputSchema = z.strictObject({
+  type: z.literal("fight_ended"),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: z.strictObject({
+    target: z.string().min(1),
+    outcome: z.enum(FIGHT_OUTCOMES),
+    /** The `stop_when` field that held, for a `goal_met` end. */
+    met: z.enum(STOP_WHEN_FIELDS).nullable(),
+    hitsLanded: z.number().int().nonnegative(),
+    hitsTaken: z.number().int().nonnegative(),
+    swings: z.number().int().nonnegative(),
+    marked: z.boolean(),
   }),
 });
 
@@ -313,6 +343,8 @@ export const botEventInputSchema = z.discriminatedUnion("type", [
   playerDeathEventInputSchema,
   playerDimensionChangeEventInputSchema,
   playerHurtEventInputSchema,
+  foeMarkEventInputSchema,
+  fightEndedEventInputSchema,
 ]);
 export type BotEventInput = z.output<typeof botEventInputSchema>;
 
@@ -382,6 +414,8 @@ export const botEventSchema = z.discriminatedUnion("type", [
   playerDeathEventSchema,
   playerDimensionChangeEventSchema,
   playerHurtEventSchema,
+  foeMarkEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
+  fightEndedEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   hostileEncounterEventSchema,
   hungerReflexEventSchema,
   breathReflexEventSchema,

@@ -84,6 +84,14 @@ The event log captures these event types:
   `minecraft:`, `unknown` when the server gives none), the hostiles within 4 blocks of the bot
   (`near`, sorted, each once), and the wall-clock time. Mobs and the environment record nothing;
   every hit is a row.
+- `foe_mark`: The brain's mark on a player began or ended: the username, `marked` or
+  `unmarked`, and why (`fight_player`, `call_off_fight`, or `death`, which drops every
+  mark with the life). Only a real change is a row: marking a player already marked, or
+  unmarking one who is not, writes none.
+- `fight_ended`: A `fight_player` request ended: the target, the outcome (`goal_met`,
+  `target_died`, `target_lost`, `called_off`, `bot_died`, `too_hurt`, `no_damage`,
+  `no_hit`, `unreachable`, `interrupted`, `failed`), the `stop_when` field that held for
+  `goal_met`, hits landed, hits taken, swings, and whether the mark stays.
 - `hostile_encounter`: Combat reflex engagements detailing the response mode
   (`fight`, `evade`, or `hide`), outcome, health before and after, engaged
   threat IDs, combat styles used, and for a hide how deep it dug, whether it

@@ -585,13 +585,15 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   assert.equal(added(bot, "whisper"), 1);
   assert.equal(
     added(bot, "death"),
-    12,
-    "eight owners, the server-seat watch, the vehicle watch and the ghost-block watch (they forget their seat or spot at a death too) and the body-tick pacer the reflex loop ticks through",
+    13,
+    "eight owners, the server-seat watch, the vehicle watch and the ghost-block watch (they forget their seat or spot at a death too), the body-tick pacer the reflex loop ticks through and the foe marks' death clear",
   );
   assert.deepEqual(
     runtime.actions.map((action) => action.name),
     [
       "set_survival_policy",
+      "fight_player",
+      "call_off_fight",
       "destroy_end_crystal",
       "attack_dragon_perch",
       "shoot_dragon",

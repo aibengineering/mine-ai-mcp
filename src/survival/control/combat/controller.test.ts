@@ -4942,7 +4942,9 @@ for (const ticksPerSecond of [20, 10]) {
     await assertNextEngagementStarts(fixture, controller);
   });
 
-  test(`a call-off fired in the chase ends called_off while the route is handed back (${ticksPerSecond} tps)`, async () => {
+  // The route ends with the abort reason, or with a plain error of its own (a pathfinder torn down): both are the call-off, never a rejection.
+  for (const routeFailure of ["the abort reason", "a plain error"] as const)
+  test(`a call-off fired in the chase ends called_off while the route is handed back, the route failing with ${routeFailure} (${ticksPerSecond} tps)`, async () => {
     const fixture = combatFixture(["iron_sword", "shield"], { targetDistance: 7, ticksPerSecond });
     const callOff = new AbortController();
     let routes = 0;
@@ -4951,7 +4953,7 @@ for (const ticksPerSecond of [20, 10]) {
       navigate: async ({ signal }: { signal?: AbortSignal }) =>
         new Promise((_resolve, reject) => {
           routes++;
-          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+          signal!.addEventListener("abort", () => reject(routeFailure === "a plain error" ? new Error("route torn down: the pathfinder stopped") : signal!.reason), { once: true });
           callOff.abort("called off");
         }),
     } as unknown as NavigationRuntime;
@@ -4964,6 +4966,29 @@ for (const ticksPerSecond of [20, 10]) {
     await assertBodyHandedBack(fixture, controller, watch);
     fixture.target.position.x = 2;
     await assertNextEngagementStarts(fixture, controller);
+  });
+
+  test(`a call-off fired in the recovery whose work then fails with a plain error ends called_off, never a rejection (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    fixture.combat.setHealth(9);
+    const callOff = new AbortController();
+    let routes = 0;
+    // The recovery's own work fails with something that is not the abort reason: a route torn down by the call-off.
+    const navigation = {
+      ...navigationFixture(),
+      navigate: async () => {
+        routes++;
+        callOff.abort("called off");
+        throw new Error("route torn down: the pathfinder stopped");
+      },
+    } as unknown as NavigationRuntime;
+    const controller = createCombatController(fixture.bot, navigation);
+    const outcome = await controller.engage(7, new AbortController().signal, "pursue", { callOff: callOff.signal }).then(
+      (value) => value,
+      (cause) => ({ kind: "rejected", cause }) as const,
+    );
+    assert.ok(routes > 0, "the recovery routed, so the plain error came inside it");
+    assert.equal(outcome.kind, "called_off", `answered ${outcome.kind}: ${"cause" in outcome ? String(outcome.cause) : ""}`);
   });
 
   for (const quarry of ["hostile mob", "player"] as const)
