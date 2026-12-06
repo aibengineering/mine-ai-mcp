@@ -1,0 +1,36 @@
+template: ../../templates/toss-rest-distance.yaml
+
+name: call-off-no-hit-back
+tags: [regression, reliability]
+description: >-
+  call_off_fight after the first hit on a player ends the fight as called_off and drops the mark. The player then
+  hits the bot: for 200 server ticks no swing of the bot reaches the player's client, the player's health holds, and
+  the bot logs one hurt_by row (plan 2026-12-05-pvp-by-relationship-w1 T6a).
+setup:
+  - "difficulty normal"
+  - "gamerule naturalRegeneration false"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 8 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+params:
+  scenario: call_off_no_hit_back
+  actor: 0
+  target: 1
+  quiet_ticks: 200
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/fight-player.ts]
+goal:
+  kind: all
+  timeout: 150
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }
