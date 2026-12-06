@@ -11,6 +11,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { readRecentEventsResultSchema } from "../actions/read-recent-events/contract.js";
 import * as incidentLog from "../bot-data/incident-log.js";
+import { memoryIncidentWriter } from "../test-support/incident-writer.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { CombatExecution, combatExecutionSnapshotSchema } from "../survival/control/combat/execution.js";
 import { engagingCombat } from "../test-support/combat.js";
@@ -1056,6 +1057,8 @@ for (const rate of [20, 10, "stopped"] as const)
   test(`closing the runtime during a dragon evade resolves (${rate})`, async (t) => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "close-evade-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    // An in-memory writer: the close's incident save touches no disk, so the settle bounds only promises (test-writing T2, T3).
+    const { write, calls } = memoryIncidentWriter();
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const harness = createFakeBot({
@@ -1091,7 +1094,7 @@ for (const rate of [20, 10, "stopped"] as const)
     let closed = false;
     const added = listenersAddedSince(bot);
     const runtime = await createMinecraftRuntime(bot, {
-      incidents: { directory },
+      incidents: { directory, write },
       botData: { storage: { kind: "temporary" }, identity: { worldId: "close-during-evade", scope: { kind: "bot", botId: "CloseBot" } } },
       createCombatController: (controllerBot, navigation, ...rest) => {
         const real = createCombatController(
@@ -1122,6 +1125,8 @@ for (const rate of [20, 10, "stopped"] as const)
     const closing = runtime.close();
     assert.equal(runtime.close(), closing);
     await assert.doesNotReject(clock.settle(closing, 5000));
+    assert.equal(calls.at(-1)?.trigger, "runtime_closed", "the close saved its incident through the injected writer");
+    assert.deepEqual(await readdir(directory), [], "no incident file touched the disk");
     closed = true;
     assert.deepEqual(stops, [true], "the hostile reflex stopped the engagement once, with the evade live");
     // Past the dragon reflex's ceiling (`dragon.ts`, 2 400 ticks): by the world age when it moves, by its wall backstop when the server is stopped.
