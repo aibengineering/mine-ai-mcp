@@ -302,6 +302,8 @@ export const liveSituationSchema = z.strictObject({
   }),
   tools: toolSnapshotSchema,
   item_families: itemFamiliesSourceSchema.describe("Where the stacks' families come from; a stack's families are those of this source."),
+  /** The players this bot's brain marked to fight (`FoeMarks`), sorted by name; empty while no mark is set. */
+  foes: z.array(z.string()),
   nearby: z.strictObject({
     rangeBlocks: z.number().positive(),
     players: z.array(

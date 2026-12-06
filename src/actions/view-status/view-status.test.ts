@@ -400,6 +400,22 @@ test("species-age groups expose a farther adult without losing the nearest baby 
   assert.match(formatViewStatusResult(result), /piglin \(hostile, adult\) x2, nearest #2941/);
 });
 
+test("status lists the players the brain marked to fight, sorted; no marks, no line", (t) => {
+  const { bot } = createFakeBot({});
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const unmarked = observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(unmarked.foes, []);
+  assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: unmarked }), /Fighting \(marked\)/);
+
+  const foes = new FoeMarks();
+  foes.mark("Steve");
+  foes.mark("Kevin");
+  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes };
+  const marked = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
+  assert.deepEqual(marked.foes, ["Kevin", "Steve"]);
+  assert.match(formatViewStatusResult({ status: "succeeded", situation: marked }), /- Fighting \(marked\): Kevin, Steve/);
+});
+
 test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", (t) => {
   const bot = liveBot({ carried: { 36: { name: "diamond_sword" }, 9: { name: "bread", count: 3 } } });
   watchServerTags(bot);

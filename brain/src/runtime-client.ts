@@ -107,8 +107,8 @@ export interface BotSnapshot {
     readonly tools: readonly { readonly class: string; readonly item: string | null }[];
     readonly armour: readonly { readonly class: string; readonly item: string | null }[];
   };
-  /** Null: never died; unset: an older runtime sends none. */
-  readonly lastDeath?: LastDeath | null;
+  readonly lastDeath?: LastDeath | null; // Null: never died; unset: an older runtime sends none.
+  readonly foes?: readonly string[]; // The players she marked to fight (sorted); unset: none.
 }
 
 export interface PlayerMessage {

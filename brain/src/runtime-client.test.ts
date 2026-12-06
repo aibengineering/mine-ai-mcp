@@ -487,6 +487,13 @@ test("status reads the condition facts", async () => {
   assert.deepEqual({ saturation: result.saturation, armourPoints: result.armourPoints, armourToughness: result.armourToughness, burn: result.burn, armour: result.armour, light: result.light, combat: result.combat, respawn: result.respawn }, { saturation: 0.5, armourPoints: 7, armourToughness: 8, burn, armour: { worn, carried }, light, combat, respawn });
 });
 
+test("status reads the players marked to fight; a status without the list has none", async () => {
+  const marked = await runtimeOver(statusClient({ foes: ["Kevin", "Steve"] })).status();
+  assert.deepEqual(marked.foes, ["Kevin", "Steve"]);
+  const older = await runtimeOver(statusClient({})).status();
+  assert.equal(older.foes, undefined);
+});
+
 test("status retains gear exposure and accepts older combat readouts without it", async () => {
   const combat = { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" };
   const current = await runtimeOver(statusClient({ combat: { ...combat, exposure: 0.53 } })).status();

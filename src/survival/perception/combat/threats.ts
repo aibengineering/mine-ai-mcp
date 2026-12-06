@@ -61,7 +61,7 @@ export interface HostileKnowledge {
   /** Opponents observed attacking this bot, through damage (thorns apart) or an incoming owned projectile. */
   readonly attackerIds: ReadonlySet<number>;
   /** The players this bot's brain chose to fight (`FoeMarks`); every other player is no opponent. */
-  readonly foes: Pick<FoeMarks, "has">;
+  readonly foes: Pick<FoeMarks, "has" | "list">;
 }
 
 const NO_CONTEXT: HostileKnowledge = {

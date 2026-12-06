@@ -17,7 +17,8 @@ import {
 } from "../../navigation/mineflayer/movement-policy.js";
 import { waterLandingSupply } from "../../navigation/mineflayer/water-landing.js";
 import { HOSTILE_OBSERVATION_RANGE, isHostileSpecies } from "../../survival/perception/combat/threats.js";
-import { statusThreatLines, statusThreats } from "./status-threat.js";
+import { statusThreats } from "./status-threat.js";
+import { DROPPED_ITEM_LIMIT, at, nearbyLines } from "./nearby-lines.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
@@ -132,6 +133,7 @@ export function observeLiveSituation(
     },
     tools: snapshot.tools!,
     item_families: { ...snapshot.itemFamilies!, overrides: [...snapshot.itemFamilies!.overrides] },
+    foes: [...combatContext.foes.list()],
     nearby: observeNearby(bot, fightMargin(), combatContext),
     endFight: observeEndFight(bot),
   };
@@ -323,9 +325,6 @@ function isMobKind(type: string | undefined): type is MobKind {
   return MOB_KINDS.includes(type as MobKind);
 }
 
-/** How many loaded drops the report lists, nearest first; a mined-out quarry can hold far more. */
-const DROPPED_ITEM_LIMIT = 16;
-
 /**
  * Every loaded item entity, like the mob census and unlike the contact lists:
  * a pearl lying where an enderman died thirty blocks back is exactly what a
@@ -368,7 +367,7 @@ function round(value: number, digits: number): number {
 
 export function formatViewStatusResult(result: ViewStatusResult): string {
   const { situation } = result;
-  const { vitals, mobility, clock, position, inventory, nearby } = situation;
+  const { vitals, mobility, clock, position, inventory } = situation;
   const yesNo = (value: boolean | null) => (value === null ? "unknown" : value ? "yes" : "no");
   const phaseChange =
     clock.phase === "night"
@@ -416,31 +415,7 @@ export function formatViewStatusResult(result: ViewStatusResult): string {
     ...inventoryLines(inventory, situation.item_families),
     ...bestToolsLines(situation),
     "",
-    `### Nearby (within ${nearby.rangeBlocks} blocks)`,
-    `- Players: ${
-      nearby.players.length > 0
-        ? nearby.players
-            .map((player) =>
-              player.position && player.distance !== null
-                ? `${player.username} ${player.distance} blocks away at ${at(player.position)}`
-                : `${player.username} (online, not loaded nearby)`,
-            )
-            .join("; ")
-        : "none online"
-    }`,
-    ...statusThreatLines(nearby),
-    `- Loaded mobs (every loaded chunk, any distance):${nearby.mobs.length > 0 ? "" : " none"}`,
-    ...nearby.mobs.map(
-      (mob) =>
-        `  - ${mob.name} (${mob.kind}${mob.hostile && mob.kind !== "hostile" ? ", hostile" : ""}${mob.age === "not_applicable" ? "" : `, ${mob.age === "unknown" ? "age unknown" : mob.age}`}) x${mob.count}, nearest #${mob.nearest.entityId} ${mob.nearest.distance} at ${at(mob.nearest.position)}`,
-    ),
-    `- Dropped items (every loaded chunk, nearest ${DROPPED_ITEM_LIMIT}): ${
-      nearby.droppedItems.length > 0
-        ? nearby.droppedItems
-            .map((drop) => `${drop.name} x${drop.count} ${drop.distance} blocks away at ${at(drop.position)}`)
-            .join("; ")
-        : "none"
-    }`,
+    ...nearbyLines(situation),
     "",
     "Refreshed `main.bot_status` and `main.bot_inventory` for `query_bot_data`; refreshed `main.bot_tools` too.",
   ];
@@ -498,8 +473,6 @@ const MOBILITY_BLOCKER_TEXT: Readonly<Record<MobilityBlocker, string>> = {
 function blockedBecause(blockers: readonly MobilityBlocker[]): string {
   return blockers.map((blocker) => MOBILITY_BLOCKER_TEXT[blocker]).join("; ");
 }
-
-const at = (point: Position3) => `\`${point.x}, ${point.y}, ${point.z}\``;
 
 /** The End-fight section, empty when no dragon, crystal or breath cloud is loaded. */
 function endFightLines(endFight: LiveSituation["endFight"]): string[] {
