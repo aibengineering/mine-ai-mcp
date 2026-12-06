@@ -11,7 +11,7 @@ import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, KnownPlace } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
-import type { BotSnapshot, PlayerMessage, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, PlayerMessage, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { isStopLine, stopLineIsMine } from "../stop-line.ts";
 import type { WhoWasNamed } from "../who-was-named.ts";
 
@@ -52,6 +52,8 @@ export interface ChatRoutingHost {
   openOrdersOf(name: string): number;
   /** The line is the speaker's stop: ends their work and rests (see `Agent.stopAndRest`). */
   stopAndRest(speaker: string): void;
+  /** The players it is fighting through a `fight_player` step that a stop from `speaker` ends (the stop word calls those fights off). */
+  fightsEndedBy(speaker: string): readonly string[];
   /** Counts one more failure of the model server in a row and returns how long to wait before asking again. */
   modelFailed(error: ModelUnavailable): number;
   resetModelFailures(): void;
@@ -226,6 +228,22 @@ export function takeMessage(host: ChatRoutingHost, message: PlayerMessage): bool
   return true;
 }
 
+/** How long a stop word's call-off of a fight may take before it is given up (the stop itself never waits for it). */
+const CALL_OFF_BOUND_MS = 5_000;
+
+/** Calls the fight with `player` off, bounded; a failure or a silence is logged once and changes nothing else. */
+export async function callOffFightOnStop(runtime: Pick<BotRuntime, "callOffFight">, log: (line: string) => void, player: string): Promise<void> {
+  const limit = new AbortController();
+  const silent = sleepMs(CALL_OFF_BOUND_MS, limit.signal).then(() => { throw new Error(`no answer in ${CALL_OFF_BOUND_MS / 1_000} s`); });
+  try {
+    await Promise.race([runtime.callOffFight(player), silent]);
+  } catch (error) {
+    log(`stop word: call-off of the fight with ${player} failed: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    limit.abort();
+  }
+}
+
 /** A line that is only an owner's stop word, and is hers, ends the speaker's work at once, with no model call and no speaker token; the line still goes to the chat tier. */
 function stopAtOnceOnStopWord(host: ChatRoutingHost, message: PlayerMessage): void {
   const { persona, stopWords, log, journal } = host.options;
@@ -233,6 +251,8 @@ function stopAtOnceOnStopWord(host: ChatRoutingHost, message: PlayerMessage): vo
   if (!isStopLine(message.message, stopWords ?? [], named)) return;
   const heard = isOtherAgent(host, message.username) ? host.talks?.isMember(message.username) === true : listensToPlayer(host, message.username);
   if (!stopLineIsMine({ named, self: persona.username, channel: message.channel, heard, speakerHasOrder: host.openOrdersOf(message.username) > 0, talkedToOther: host.whoWasNamed.peek(message, monotonicNow()) !== undefined || host.whoWasNamed.lastNamedIsOther(host.inbox.waitingLines(message.username)) })) return;
+  // The stop word is the owner's "stop fighting" (spec O3): it drops the mark of the fights it ends. Started first and not awaited: the stop is at once.
+  for (const player of host.fightsEndedBy(message.username)) void callOffFightOnStop(host.options.runtime, host.options.log, player);
   host.stopAndRest(message.username);
   log(`stop word from ${message.username}: stopped at once (${host.inbox.dropWaitingFrom(message.username)} earlier lines dropped)`);
   journal?.({ kind: "stop", speaker: message.username, text: message.message, channel: message.channel });

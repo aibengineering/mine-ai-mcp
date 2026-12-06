@@ -27,12 +27,17 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 6890 for the walls clause's send-first order (WALL_FIRST_CLAUSE): measured 6737 against 6720 at the worst case,
   // so the excess 17 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16, measured again after
   // T22 reverted the done-at-once rule and the axes line, which had raised the budget to 6940).
-  work: 6890,
+  // 7080 for the two fight usage lines (`fight_player`, `call_off_fight`): the work worst case measured 6928 against 6740
+  // (6890 less 150 reserved), the excess 188 rounded up to 190 (plan 2026-12-05-pvp-by-relationship-w2 T1; the plan's T3
+  // step 1 measures it again with the `hit` situation part).
+  work: 7080,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
   // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,
   // so the excess 13 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
-  goal: 6110,
+  // 6300 for the two fight usage lines in the goal prompt too: measured 5997 against 5810 (6110 less 300 reserved), the
+  // excess 187 rounded up to 190 (plan 2026-12-05-pvp-by-relationship-w2 T1).
+  goal: 6300,
   narrate: 6000,
   sign: 6000,
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.

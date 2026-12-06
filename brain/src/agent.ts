@@ -29,7 +29,7 @@ import { GameFacts } from "./agent/game-facts.ts";
 import { opportunitiesFor } from "./agent/house-opportunities.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
-import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { fightsEndedBy, neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
@@ -148,6 +148,7 @@ export class Agent {
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
+      fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
       modelFailed: (error) => this.modelFailed(error),
       resetModelFailures: () => { this.modelFailures = 0; },
       runSignal: () => this.runSignal,

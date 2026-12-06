@@ -7,6 +7,30 @@ import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+import { callOffFightOnStop } from "./chat-routing.ts";
+
+// The stop word's call-off of a fight: each exit (answered, refused, silent) logs what it should and leaves no timer (T6, T10).
+test("a stop word's call-off logs only a failure or a silence of 5 s, and leaves no timer on any exit", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const answered = new FakeRuntime();
+  await clock.settle(callOffFightOnStop(answered, log, "Zed"), 100);
+  assert.deepEqual([answered.callOffs, lines, clock.pendingGlobalTimers()], [["Zed"], [], 0], "an answer ends the 5 s timer");
+  const refused = new FakeRuntime();
+  refused.callOffFails = "the body is down";
+  await clock.settle(callOffFightOnStop(refused, log, "Zed"), 100);
+  assert.deepEqual([lines, clock.pendingGlobalTimers()], [["stop word: call-off of the fight with Zed failed: the body is down"], 0], "a failure is one line and ends the timer");
+  lines.length = 0;
+  const silent = new FakeRuntime();
+  silent.callOffHangs = true;
+  const running = callOffFightOnStop(silent, log, "Zed");
+  await clock.advance(4_999);
+  assert.deepEqual(lines, [], "not given up before 5 s");
+  await clock.settle(running, 10);
+  assert.deepEqual([lines, clock.pendingGlobalTimers()], [["stop word: call-off of the fight with Zed failed: no answer in 5 s"], 0], "given up at 5 s, once");
+});
 
 test("chatting while working is answered at once and the work goes on", async (t) => {
   const runtime = new FakeRuntime();

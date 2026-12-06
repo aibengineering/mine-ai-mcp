@@ -164,8 +164,11 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
   const hidden: string[] = [];
-  // A hit offers carry on only here; the fight back option comes with the fight_player skill (plan W2 T2, after W2 T1).
-  if (info.kind === "hit") return { options: result, hidden };
+  // A hit offers carry on and, with the skill, fight back: the same for every persona and relation (spec D7); the model's answer is its own full step.
+  if (info.kind === "hit") {
+    if (info.hit !== undefined && has("fight_player")) result.push({ label: "fight back", form: step({ skill: "fight_player", player: info.hit.attacker }) });
+    return { options: result, hidden };
+  }
   const home = nearestOwnHome(places, snapshot);
   const nightEvent = night && info.kind !== "low_health";
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;

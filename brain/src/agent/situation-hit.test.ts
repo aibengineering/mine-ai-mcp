@@ -67,8 +67,18 @@ test("a hit offers the same options to a friend's and a rival's relation, and no
   const friend = viewOf(hitInfo({ relation: "You and Ayla: 80, friendly." }), night, { boldness: "cautious", night: true, timeOfDay: 13_000, places: [house("home", 5)] });
   const rival = viewOf(hitInfo({ relation: "You and Bob: -60, hostile." }), night, { boldness: "bold", night: true, timeOfDay: 13_000, places: [house("home", 5)] });
   assert.deepEqual(friend.options, rival.options);
-  assert.deepEqual(friend.options.map(({ label }) => label), ["go back to your own goals"]);
   assert.deepEqual(friend.hidden, []);
+});
+
+test("fight back is the one option a hit adds: the step fights the attacker, whatever the relation, and a character without the skill is offered carry on only", () => {
+  for (const relation of [null, "You and Bob: 80, friendly.", "You and Bob: -60, hostile."]) {
+    const view = viewOf(hitInfo({ relation }));
+    assert.deepEqual(view.options.map(({ label }) => label), ["go back to your own goals", "fight back"]);
+    assert.equal(view.options[1]?.form, '{"skill":"fight_player","player":"Bob"}', "the model's answer is its own full step: it may add stop_when");
+  }
+  assert.equal(viewOf(hitInfo({ attacker: "Carl_9" })).options[1]?.form, '{"skill":"fight_player","player":"Carl_9"}');
+  const without = viewOf(hitInfo(), {}, { skills: SKILL_NAMES.filter((skill) => skill !== "fight_player") });
+  assert.deepEqual(without.options.map(({ label }) => label), ["go back to your own goals"]);
 });
 
 test("the model is sent the hit's facts: who, how, the hostiles beside, health, the fight and the attacker's relation line", async () => {
@@ -128,8 +138,47 @@ test("a batch raises one hit situation per attacker, carry on as its option, and
     await reaches(clock, () => hitsRaised(h).length === 2);
     assert.deepEqual(hitsRaised(h), ["Bob hit you", "Carl hit you"]);
     const first = h.situations().find((event) => event.event === "raised" && event.situation === "hit");
-    assert.equal(first?.options?.length, 1);
     assert.match(first?.options?.[0] ?? "", /^carry on with/u);
+  } finally { await h.stop(); }
+});
+
+const FIGHT_BOB = { step: { skill: "fight_player" as const, player: "Bob" } };
+
+test("a hit by the player the running fight step targets raises nothing; a hit by a third player during that fight raises one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.runtime.durations.fight_player = 100_000;
+  ordinary(h);
+  h.action.reply(FIGHT_BOB, CARRY);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "fight_player"));
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 }, { attacker: "bob", direct: null, kind: "player_attack", near: [], at: 2 });
+    await reaches(clock, () => h.events.some((event) => event.kind === "relation" && event.event === "scored" && event.scoreKind === "hurt" && event.partner === "Bob"));
+    await flush();
+    assert.deepEqual(hitsRaised(h), [], "Bob is the fight's own target, whatever the case of the name the hurt carries: the fight answers him");
+    h.runtime.hurtEvents.push({ attacker: "Carl", direct: null, kind: "player_attack", near: [], at: 2 });
+    await reaches(clock, () => hitsRaised(h).length === 1);
+    assert.deepEqual(hitsRaised(h), ["Carl hit you"]);
+  } finally { await h.stop(); }
+});
+
+test("a fight back answer pushes the fight step and stops the running step at a safe point", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.runtime.durations.fight_player = 100_000;
+  ordinary(h);
+  h.action.reply(FETCH, FIGHT_BOB);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "fight_player"));
+    assert.ok(h.runtime.cancelled.length >= 1, "the running step was stopped once the bot stood safe");
+    assert.deepEqual(h.runtime.submitted.find((call) => call.tool === "fight_player")?.input, { player: "Bob" });
+    assert.equal(h.stack.some((work) => work.situation?.info.kind === "hit"), true, "the fight runs as the hit's own work");
   } finally { await h.stop(); }
 });
 

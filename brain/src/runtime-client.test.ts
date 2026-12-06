@@ -37,6 +37,27 @@ test("readSigns parses four lines a side and preserves unknown text", async () =
   }
 });
 
+test("callOffFight calls call_off_fight with the player and reads wasMarked and fightEnded; a failed result throws its error (plan pvp-by-relationship-w2 T1)", async () => {
+  const answers: unknown[] = [
+    { result: { status: "succeeded", player: "Tom", wasMarked: true, fightEnded: false } },
+    { result: { status: "failed", error: "[ACTION_FAILED] the fight registry is gone" } },
+    { result: { status: "cancelled" } },
+  ];
+  const sent: { name: string; arguments?: Record<string, unknown> }[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      sent.push(input);
+      return { structuredContent: { response: { format: "json", data: answers.shift() } } };
+    }, close: async () => {},
+  };
+  const runtime = runtimeOver(client);
+  assert.deepEqual(await runtime.callOffFight("Tom"), { wasMarked: true, fightEnded: false });
+  assert.equal(sent[0]?.name, "call_off_fight");
+  assert.equal(sent[0]?.arguments?.player, "Tom");
+  await assert.rejects(runtime.callOffFight("Tom"), /\[ACTION_FAILED\] the fight registry is gone/u);
+  await assert.rejects(runtime.callOffFight("Tom"), /call_off_fight cancelled/u);
+});
+
 test("peerRegions calls view_protected_regions with a floored center, the radius and peers_only, and maps its rows", async () => {
   const row = { regionId: null, dimension: "minecraft:overworld", min: { x: -26, y: 70, z: 1 }, max: { x: -20, y: 82, z: 8 }, owner: "Tester", label: "small rustic house", heldBy: "Bruno", peer: true };
   const answer = { status: "succeeded", regions: [row], truncated: false };

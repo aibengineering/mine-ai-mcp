@@ -79,6 +79,8 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
     { skill: "craft_item", item: "stick", count: 1 },
     { skill: "get_items", items: [{ item: "bread", count: 1 }] },
     { skill: "get_items", items: [{ item: "stick", count: 1 }] },
+    { skill: "fight_player", player: "Tom" },
+    { skill: "call_off_fight", player: "Tom" },
   ];
   for (const step of steps) {
     const activity = activityOf(step, [], facts);
@@ -188,6 +190,14 @@ test("socialising needs someone to talk with, and a skill that walks up to them"
   assert.ok(!availableActivities(SKILL_NAMES, snapshot(), []).includes("socialising"));
   assert.ok(availableActivities(SKILL_NAMES, snapshot(), ["Theo"]).includes("socialising"));
   assert.ok(!availableActivities(SKILL_NAMES.filter((skill) => skill !== "go_to_player"), snapshot(), ["Theo"]).includes("socialising"));
+});
+
+test("both fight steps are the pvp activity, which the own-objective draw never picks (plan 2026-12-05-pvp-by-relationship-w2 T1)", () => {
+  const facts: ActivityFacts = { tags: {}, hostile: new Set(["zombie"]), foods: new Set() };
+  assert.equal(activityOf({ skill: "fight_player", player: "Tom" }, [], facts), "pvp");
+  assert.equal(activityOf({ skill: "call_off_fight", player: "Tom" }, [], facts), "pvp");
+  assert.deepEqual([SKILL_ACTIVITIES.fight_player, SKILL_ACTIVITIES.call_off_fight], [["pvp"], ["pvp"]]);
+  assert.deepEqual(availableActivities(["fight_player", "call_off_fight"], snapshot(), ["Theo"]), [], "a character that can fight is not drawn to it");
 });
 
 test("trading needs a partner and a stack to give: give_item maps to it", () => {

@@ -20,6 +20,7 @@ import { dropItems } from "./skills/drop-items.ts";
 import { digShelter } from "./skills/dig-shelter.ts";
 import type { ShelterHole } from "./shelter/dig-in.ts";
 import { explore } from "./skills/explore.ts";
+import { callOffFight, fightPlayer } from "./skills/fight.ts";
 import { come, follow } from "./skills/follow.ts";
 import { getItems } from "./skills/get-items.ts";
 import { giveItem } from "./skills/give-item.ts";
@@ -186,6 +187,8 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "improve_house": return await improveHouse(context, step);
       case "abandon_house": return await abandonHouse(context);
       case "farm": return await farm(context, step);
+      case "fight_player": return await fightPlayer(context, step, why);
+      case "call_off_fight": return await callOffFight(context, step);
     }
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };

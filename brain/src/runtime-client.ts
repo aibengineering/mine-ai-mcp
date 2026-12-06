@@ -13,6 +13,7 @@ import type { LastDeath } from "./last-death.ts";
 import { snapshotOf } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
+import { blockDropsSchema, callOffFightSchema, craftingRequirementsSchema, policyEditSchema, smeltingRecipesSchema } from "./runtime-reply-schemas.ts";
 import { placeSignSchema, readSignsSchema, signClaimOfRow, signClaimsQuery, type PlaceSignOutcome, type SignClaimFact, type SignReading } from "./runtime-signs.ts";
 import { ownRegionsSql, peerAreasOfReply, peerRegionsInput, protectedAreaOfRow, regionResultSchema, type AreaOutcome, type AreaRequest, type ProtectedArea } from "./runtime-regions.ts";
 
@@ -127,7 +128,7 @@ export type ActionStatus = "succeeded" | "partial" | "failed" | "cancelled";
 export type ForegroundTool =
   | "navigate" | "collect_block" | "drop_item"
   | "use_container" | "craft_item" | "smelt_item" | "eat_food" | "equip" | "sleep" | "collect_mob_drop" | "build_structure" | "note_save" | "note_delete"
-  | "tend_crops" | "use_bucket" | "pick_up_items" | "raw_action" | "place_sign";
+  | "tend_crops" | "use_bucket" | "pick_up_items" | "raw_action" | "place_sign" | "fight_player";
 
 export type ForegroundState =
   | { readonly state: "pending"; readonly actionId: string }
@@ -381,6 +382,11 @@ export interface BotRuntime {
   /** The blocks routes may place as scaffolding (runtime survival policy `navigation.scaffold_blocks`). */
   setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean>;
   /**
+   * Drops the foe mark on a player and ends a running `fight_player` against them (`call_off_fight`, a control action
+   * that runs beside the fight, so it never waits for the body). Throws when the runtime cannot take it.
+   */
+  callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }>;
+  /**
    * The values the runtime's contract lets input `property` of `tool` take (its schema's enum: the liquids `use_bucket`
    * fills); none when the tool or property is unknown or has no enum.
    */
@@ -413,50 +419,6 @@ export interface BotRuntime {
 
 /** The part of a tool's JSON input schema that tells the values a property accepts. */
 const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ enum: z.array(z.string()).optional() })).optional() });
-
-const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
-
-const craftingRequirementsSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    error: z.string().optional(),
-    requirements: z.object({
-      plan: z.object({
-        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]),
-        missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
-        requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
-        carriedMaterials: z.array(z.object({ item: z.string(), count: z.number() })).default([]),
-        steps: z.array(z.object({ ingredients: z.array(z.object({ item: z.string() })).default([]) })).default([]),
-      }).optional(),
-    }).optional(),
-  }),
-});
-
-const smeltingRecipesSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    smelting: z.object({
-      items: z.array(z.object({ item: z.string(), recipes: z.array(z.object({ output: z.string(), count: z.number(), inputs: z.array(z.string()) })) })),
-      fuels: z.array(z.object({ item: z.string(), itemsSmelted: z.number() })),
-    }).optional(),
-  }),
-});
-
-const blockDropsSchema = z.object({
-  result: z.object({
-    drops: z.object({
-      items: z.array(z.object({
-        item: z.string(),
-        sources: z.array(z.object({ block: z.string(), chance: z.number(), planted: z.boolean(), seed: z.string().optional() })),
-        mobs: z.array(z.object({ mob: z.string(), chance: z.number(), hostile: z.boolean(), spawnsInDimension: z.boolean().optional(), loaded: z.number().optional() })).default([]),
-      })),
-      blocks: z.array(z.object({
-        block: z.string(),
-        drops: z.array(z.object({ item: z.string(), tool: z.string().optional() })),
-      })).default([]),
-    }).optional(),
-  }),
-});
 
 const blockKindSchema = z.object({
   tool: z.enum(["pickaxe", "shovel", "axe", "hoe"]).nullable(),
@@ -622,6 +584,12 @@ export class McpBotRuntime implements BotRuntime {
     const input = { operation: "set", expected_revision: revision, changes: { navigation: { report_open_sky: on } }, lifetime: { kind: "session" }, reason };
     const { result } = policyEditSchema.parse(await this.call("set_survival_policy", input, reason));
     return result.status === "succeeded";
+  }
+
+  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
+    const { result } = callOffFightSchema.parse(await this.call("call_off_fight", { player }, `Call off the fight with ${player}.`));
+    if (result.status !== "succeeded") throw new Error(result.error ?? `call_off_fight ${result.status}`);
+    return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
   }
 
   async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = []): Promise<CraftingNeeds> {

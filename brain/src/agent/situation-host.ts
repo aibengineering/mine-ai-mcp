@@ -145,11 +145,18 @@ export class SituationDecisions implements SituationHost {
     for (const hurt of this.hitsToRaise(hurts)) this.enqueue(hitSituation(hurt, this.host.relationLine(hurt.attacker)), snapshot);
   }
 
-  /** The hurts that raise now: a player's, one per attacker, none from an attacker already queued or deciding. */
+  /** The player the running step is fighting (`fight_player`), null when it fights nobody: that fight answers their hits itself. */
+  private fightTarget(): string | null {
+    const step = this.host.stack.at(-1)?.running?.step;
+    return step?.skill === "fight_player" ? step.player : null;
+  }
+
+  /** The hurts that raise now: a player's, one per attacker, none from an attacker already queued or deciding, nor from the one the running fight targets. */
   private hitsToRaise(hurts: readonly HurtBy[]): HurtBy[] {
     const picked: HurtBy[] = [];
+    const fighting = this.fightTarget();
     for (const hurt of hurts) {
-      if (hurt.kind === "thorns" || this.hitOpen(hurt.attacker) || picked.some((other) => same(other.attacker, hurt.attacker))) continue;
+      if (hurt.kind === "thorns" || (fighting !== null && same(fighting, hurt.attacker)) || this.hitOpen(hurt.attacker) || picked.some((other) => same(other.attacker, hurt.attacker))) continue;
       picked.push(hurt);
     }
     return picked;

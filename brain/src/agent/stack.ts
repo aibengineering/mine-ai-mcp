@@ -36,9 +36,17 @@ export function stopAll(stack: Work[]): void {
  * other players stay on the stack (review R18). Removes them from `stack` in place.
  */
 export function stopWorkOf(stack: Work[], speaker: string): void {
-  const name = speaker.toLowerCase();
-  const ends = ({ objective }: Work) => objective.requester === null || objective.requester.toLowerCase() === name;
+  const ends = endedBy(speaker);
   for (const work of stack.filter(ends)) work.step?.abort();
   const kept = stack.filter((work) => !ends(work));
   stack.splice(0, stack.length, ...kept);
+}
+
+/** Whether a "stop" from `speaker` ends this work: their orders and the character's own goals. */
+const endedBy = (speaker: string) => ({ objective }: Work): boolean => objective.requester === null || objective.requester.toLowerCase() === speaker.toLowerCase();
+
+/** The players the running `fight_player` steps are fighting in the work a "stop" from `speaker` ends, each once. */
+export function fightsEndedBy(stack: readonly Work[], speaker: string): string[] {
+  const players = stack.filter(endedBy(speaker)).flatMap((work) => (work.running?.step.skill === "fight_player" ? [work.running.step.player] : []));
+  return [...new Set(players)];
 }

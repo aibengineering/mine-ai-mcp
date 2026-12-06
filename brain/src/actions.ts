@@ -27,6 +27,21 @@ export const FARM_RANGE = 8;
 /** The runtime's limit for a centre and radius (src/actions/protect-region/contract.ts `MAX_REGION_RADIUS`). */
 const MAX_AREA_RADIUS = 31;
 
+/**
+ * The runtime's `fight_player` `stop_when` ranges (src/actions/fight-player/contract.ts): `target_farther_than` starts
+ * above one hit's knockback (a stone-sword hit pushed a player 1.99 blocks, `facts/survival-pvp.md`); health is 0-20 points.
+ */
+const FIGHT_FARTHER_MIN = 3;
+const FIGHT_FARTHER_MAX = 64;
+const FIGHT_SECONDS_MAX = 600;
+const stopWhen = z.strictObject({
+  target_farther_than: z.number().min(FIGHT_FARTHER_MIN).max(FIGHT_FARTHER_MAX).optional(),
+  my_health_at_most: z.number().min(0).max(20).optional(),
+  target_health_at_most: z.number().min(0).max(20).optional(),
+  hits_landed: z.number().int().min(1).optional(),
+  game_seconds: z.number().min(1).max(FIGHT_SECONDS_MAX).optional(),
+});
+
 /** The ids of the house templates the brain knows, read from the template files at load: a `build` step may name any of them. */
 const TEMPLATE_IDS = [...TEMPLATES.keys()] as [string, ...string[]];
 
@@ -137,6 +152,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
   z.strictObject({ skill: z.literal("list_houses"), family: z.string().trim().min(1).max(40) }),
+  z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
+  z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -162,7 +179,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "farm",
+  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "farm", "fight_player", "call_off_fight",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2. */
@@ -170,6 +187,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   follow_player: {}, go_to_player: {}, go_to: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true }, dig_shelter: { answersNight: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, farm: {},
+  fight_player: {}, call_off_fight: {},
 };
 
 /** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
@@ -224,6 +242,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
+    case "fight_player": return `{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (within 8 blocks: go_to_player first) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
+    case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
   }
 }
 
@@ -279,7 +299,15 @@ export function describeStep(step: Step): string {
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;
+    case "fight_player": return `fight ${step.player} until ${describeStops(step.stop_when)}`;
+    case "call_off_fight": return `call off the fight with ${step.player}`;
   }
+}
+
+/** The stops a fight step sets, as the field names with their numbers; the fight's own ends when it sets none. */
+function describeStops(stops: z.infer<typeof stopWhen> | undefined): string {
+  const set = Object.entries(stops ?? {});
+  return set.length === 0 ? "one of you dies, runs out of reach or you call it off" : `the first stop holds (${set.map(([name, value]) => `${name} ${String(value)}`).join(", ")})`;
 }
 
 /** ` with wall dirt, roof dirt` for the roles a build step gives other blocks; nothing without. */
