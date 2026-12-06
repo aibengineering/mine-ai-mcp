@@ -1,0 +1,54 @@
+template: ../../templates/flat-single-action.yaml
+
+name: pvp-off-refused
+tags: [acceptance, exclusive]
+description: >-
+  On a server with pvp off, fight_player against a player in reach ends as no_damage with the no-damage code, and nothing hurts
+  the target: its server health stays 16 and its client hears no hit (driver drivers/player-hit.ts, plan 2026-12-05-pvp-by-relationship-w1 T6b).
+
+server:
+  properties:
+    pvp: "false"
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/player-hit.ts
+
+setup:
+  - difficulty normal
+  - gamerule naturalRegeneration false
+
+tick: []
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 4 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+    inventory: []
+
+params:
+  actor: 0
+  target: 1
+  scene: pvp_off
+  watch_ticks: 2400
+
+goal:
+  kind: all
+  timeout: 240
+  # The no-damage fight makes no progress for about 600 ticks by design (T4: no damage in 600 game ticks): the default still
+  # guard (520) cancelled it at 26 s in the first runs (2026-12-06, 3/3 red). Longest still spans (game ticks, run 2026-12-06,
+  # n=3 each): 20 tps 604, 614, 626; 10 tps 607, 609, 610. 2 x 626 (the larger) rounded up to 20 = 1260.
+  stillTicks: 1260
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }
+    - { kind: health, who: Target, health: 16 }
