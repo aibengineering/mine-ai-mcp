@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
-import { SKILL_NAMES } from "./actions.ts";
+import { FIGHT_SKILL_NAMES, SKILL_NAMES } from "./actions.ts";
 import { ACTIVITIES, activityOf, SKILL_ACTIVITIES, type Activity, type ActivityFacts } from "./activities.ts";
 import { activityChances, availableActivities, drawTwo, type FeelingMultipliers } from "./activity-draw.ts";
 import type { Preferences } from "./persona.ts";
@@ -59,7 +59,8 @@ test("a persona's skills decide: build alone is building, collect_block the four
 });
 
 test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the skill is listed for", () => {
-  assert.deepEqual(Object.keys(SKILL_ACTIVITIES).sort(), [...SKILL_NAMES].sort());
+  // The map keeps the two fight skills though the work tier's menu leaves them out (plan 2026-12-05-pvp-by-relationship-w2-a1).
+  assert.deepEqual(Object.keys(SKILL_ACTIVITIES).sort(), [...SKILL_NAMES, ...FIGHT_SKILL_NAMES].sort());
   for (const activities of Object.values(SKILL_ACTIVITIES)) for (const activity of activities) assert.ok(ACTIVITIES.includes(activity));
   const facts: ActivityFacts = { tags: { oak_log: ["logs"], stone: ["mineable/pickaxe"], dirt: ["mineable/shovel"], short_grass: [] }, hostile: new Set(["zombie"]), foods: new Set(["bread"]) };
   const steps: Step[] = [

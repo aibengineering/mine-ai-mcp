@@ -100,7 +100,7 @@ test("every model call logs its budget", async () => {
   assert.deepEqual(calls[1]?.budget?.shrunk, []);
 });
 
-test("a hit event at its worst is sent within the work budget, its facts and fight-back option in the message", async () => {
+test("a hit event at its worst is sent within the work budget, its facts and carry-on option in the message, no fight back", async () => {
   // The measured floor (prompt-parts.test.ts) fits the budget, so the call's estimate stays within the table value.
   const { action, calls, mind } = mindOver();
   action.reply(done);
@@ -108,7 +108,8 @@ test("a hit event at its worst is sent within the work budget, its facts and fig
   assert.ok((calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY) <= PROMPT_BUDGET.work, `${calls[0]?.budget?.estimated} tokens`);
   const sent = action.requests[0]?.[1]?.content ?? "";
   assert.ok(sent.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is sent");
-  assert.ok(sent.includes(`fight back: {"skill":"fight_player","player":"Attackerxxxxxxxx"}`), "the fight-back option is sent");
+  assert.ok(sent.includes("carry on with"), "the carry-on option is sent");
+  assert.ok(!sent.includes("fight back"), "no fight-back option: the work tier's menu has no fight skill (plan 2026-12-05-pvp-by-relationship-w2-a1)");
 });
 
 test("repair rounds resend the fitted text", async () => {

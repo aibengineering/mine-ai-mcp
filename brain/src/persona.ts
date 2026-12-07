@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { SKILL_NAMES, type SkillName } from "./actions.ts";
+import { FIGHT_SKILL_NAMES, SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 
 /** How an agent relates to players by default (ADR-005: later a per-relation value, one global stance for now). */
@@ -69,8 +69,8 @@ export const personaSchema = z.strictObject({
   authority: z.array(z.string().min(1).max(16)).min(1).default(["*"]),
   /** The character's own long-term goal, worked on when nobody gives it an order; none = it waits for orders. */
   goal: z.string().trim().min(1).max(600).optional(),
-  /** Skills this character's body can use at all; default: the whole catalog. */
-  skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
+  /** Skills this character's body can use at all; default: the whole menu (SKILL_NAMES). The fight skills are named here only by a persona that may fight. */
+  skills: z.array(z.enum([...SKILL_NAMES, ...FIGHT_SKILL_NAMES] as const)).min(1).optional(),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     signLineChars: z.number().int().min(5).max(45).default(15),

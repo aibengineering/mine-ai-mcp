@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { skillUsage } from "./actions.ts";
+import { FIGHT_SKILL_NAMES, SKILL_NAMES, skillUsage, type SkillName } from "./actions.ts";
 import { BOLDNESS } from "./persona.ts";
 import { hitSituation } from "./prompt-fixtures.ts";
 import { situationEventPart } from "./prompt-parts.ts";
@@ -13,6 +13,8 @@ const CONDITIONED_ON_RELATION = /\bif\b[^.]*\b(score|enemy|friend|dislike|like)\
 
 const attacker = "Attacker".padEnd(16, "x");
 const near = ["zombie", "skeleton"];
+// The guard compares the fight-back option, so its menu must hold the fight skills (the default menu does not).
+const WITH_FIGHT: SkillName[] = [...SKILL_NAMES, ...FIGHT_SKILL_NAMES];
 
 test("the fight usage lines state no condition on a score or a relation word", () => {
   for (const skill of ["fight_player", "call_off_fight"] as const) {
@@ -30,8 +32,9 @@ test("a friend, a neutral and an enemy get the same hit options at every boldnes
   const scoring = testScoring();
   const relationOf = (score: number) => describeRelation(newRelation(attacker, 0, score), attacker, 0, scoring);
   for (const boldness of BOLDNESS) {
-    const [friend, neutral, enemy] = [60, 0, -60].map((score) => hitSituation(attacker, relationOf(score), near, boldness));
+    const [friend, neutral, enemy] = [60, 0, -60].map((score) => hitSituation(attacker, relationOf(score), near, boldness, WITH_FIGHT));
     assert.equal(new Set([friend, neutral, enemy].map((situation) => JSON.stringify(situation!.view.facts))).size, 3, `${boldness}: three relation lines`);
+    assert.ok(friend!.view.options.some((option) => option.label === "fight back"), `${boldness}: the guard's menu offers fight back`);
     for (const situation of [neutral, enemy]) {
       assert.deepEqual(situation!.view.options, friend!.view.options, boldness);
       assert.equal(situationEventPart(situation!).render(1), situationEventPart(friend!).render(1), `${boldness}: the event part without its facts`);
