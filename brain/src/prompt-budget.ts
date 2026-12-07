@@ -33,7 +33,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 8170 for the facts a hit keeps at the shrink floor (who hit, the hostiles beside, the whole relation line): the hit
   // worst floor with the relation line at the store's caps measured 8017 against 6930 (7080 less 150 reserved), the excess
   // 1087 rounded up to 1090 (plan 2026-12-05-pvp-by-relationship-w2-a2 T3b).
-  work: 8170,
+  // 8380 for the two fight usage lines back on the default menu, with a hit's fight-back option: the hit worst floor
+  // measured 8228 against 8020 (8170 less 150 reserved), the excess 208 rounded up to 210
+  // (plan 2026-12-05-pvp-by-relationship-w2-a2 T3a).
+  work: 8380,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
   // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,

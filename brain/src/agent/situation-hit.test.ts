@@ -2,15 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FIGHT_SKILL_NAMES, SKILL_NAMES, type SkillName } from "../actions.ts";
+import { FIGHT_SKILL_NAMES, SKILL_NAMES, skillUsage } from "../actions.ts";
 import type { KnownPlace } from "../mind.ts";
 import { workSystemPrompt } from "../llm-mind.ts";
 import { snapshotWith, workP50 } from "../prompt-fixtures.ts";
 import { situationEventPart } from "../prompt-parts.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { testPersona, type FakeRuntime } from "../testing.ts";
+import type { FakeRuntime } from "../testing.ts";
 import { situationView, type SituationViewInput } from "./situation-options.ts";
-import { reaches, setup, FETCH, CARRY, ordinary } from "./situation-fixtures.test.ts";
+import { reaches, setup, FETCH, CARRY, HOME, ordinary } from "./situation-fixtures.test.ts";
 import type { HitFact, SituationInfo } from "./situations.ts";
 import { newWork } from "./work.ts";
 
@@ -29,10 +29,6 @@ const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
 const hitInfo = (hit: Partial<HitFact> = {}): SituationInfo => ({
   kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, ...hit },
 });
-/** The default skills plus the two fight skills (off the work tier's menu since plan 2026-12-05-pvp-by-relationship-w2-a1). */
-const WITH_FIGHT: SkillName[] = [...SKILL_NAMES, ...FIGHT_SKILL_NAMES];
-/** A character that may fight: the fight step is accepted from it, as the menu no longer offers it by default. */
-const fighter = () => testPersona({ skills: WITH_FIGHT });
 const viewOf = (info: SituationInfo, facts: Partial<BotSnapshot> = {}, input: Partial<SituationViewInput> = {}) => situationView({
   info, snapshot: snapshot(facts), places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null,
   deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 2_000, ...input,
@@ -70,7 +66,7 @@ test("a hit's facts name who hit, how, the hostiles beside, the health and the f
 
 test("a hit cut to the shrink floor still names who hit, how, the hostiles beside, the relation and the fight-back step", () => {
   const info = hitInfo({ near: ["zombie"], relation: "You and Bob: -60, you count Bob an enemy." });
-  const view = viewOf(info, { health: 17, foes: ["Bob"] }, { skills: WITH_FIGHT });
+  const view = viewOf(info, { health: 17, foes: ["Bob"] });
   const floor = situationEventPart({ info, view, objective: null, running: null, deciding: true }).render(1);
   assert.ok(floor.includes("\n- Facts: Bob hit you (player_attack); a zombie was beside you; You and Bob: -60, you count Bob an enemy.\n- Weigh: "), floor);
   assert.ok(floor.includes('fight back: {"skill":"fight_player","player":"Bob"}'), floor);
@@ -86,19 +82,20 @@ test("a hit offers the same options to a friend's and a rival's relation, and no
 
 test("fight back is the one option a hit adds: the step fights the attacker, whatever the relation, and a character without the skill is offered carry on only", () => {
   for (const relation of [null, "You and Bob: 80, friendly.", "You and Bob: -60, hostile."]) {
-    const view = viewOf(hitInfo({ relation }), {}, { skills: WITH_FIGHT });
+    const view = viewOf(hitInfo({ relation }));
     assert.deepEqual(view.options.map(({ label }) => label), ["go back to your own goals", "fight back"]);
     assert.equal(view.options[1]?.form, '{"skill":"fight_player","player":"Bob"}', "the model's answer is its own full step: it may add stop_when");
   }
-  assert.equal(viewOf(hitInfo({ attacker: "Carl_9" }), {}, { skills: WITH_FIGHT }).options[1]?.form, '{"skill":"fight_player","player":"Carl_9"}');
-  const without = viewOf(hitInfo(), {}, { skills: SKILL_NAMES });
+  assert.equal(viewOf(hitInfo({ attacker: "Carl_9" })).options[1]?.form, '{"skill":"fight_player","player":"Carl_9"}');
+  const without = viewOf(hitInfo(), {}, { skills: SKILL_NAMES.filter((skill) => skill !== "fight_player") });
   assert.deepEqual(without.options.map(({ label }) => label), ["go back to your own goals"]);
 });
 
-test("the work tier offers no fight skill by default: its prompt names neither", () => {
-  // Plan 2026-12-05-pvp-by-relationship-w2-a1 R1: the bench gates failed with the skills on the menu (gemma4:12b).
-  // A hit's carry-on-only options on the default menu are the `without` case of the test above.
-  assert.doesNotMatch(workSystemPrompt(workP50().persona, false), /fight_player|call_off_fight/u);
+test("the work tier offers both fight skills by default: its prompt holds both usage lines", () => {
+  const { persona } = workP50();
+  assert.equal(persona.skills, undefined, "the default menu, not a persona's own list");
+  const prompt = workSystemPrompt(persona, false);
+  for (const skill of FIGHT_SKILL_NAMES) assert.ok(prompt.includes(skillUsage(skill, "medieval")), skill);
 });
 
 test("the model is sent the hit's facts: who, how, the hostiles beside, health, the fight and the attacker's relation line", async () => {
@@ -167,7 +164,7 @@ const FIGHT_BOB = { step: { skill: "fight_player" as const, player: "Bob" } };
 test("a hit by the player the running fight step targets raises nothing; a hit by a third player during that fight raises one", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const h = setup(clock, { persona: fighter() });
+  const h = setup(clock);
   h.runtime.durations.fight_player = 100_000;
   ordinary(h);
   h.action.reply(FIGHT_BOB, CARRY);
@@ -184,21 +181,32 @@ test("a hit by the player the running fight step targets raises nothing; a hit b
   } finally { await h.stop(); }
 });
 
-test("a fight back answer pushes the fight step and stops the running step at a safe point", async () => {
+test("a fight back answer pushes the fight step and stops the running step at a safe point; once the fight ends, the step after it runs", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const h = setup(clock, { persona: fighter() });
-  h.runtime.durations.fight_player = 100_000;
+  const h = setup(clock);
   ordinary(h);
-  h.action.reply(FETCH, FIGHT_BOB);
+  // The fight runs for 50 status reads, long enough to be seen running, then settles with the evidence the runtime sends
+  // for every fight that began (`fight-player.ts` `settleFight`; a fight with no stop that loses its target succeeds).
+  // The reply after it is a walk, a tool no earlier step used.
+  h.runtime.durations.fight_player = 50;
+  h.runtime.fightEvidence = {
+    target: "Bob", outcome: "target_lost", met: null, hitsLanded: 2, hitsTaken: 1, swings: 3, targetDistance: null, targetHealth: 11, health: 15, marked: true,
+    reason: "Bob is no longer loaded near you (they left, logged out or went out of range)",
+  };
+  h.action.reply(FETCH, FIGHT_BOB, HOME);
+  const tools = () => h.runtime.submitted.map((call) => call.tool);
   try {
     await h.start();
-    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    await reaches(clock, () => tools().includes("collect_block"));
     h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
-    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "fight_player"));
+    await reaches(clock, () => tools().includes("fight_player"));
     assert.ok(h.runtime.cancelled.length >= 1, "the running step was stopped once the bot stood safe");
     assert.deepEqual(h.runtime.submitted.find((call) => call.tool === "fight_player")?.input, { player: "Bob" });
     assert.equal(h.stack.some((work) => work.situation?.info.kind === "hit"), true, "the fight runs as the hit's own work");
+    await reaches(clock, () => tools().includes("navigate"));
+    assert.ok(tools().indexOf("fight_player") < tools().indexOf("navigate"), tools().join(", "));
+    assert.match(sent(h), /fought Bob: hits landed 2, taken 1; your health 15, Bob's health 11; Bob stays marked/u, "the model reads how the fight ended");
   } finally { await h.stop(); }
 });
 

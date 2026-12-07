@@ -1,5 +1,5 @@
 // Test inputs of the brain's prompts at measured sizes: the median fixtures (golden texts) and the worst case per tier.
-import { SKILL_NAMES, type SkillName } from "./actions.ts";
+import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { HitFact, SituationInfo } from "./agent/situations.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
@@ -293,20 +293,14 @@ function hitWorstSituation(): NonNullable<WorkInput["situation"]> {
  * A hit event (spec D7) by `attacker` with the relation line `relationLine` (null: no relations), `near` hostiles beside
  * the bot, the bot fighting the attacker at 2.7 health, and the running order of the worst case as its objective.
  */
-export function hitSituation(
-  attacker: string,
-  relationLine: string | null,
-  near: readonly string[],
-  boldness: Boldness = "bold",
-  skills: readonly SkillName[] = SKILL_NAMES,
-): NonNullable<WorkInput["situation"]> {
+export function hitSituation(attacker: string, relationLine: string | null, near: readonly string[], boldness: Boldness = "bold"): NonNullable<WorkInput["situation"]> {
   const hit: HitFact = { attacker, direct: "long_projectile_name".padEnd(30, "x"), kind: "arrow", near: [...near], relation: relationLine };
   const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit };
   const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, health: 2.7, foes: [attacker] };
   // The running order is long, so the carry-on option names its 120-character cut (the longest label it can have).
   const objective: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Player4", purpose: null };
   const view = situationView({
-    info, snapshot, places: [], objective, pushed: false, skills, boldness, ordinary: objective,
+    info, snapshot, places: [], objective, pushed: false, skills: SKILL_NAMES, boldness, ordinary: objective,
     deaths: { total: 2, atNight: 1 }, night: false, timeOfDay: 12_100,
   });
   return { info, view, objective, running: "get_items", deciding: true };

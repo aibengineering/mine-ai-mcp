@@ -9,7 +9,7 @@ test("every skill has a traits entry and only eat, equip, sleep and dig_shelter 
   // Read through the namespace so a missing export fails this assertion, not the module load.
   const traits = (actions as { SKILL_TRAITS?: Traits }).SKILL_TRAITS;
   assert.ok(traits, "actions.ts exports SKILL_TRAITS");
-  assert.deepEqual(Object.keys(traits).sort(), [...actions.SKILL_NAMES, ...actions.FIGHT_SKILL_NAMES].sort());
+  assert.deepEqual(Object.keys(traits).sort(), [...actions.SKILL_NAMES].sort());
   const carrying = Object.entries(traits)
     .filter(([, entry]) => Object.keys(entry).length > 0)
     .map(([skill, entry]) => [skill, entry])

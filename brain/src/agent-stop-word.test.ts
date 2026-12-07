@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clockUntil } from "./agent/agent-fixtures.test.ts";
 import { Agent, type AgentOptions } from "./agent.ts";
-import { FIGHT_SKILL_NAMES, SKILL_NAMES, type SkillName } from "./actions.ts";
 import { INSTANT_TYPING } from "./body.ts";
 import type { BrainEvent } from "./brain-log.ts";
 import { ConversationBudget } from "./conversation/controller.ts";
@@ -277,8 +276,6 @@ clockTest("a speaker whose budget is empty stops the order at once during a floo
   assert.ok(built.logs.some((line) => line.includes("stopped at once (2 earlier lines dropped)")), built.logs.join("\n"));
 });
 
-/** The default skills plus the two fight skills (not on the work tier's menu since plan 2026-12-05-pvp-by-relationship-w2-a1): the fight tests' persona. */
-const WITH_FIGHT: SkillName[] = [...SKILL_NAMES, ...FIGHT_SKILL_NAMES];
 const FIGHT_STEP = { step: { skill: "fight_player", player: "Zed" } };
 const fightsRunning = (built: ReturnType<typeof stopAgent>) => built.runtime.submitted.filter((call) => call.tool === "fight_player").length;
 
@@ -292,7 +289,7 @@ async function takeFightOrder(built: ReturnType<typeof stopAgent>, speaker: stri
 }
 
 clockTest("a stop word during a fight step calls the fight off once, for its player, and stops the step (plan pvp-by-relationship-w2 T1, O3)", async (t, clock) => {
-  const built = stopAgent(t, clock, { skills: WITH_FIGHT });
+  const built = stopAgent(t, clock);
   await takeFightOrder(built, "Steve");
   built.chat.reply(STOP_REPLY);
   built.runtime.inbox.push(whisper("Steve", "stop"));
@@ -305,7 +302,7 @@ clockTest("a stop word during a fight step calls the fight off once, for its pla
 });
 
 clockTest("a stop word whose call-off fails still stops the fight step, with one log line", async (t, clock) => {
-  const built = stopAgent(t, clock, { skills: WITH_FIGHT });
+  const built = stopAgent(t, clock);
   await takeFightOrder(built, "Steve");
   built.runtime.callOffFails = "the body is down";
   built.chat.reply(STOP_REPLY);
@@ -317,7 +314,7 @@ clockTest("a stop word whose call-off fails still stops the fight step, with one
 });
 
 clockTest("a stop word whose call-off never answers does not hold the stop: the fight step is cancelled at once", async (t, clock) => {
-  const built = stopAgent(t, clock, { skills: WITH_FIGHT });
+  const built = stopAgent(t, clock);
   await takeFightOrder(built, "Steve");
   built.runtime.callOffHangs = true;
   built.chat.reply(STOP_REPLY);
@@ -338,7 +335,7 @@ clockTest("a stop word with no fight running calls nothing off", async (t, clock
 });
 
 clockTest("a stop word from another player, who ordered nothing, leaves Steve's fight and its mark alone", async (t, clock) => {
-  const built = stopAgent(t, clock, { skills: WITH_FIGHT });
+  const built = stopAgent(t, clock);
   await takeFightOrder(built, "Steve");
   built.chat.reply(IGNORE_REPLY);
   built.runtime.inbox.push(say("Alex", "Ayla, stop"));
@@ -348,7 +345,7 @@ clockTest("a stop word from another player, who ordered nothing, leaves Steve's 
 });
 
 clockTest("a new order that stops a fight (a stop with a request) calls nothing off: only the stop word does", async (t, clock) => {
-  const built = stopAgent(t, clock, { skills: WITH_FIGHT });
+  const built = stopAgent(t, clock);
   await takeFightOrder(built, "Steve");
   built.chat.reply({ spoken_to: ["Ayla"], say: "Right.", route: "stop", request: "collect 2 dirt" });
   built.action.reply(LONG_STEP);

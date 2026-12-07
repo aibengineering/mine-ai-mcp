@@ -64,9 +64,9 @@ test("the worst case of every tier fits its budget with the room still reserved"
 });
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
-  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a2 T3b step 4, default menu without the fight skills): the hit worst
-  // floor is 8017 estimated tokens against the allowance 8020 (PROMPT_BUDGET.work 8170 less 150 reserved); the respawn
-  // worst floor is 6737. At the floor the hit's facts are cut to the kept ones.
+  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a2 T3a step 2, default menu with the fight skills): the hit worst
+  // floor is 8228 estimated tokens against the allowance 8230 (PROMPT_BUDGET.work 8380 less 150 reserved); the respawn
+  // worst floor is 6928, the goal worst 5997 against 6000. At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
@@ -342,7 +342,7 @@ test("a hit at level 1 keeps who hit, the hostiles beside and the relation line;
   const event = '- Event: Bob hit you. Running now: get_items for "gather the iron".';
   const rest = [
     "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; your own goal",
-    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}. Any other answer stops the running step at a safe place first.',
+    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first.',
   ];
   const part = situationEventPart(bobHit());
   assert.equal(part.render(0), [event, "- Facts: Bob hit you (player_attack); a zombie was beside you; your health 17/20; You and Bob: 40, you like Bob.; you are fighting: Bob", ...rest].join("\n"));

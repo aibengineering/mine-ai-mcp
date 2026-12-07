@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FIGHT_SKILL_NAMES, SKILL_NAMES, skillUsage, type SkillName } from "./actions.ts";
+import { skillUsage } from "./actions.ts";
 import { BOLDNESS } from "./persona.ts";
 import { hitSituation } from "./prompt-fixtures.ts";
 import { situationEventPart } from "./prompt-parts.ts";
@@ -13,8 +13,6 @@ const CONDITIONED_ON_RELATION = /\bif\b[^.]*\b(score|enemy|friend|dislike|like)\
 
 const attacker = "Attacker".padEnd(16, "x");
 const near = ["zombie", "skeleton"];
-// The guard compares the fight-back option, so its menu must hold the fight skills (the default menu does not).
-const WITH_FIGHT: SkillName[] = [...SKILL_NAMES, ...FIGHT_SKILL_NAMES];
 
 test("the fight usage lines state no condition on a score or a relation word", () => {
   for (const skill of ["fight_player", "call_off_fight"] as const) {
@@ -34,7 +32,7 @@ test("a friend, a neutral and an enemy get the same hit options at every boldnes
   for (const boldness of BOLDNESS) {
     const cases = [60, 0, -60].map((score) => {
       const line = relationOf(score);
-      return { line, situation: hitSituation(attacker, line, near, boldness, WITH_FIGHT) };
+      return { line, situation: hitSituation(attacker, line, near, boldness) };
     });
     assert.equal(new Set(cases.map(({ line }) => line)).size, 3, `${boldness}: three relation lines`);
     // What is left of each once its relation line is taken out: the same for all three, at both shrink levels.
