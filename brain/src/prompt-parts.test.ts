@@ -7,7 +7,7 @@ import { ACTIVITIES } from "./activities.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -61,6 +61,18 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
     if (tier !== "narrate") assert.match(fitted.text, /Places claimed by signs/u, `${tier}: the 200 full claims keep their line`);
   }
+});
+
+test("the worst hit event fits the work budget with the room reserved; its event, Weigh line and both options stay whole", () => {
+  // Measured (plan 2026-12-05-pvp-by-relationship-w2 T3 step 1): the hit worst floor is 6847 estimated tokens against the
+  // allowance 6930 (7080 less 150 reserved), so PROMPT_BUDGET.work stays; the respawn worst floor is 6928. At the worst
+  // case the facts line is the first cut of the event (as the respawn's is); the event line, Weigh and options are kept.
+  const input = workHitWorst();
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work - reservedTokens("work"), 3.4);
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is kept");
+  assert.ok(fitted.text.includes("- Weigh: "), "the Weigh line is kept");
+  for (const option of input.situation!.view.options) assert.ok(fitted.text.includes(`${option.label}: ${option.form}`), option.label);
 });
 
 test("the work system prompt never names ignore_claims", () => {

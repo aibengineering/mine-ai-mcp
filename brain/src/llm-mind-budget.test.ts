@@ -5,7 +5,7 @@ import { chatParts, chatSystemPrompt, LlmMind, workSystemPrompt } from "./llm-mi
 import { fitPrompt, PROMPT_BUDGET } from "./prompt-budget.ts";
 
 import { SHRINK_ORDER, workParts } from "./prompt-parts.ts";
-import { chatP50, goalP50, narrateWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { chatP50, goalP50, narrateWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { ScriptedModel } from "./testing.ts";
 
 const signal = new AbortController().signal;
@@ -98,6 +98,17 @@ test("every model call logs its budget", async () => {
   }
   assert.ok((calls[0]?.budget?.shrunk.length ?? 0) > 0, "the worst work prompt names what shrank");
   assert.deepEqual(calls[1]?.budget?.shrunk, []);
+});
+
+test("a hit event at its worst is sent within the work budget, its facts and fight-back option in the message", async () => {
+  // The measured floor (prompt-parts.test.ts) fits the budget, so the call's estimate stays within the table value.
+  const { action, calls, mind } = mindOver();
+  action.reply(done);
+  await mind.next(workHitWorst(), signal);
+  assert.ok((calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY) <= PROMPT_BUDGET.work, `${calls[0]?.budget?.estimated} tokens`);
+  const sent = action.requests[0]?.[1]?.content ?? "";
+  assert.ok(sent.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is sent");
+  assert.ok(sent.includes(`fight back: {"skill":"fight_player","player":"Attackerxxxxxxxx"}`), "the fight-back option is sent");
 });
 
 test("repair rounds resend the fitted text", async () => {
