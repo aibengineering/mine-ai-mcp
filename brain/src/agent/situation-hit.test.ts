@@ -6,6 +6,7 @@ import { FIGHT_SKILL_NAMES, SKILL_NAMES, type SkillName } from "../actions.ts";
 import type { KnownPlace } from "../mind.ts";
 import { workSystemPrompt } from "../llm-mind.ts";
 import { snapshotWith, workP50 } from "../prompt-fixtures.ts";
+import { situationEventPart } from "../prompt-parts.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { testPersona, type FakeRuntime } from "../testing.ts";
 import { situationView, type SituationViewInput } from "./situation-options.ts";
@@ -65,6 +66,14 @@ test("a hit's facts name who hit, how, the hostiles beside, the health and the f
     [{ kind: null, near: [] }, {}, ["Bob hit you (unknown)", "your health 20/20"]],
   ];
   for (const [hit, facts, expected] of cases) assert.deepEqual(viewOf(hitInfo(hit), facts).facts, expected);
+});
+
+test("a hit cut to the shrink floor still names who hit, how, the hostiles beside, the relation and the fight-back step", () => {
+  const info = hitInfo({ near: ["zombie"], relation: "You and Bob: -60, you count Bob an enemy." });
+  const view = viewOf(info, { health: 17, foes: ["Bob"] }, { skills: WITH_FIGHT });
+  const floor = situationEventPart({ info, view, objective: null, running: null, deciding: true }).render(1);
+  assert.ok(floor.includes("\n- Facts: Bob hit you (player_attack); a zombie was beside you; You and Bob: -60, you count Bob an enemy.\n- Weigh: "), floor);
+  assert.ok(floor.includes('fight back: {"skill":"fight_player","player":"Bob"}'), floor);
 });
 
 test("a hit offers the same options to a friend's and a rival's relation, and none of the night ones", () => {

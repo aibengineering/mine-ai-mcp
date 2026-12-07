@@ -38,6 +38,8 @@ export interface SituationOption {
 
 export interface SituationView {
   readonly facts: readonly string[];
+  /** The facts the shrink floor keeps: for a hit, who hit and how, the hostiles beside and the relation line; empty for other kinds. */
+  readonly kept: readonly string[];
   /** Exactly three: boldness, gear, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
@@ -201,28 +203,37 @@ function besideList(near: readonly string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join("");
 }
 
-/** The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the bot is in. */
-export function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): string[] {
-  if (hit === undefined) return [];
-  const facts = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
-  if (hit.near.length > 0) facts.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
-  facts.push(`your health ${Number(snapshot.health.toFixed(1))}/20`);
-  if (hit.relation !== null) facts.push(hit.relation);
-  if (snapshot.foes !== undefined && snapshot.foes.length > 0) facts.push(`you are fighting: ${snapshot.foes.join(", ")}`);
-  return facts;
+/**
+ * The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the
+ * bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how, the hostiles beside and the relation.
+ */
+function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): Pick<SituationView, "facts" | "kept"> {
+  if (hit === undefined) return { facts: [], kept: [] };
+  const attack = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
+  if (hit.near.length > 0) attack.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
+  const health = `your health ${Number(snapshot.health.toFixed(1))}/20`;
+  const relation = hit.relation === null ? [] : [hit.relation];
+  const fighting = snapshot.foes !== undefined && snapshot.foes.length > 0 ? [`you are fighting: ${snapshot.foes.join(", ")}`] : [];
+  return { facts: [...attack, health, ...relation, ...fighting], kept: [...attack, ...relation] };
 }
 
-/** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
-export function situationView(input: SituationViewInput): SituationView {
+/** The facts of a night, respawn or low-health event: the home, the deaths, and what its kind adds. */
+function eventFacts(input: SituationViewInput): string[] {
   const { info, snapshot, deaths, night, timeOfDay } = input;
-  const facts = info.kind === "hit" ? hitFacts(info.hit, snapshot) : [
+  return [
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(info.kind === "low_health" ? hungerFacts(snapshot.food) : []),
     ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
+}
+
+/** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
+export function situationView(input: SituationViewInput): SituationView {
+  const { info, snapshot } = input;
+  const { facts, kept } = info.kind === "hit" ? hitFacts(info.hit, snapshot) : { facts: eventFacts(input), kept: [] };
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), whoseWork(input.ordinary)];
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  return { facts, weigh, ...options(input, hearing) };
+  return { facts, kept, weigh, ...options(input, hearing) };
 }

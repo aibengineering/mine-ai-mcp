@@ -312,16 +312,20 @@ function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): strin
 
 /**
  * The situation event of the work tier (spec D5): its cause and what runs or is set aside, its facts, its `Weigh` line
- * and the options as bare forms. Level 1 drops the facts line (the shrink keeps the `Weigh` line and every form).
+ * and the options as bare forms. Level 1 cuts the facts line to the view's kept facts, or drops it when it keeps none
+ * (the shrink keeps the `Weigh` line and every form).
  */
 export function situationEventPart(situation: NonNullable<WorkInput["situation"]>): PromptPart {
+  const { view } = situation;
   const render = (level: number): string => {
+    const facts = level === 0 ? view.facts : view.kept;
     const lines = [eventLine(situation)];
-    if (level === 0 && situation.view.facts.length > 0) lines.push(`- Facts: ${situation.view.facts.join("; ")}`);
-    lines.push(`- Weigh: ${situation.view.weigh.join("; ")}`, eventOptionsLine(situation));
+    if (facts.length > 0) lines.push(`- Facts: ${facts.join("; ")}`);
+    lines.push(`- Weigh: ${view.weigh.join("; ")}`, eventOptionsLine(situation));
     return lines.join("\n");
   };
-  return { key: "situation-event", render, maxLevel: 1, label: () => "situation-event: facts line dropped", before: "\n" };
+  const label = () => (view.kept.length > 0 ? "situation-event: facts cut to the kept ones" : "situation-event: facts line dropped");
+  return { key: "situation-event", render, maxLevel: 1, label, before: "\n" };
 }
 
 /** The work tier's user message as parts, in the order it has always had them. */

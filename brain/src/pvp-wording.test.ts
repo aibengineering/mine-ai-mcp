@@ -32,12 +32,25 @@ test("a friend, a neutral and an enemy get the same hit options at every boldnes
   const scoring = testScoring();
   const relationOf = (score: number) => describeRelation(newRelation(attacker, 0, score), attacker, 0, scoring);
   for (const boldness of BOLDNESS) {
-    const [friend, neutral, enemy] = [60, 0, -60].map((score) => hitSituation(attacker, relationOf(score), near, boldness, WITH_FIGHT));
-    assert.equal(new Set([friend, neutral, enemy].map((situation) => JSON.stringify(situation!.view.facts))).size, 3, `${boldness}: three relation lines`);
-    assert.ok(friend!.view.options.some((option) => option.label === "fight back"), `${boldness}: the guard's menu offers fight back`);
-    for (const situation of [neutral, enemy]) {
-      assert.deepEqual(situation!.view.options, friend!.view.options, boldness);
-      assert.equal(situationEventPart(situation!).render(1), situationEventPart(friend!).render(1), `${boldness}: the event part without its facts`);
-    }
+    const cases = [60, 0, -60].map((score) => {
+      const line = relationOf(score);
+      return { line, situation: hitSituation(attacker, line, near, boldness, WITH_FIGHT) };
+    });
+    assert.equal(new Set(cases.map(({ line }) => line)).size, 3, `${boldness}: three relation lines`);
+    // What is left of each once its relation line is taken out: the same for all three, at both shrink levels.
+    const [friend, neutral, enemy] = cases.map(({ line, situation }) => {
+      const { facts, kept, options } = situation.view;
+      assert.ok(facts.includes(line) && kept.includes(line), `${boldness}: the relation line is a fact at both levels`);
+      const part = situationEventPart(situation);
+      return {
+        facts: facts.filter((fact) => fact !== line),
+        kept: kept.filter((fact) => fact !== line),
+        options,
+        rendered: [0, 1].map((level) => part.render(level).replace(line, "<relation>")),
+      };
+    });
+    assert.ok(friend!.options.some((option) => option.label === "fight back"), `${boldness}: the guard's menu offers fight back`);
+    assert.deepEqual(neutral, friend, boldness);
+    assert.deepEqual(enemy, friend, boldness);
   }
 });

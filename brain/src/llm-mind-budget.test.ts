@@ -104,10 +104,13 @@ test("a hit event at its worst is sent within the work budget, its facts and car
   // The measured floor (prompt-parts.test.ts) fits the budget, so the call's estimate stays within the table value.
   const { action, calls, mind } = mindOver();
   action.reply(done);
-  await mind.next(workHitWorst(), signal);
+  const input = workHitWorst();
+  await mind.next(input, signal);
   assert.ok((calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY) <= PROMPT_BUDGET.work, `${calls[0]?.budget?.estimated} tokens`);
   const sent = action.requests[0]?.[1]?.content ?? "";
   assert.ok(sent.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is sent");
+  // The relation line is the last kept fact; the facts the model weighs go with it even in a prompt cut to the floor.
+  assert.ok(sent.includes(input.situation!.view.kept.at(-1)!), "the attacker's relation line is sent");
   assert.ok(sent.includes("carry on with"), "the carry-on option is sent");
   assert.ok(!sent.includes("fight back"), "no fight-back option: the work tier's menu has no fight skill (plan 2026-12-05-pvp-by-relationship-w2-a1)");
 });
