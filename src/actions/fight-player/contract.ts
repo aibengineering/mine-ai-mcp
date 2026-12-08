@@ -16,7 +16,7 @@ export const FIGHT_PLAYER_DESCRIPTION =
   `The health floor comes first: below combat engage_min_health (default ${DEFAULT_COMBAT_POLICY.engage_min_health}; the current value is in survivalPolicy of any reply, and set_survival_policy changes it) ` +
   "the controller recovers before it swings, so my_health_at_most under the floor ends the fight only as too_hurt. " +
   "stop_when fields are all optional and the fight ends at the first that holds (goal_met, with met naming it): " +
-  "target_farther_than (blocks; they ran or were knocked back: a player who logs out or leaves ends the fight as target_lost), my_health_at_most, target_health_at_most (their health as you see it), " +
+  "target_farther_than (blocks; they got away from you: ran or were moved there, not the knockback of a hit or your walk up at the start; a player who logs out or leaves ends the fight as target_lost), my_health_at_most, target_health_at_most (their health as you see it), " +
   "hits_landed (server-confirmed hits you landed on them during this fight), game_seconds (world time, 20 ticks a second at any server speed). " +
   "With no stop_when the fight goes on until they die, are lost, you die, the health floor or policy blocks it, or no hit does damage: death stays possible. " +
   "The result names how it ended (outcome), hits landed and taken, swings, both healths and whether the mark stays; a fight that ends any way except called_off keeps the mark. " +
@@ -24,7 +24,7 @@ export const FIGHT_PLAYER_DESCRIPTION =
 
 /**
  * `target_farther_than` starts above one hit's knockback: a stone-sword hit pushed a player 1.99 blocks in 10 ticks (contract
- * check `player-hits-seen`, `facts/survival-pvp.md`), so a lower bound would end a fight on its own first hit.
+ * check `player-hits-seen`, `facts/survival-pvp.md`). The gap a hit's own knockback opens is no longer read (`fight-watch.ts`).
  */
 export const TARGET_FARTHER_THAN_MIN_BLOCKS = 3;
 const TARGET_FARTHER_THAN_MAX_BLOCKS = 64;
@@ -36,7 +36,7 @@ export const stopWhenSchema = z.strictObject({
     .min(TARGET_FARTHER_THAN_MIN_BLOCKS)
     .max(TARGET_FARTHER_THAN_MAX_BLOCKS)
     .optional()
-    .describe(`Blocks: the fight ends once the player is farther than this from you (${TARGET_FARTHER_THAN_MIN_BLOCKS} to ${TARGET_FARTHER_THAN_MAX_BLOCKS}; a hit alone knocks them about 2).`),
+    .describe(`Blocks: the fight ends once the player got farther than this from you (${TARGET_FARTHER_THAN_MIN_BLOCKS} to ${TARGET_FARTHER_THAN_MAX_BLOCKS}). A hit's knockback does not count, nor a player you can still reach.`),
   my_health_at_most: z.number().min(0).max(20).optional().describe("Your health points: the fight ends once your health is at or under this. Under engage_min_health the fight ends as too_hurt first."),
   target_health_at_most: z.number().min(0).max(20).optional().describe("Their health points as you see them: the fight ends once it is at or under this."),
   hits_landed: z.number().int().min(1).optional().describe("Hits you landed on them during this fight, confirmed by the server."),

@@ -1,6 +1,7 @@
 // `fight_player` over the real combat controller on the shared fake bot: what the scripted-engage tests in fight-player.test.ts assume of it.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Vec3 } from "vec3";
 import { ActionRunner } from "../../session/action-runner.js";
 import { stubAction } from "../../session/action-runner-fixtures.test.js";
 import { unexpectedEngage } from "../../test-support/combat.js";
@@ -9,7 +10,8 @@ import { parseFightPlayerRequest, type FightPlayerResult } from "./contract.js";
 import { fightFixture } from "./fight-player-fixtures.test.js";
 
 const context = () => ({ signal: new AbortController().signal });
-const realFixture = (ticksPerSecond: number) => fightFixture(() => unexpectedEngage, { ticksPerSecond, realController: true });
+const realFixture = (ticksPerSecond: number, rivalAt?: Vec3) =>
+  fightFixture(() => unexpectedEngage, { ticksPerSecond, realController: true, ...(rivalAt && { rivalAt }) });
 
 /** The fight's result, once the fake clock has run it out within `maxMs` of fake time. */
 async function runFight(f: ReturnType<typeof realFixture>, request: unknown, maxMs = 60_000): Promise<FightPlayerResult> {
@@ -26,6 +28,18 @@ for (const ticksPerSecond of [20, 10]) {
     assert.equal(result.handoff?.kind, "safe");
     assert.equal(f.registry.size(), 0);
   });
+
+  // target_farther_than 3 must not end a fight on a gap the fight made itself.
+  for (const { name, rivalAt, hits } of [
+    { name: "a still player knocked back by the bot's own hit is hit again", rivalAt: undefined, hits: 2 },
+    { name: "a player standing beyond the distance at the start is walked up to and hit", rivalAt: new Vec3(5, 64, 0), hits: 1 },
+  ])
+    test(`${name} (${ticksPerSecond} tps)`, async () => {
+      using f = realFixture(ticksPerSecond, rivalAt);
+      using _timers = f.clock.install();
+      const result = await runFight(f, { player: "Rival", stop_when: { target_farther_than: 3, hits_landed: hits } });
+      assert.deepEqual([result.fight?.met, result.fight?.hitsLanded], ["hits_landed", hits], JSON.stringify(result.fight));
+    });
 
   test(`after goal_met the mark stays and the next action and a second fight_player run to their results (${ticksPerSecond} tps)`, async () => {
     using f = realFixture(ticksPerSecond);

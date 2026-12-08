@@ -8,6 +8,7 @@ import type { Entity } from "prismarine-entity";
 import { TARGET_FARTHER_THAN_MIN_BLOCKS, callOffFightResultSchema, fightPlayerResultSchema } from "../../../src/actions/fight-player/contract.ts";
 import { readRecentEventsResultSchema, type ReadRecentEventsResult } from "../../../src/actions/read-recent-events/contract.ts";
 import type { FightOutcome, StopWhenField } from "../../../src/bot-data/fight-vocabulary.ts";
+import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { entityHealth } from "../../../src/world/end-fight.ts";
 import { STALE_AGE_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
 import type { ScenarioCall, ScenarioContext, ScenarioRun } from "../scenario.ts";
@@ -17,11 +18,13 @@ import { pollWithinServerTicks } from "./toss-trace.ts";
 /** The places in the scenario's `players` list: the bot, and the player it fights. */
 const places = { actor: z.number().int().nonnegative(), target: z.number().int().nonnegative() };
 
+/** The fight's `stop_when.target_farther_than`, in the contract's range. */
+const fartherThan = z.number().min(TARGET_FARTHER_THAN_MIN_BLOCKS).max(64);
+
 const stopOnDistanceSchema = z.strictObject({
   scenario: z.literal("stop_on_distance"),
   ...places,
-  /** The fight's `stop_when.target_farther_than`. */
-  target_farther_than: z.number().min(TARGET_FARTHER_THAN_MIN_BLOCKS).max(64),
+  target_farther_than: fartherThan,
   /** How far the target is teleported after the first confirmed hit: beyond the stop, so the stop holds at once. */
   teleport_blocks: z.number().positive(),
   /** The most the bot may close on the target between the teleport and the result, in blocks (measured over the runs, S2). */
@@ -32,6 +35,8 @@ const stopOnHitsSchema = z.strictObject({
   scenario: z.literal("stop_on_hits"),
   ...places,
   hits_landed: z.number().int().min(1),
+  /** A distance stop beside the hits: the fight's own knockback must not trip it. */
+  target_farther_than: fartherThan.optional(),
 });
 
 const callOffNoHitBackSchema = z.strictObject({
@@ -148,8 +153,43 @@ async function stopOnDistance(context: ScenarioContext, scenario: StopOnDistance
 
 /** Stops after the scenario's hits: the server's confirmed count, read in the result. */
 async function stopOnHits(context: ScenarioContext, scenario: StopOnHits, names: Names): Promise<ClientCompletion> {
-  const output = await context.call("fight_player", { player: names.target, stop_when: { hits_landed: scenario.hits_landed } });
-  return verdict(output, fightProblems(output, { outcome: "goal_met", met: "hits_landed", hitsLanded: scenario.hits_landed, marked: true }));
+  const distance = scenario.target_farther_than === undefined ? {} : { target_farther_than: scenario.target_farther_than };
+  const pushes = measurePushes(context.bot, names.target);
+  let output: ScenarioCall;
+  try {
+    output = await context.call("fight_player", { player: names.target, stop_when: { hits_landed: scenario.hits_landed, ...distance } });
+  } finally {
+    pushes.stop();
+  }
+  return verdict(output, fightProblems(output, { outcome: "goal_met", met: "hits_landed", hitsLanded: scenario.hits_landed, marked: true }), pushes.note());
+}
+
+/**
+ * A measure only (no wait and no bound reads it, S1): the time between the server's damage events on the target, and the farthest
+ * the target was seen from where each hit found it. The fight's walk-up numbers rest on these two (`fight-watch.ts`).
+ */
+function measurePushes(bot: Bot, target: string): { note(): string; stop(): void } {
+  const entity = bot.players[target]?.entity;
+  const hits: { readonly at: number; readonly from: Entity["position"]; farthest: number }[] = [];
+  const onDamage = (packet: { readonly entityId: number }) => {
+    if (entity && packet.entityId === entity.id) hits.push({ at: monotonicNow(), from: entity.position.clone(), farthest: 0 });
+  };
+  const onMoved = (moved: Entity) => {
+    const last = hits.at(-1);
+    if (last && moved.id === entity?.id) last.farthest = Math.max(last.farthest, moved.position.distanceTo(last.from));
+  };
+  bot._client.on("damage_event", onDamage);
+  bot.on("entityMoved", onMoved);
+  return {
+    note() {
+      const gaps = hits.slice(1).map((hit, index) => Math.round(hit.at - hits[index]!.at));
+      return `hit gaps ms ${gaps.join(", ")}; pushes blocks ${hits.map((hit) => hit.farthest.toFixed(2)).join(", ")}`;
+    },
+    stop() {
+      bot._client.removeListener("damage_event", onDamage);
+      bot.off("entityMoved", onMoved);
+    },
+  };
 }
 
 /** A call-off after the first hit, then the target's player hits the bot: the bot must not swing back during the quiet window. */

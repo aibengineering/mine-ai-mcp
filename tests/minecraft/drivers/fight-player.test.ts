@@ -67,6 +67,8 @@ test("the hits scenario needs at least one hit, and the call-off scenario its qu
   const rows: Array<[string, Record<string, unknown>, boolean]> = [
     ["zero hits are refused", { scenario: "stop_on_hits", actor: 0, target: 1, hits_landed: 0 }, false],
     ["one hit is accepted", { scenario: "stop_on_hits", actor: 0, target: 1, hits_landed: 1 }, true],
+    ["a distance stop of 3 beside the hits is accepted", { scenario: "stop_on_hits", actor: 0, target: 1, hits_landed: 3, target_farther_than: 3 }, true],
+    ["a distance stop of 2.99 beside the hits is refused", { scenario: "stop_on_hits", actor: 0, target: 1, hits_landed: 3, target_farther_than: 2.99 }, false],
     ["a quiet window of 0 ticks is refused", { scenario: "call_off_no_hit_back", actor: 0, target: 1, quiet_ticks: 0 }, false],
     ["a quiet window of 1 tick is accepted", { scenario: "call_off_no_hit_back", actor: 0, target: 1, quiet_ticks: 1 }, true],
     ["a call-off without its quiet window is refused", { scenario: "call_off_no_hit_back", actor: 0, target: 1 }, false],
