@@ -180,6 +180,6 @@ test("a fight_player stop_when field out of the runtime's range, an unknown fiel
 });
 
 test("the fight_player and call_off_fight usage lines are the plan's exact words, with no condition on who is fought", () => {
-  assert.equal(skillUsage("fight_player", "europe"), '{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<3-64>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-600>}}  fight that player or bot (within 8 blocks: go_to_player first) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight');
+  assert.equal(skillUsage("fight_player", "europe"), '{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<3-64>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-600>}}  fight that player or bot (it walks up first if they are within 64 blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight');
   assert.equal(skillUsage("call_off_fight", "europe"), '{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you');
 });

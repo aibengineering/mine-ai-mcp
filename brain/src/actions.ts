@@ -32,7 +32,7 @@ const MAX_AREA_RADIUS = 31;
  * above one hit's knockback (a stone-sword hit pushed a player 1.99 blocks, `facts/survival-pvp.md`); health is 0-20 points.
  */
 const FIGHT_FARTHER_MIN = 3;
-const FIGHT_FARTHER_MAX = 64;
+export const FIGHT_FARTHER_MAX = 64;
 const FIGHT_SECONDS_MAX = 600;
 const stopWhen = z.strictObject({
   target_farther_than: z.number().min(FIGHT_FARTHER_MIN).max(FIGHT_FARTHER_MAX).optional(),
@@ -267,7 +267,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
-    case "fight_player": return `{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (within 8 blocks: go_to_player first) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
+    case "fight_player": return `{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
     case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
   }
 }

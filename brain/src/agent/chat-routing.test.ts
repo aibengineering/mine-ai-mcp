@@ -6,7 +6,7 @@ import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { say, agentFor, others, spokenTo, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil } from "./agent-fixtures.test.ts";
 import { callOffFightOnStop } from "./chat-routing.ts";
 
 // The stop word's call-off of a fight: each exit (answered, refused, silent) logs what it should and leaves no timer (T6, T10).
@@ -31,6 +31,23 @@ test("a stop word's call-off logs only a failure or a silence of 5 s, and leaves
   await clock.settle(running, 10);
   assert.deepEqual([lines, clock.pendingGlobalTimers()], [["stop word: call-off of the fight with Zed failed: no answer in 5 s"], 0], "given up at 5 s, once");
 });
+
+test("a stop word while the fight step walks up to its target calls that fight off once and sends no second fight (plan pvp-by-relationship-w2-a3 T1)", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Tom", position: { x: 14.8, y: 64, z: 0 } }] };
+  runtime.failNext.fight_player = { error: "[FIGHT_TARGET_FAR] Tom is 14.8 blocks away: go to them first (go_to_player)." };
+  runtime.durations.navigate = 100_000;
+  const { chat, action } = agentFor(scope, runtime, {}, { stopWords: ["stop"] });
+  chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "fight Tom" }, { spoken_to: ["Ayla"], say: "", route: "ignore", request: "" });
+  action.reply({ step: { skill: "fight_player", player: "Tom" } });
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "fight Tom", addressed: false });
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "navigate"));
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "stop", addressed: false });
+  await clockUntil(clock, () => runtime.cancelled.length === 1 && runtime.callOffs.length === 1);
+  await clock.advance(500);
+  assert.deepEqual(runtime.callOffs, ["Tom"], "one call-off, for the fight's target");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "fight_player").length, 1);
+}));
 
 test("chatting while working is answered at once and the work goes on", async (t) => {
   const runtime = new FakeRuntime();

@@ -64,9 +64,9 @@ test("the worst case of every tier fits its budget with the room still reserved"
 });
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
-  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a2 T3a step 2, default menu with the fight skills): the hit worst
-  // floor is 8228 estimated tokens against the allowance 8230 (PROMPT_BUDGET.work 8380 less 150 reserved); the respawn
-  // worst floor is 6928, the goal worst 5997 against 6000. At the floor the hit's facts are cut to the kept ones.
+  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a3 T1, the fight line saying the step walks up): the hit worst
+  // floor is 8231 estimated tokens against the allowance 8240 (PROMPT_BUDGET.work 8390 less 150 reserved); the respawn
+  // worst floor is 6932, the goal worst 6000 against 6000. At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);

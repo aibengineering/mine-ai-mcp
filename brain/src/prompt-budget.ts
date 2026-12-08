@@ -36,7 +36,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 8380 for the two fight usage lines back on the default menu, with a hit's fight-back option: the hit worst floor
   // measured 8228 against 8020 (8170 less 150 reserved), the excess 208 rounded up to 210
   // (plan 2026-12-05-pvp-by-relationship-w2-a2 T3a).
-  work: 8380,
+  // 8390 for the fight usage line saying the step walks up first (11 characters longer): the hit worst floor measured 8231
+  // against 8230 (8380 less 150 reserved), the excess 1 rounded up to 10 (plan 2026-12-05-pvp-by-relationship-w2-a3 T1).
+  work: 8390,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
   // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,
