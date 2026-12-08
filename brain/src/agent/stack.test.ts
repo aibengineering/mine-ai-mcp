@@ -9,12 +9,20 @@ const state = (kind: SituationState["info"]["kind"]): SituationState => ({ info:
 
 test("situations preserve the planned step and do not abort work; lookups skip them", () => {
   const goal = newWork({ text: "get materials", requester: null, purpose: null });
-  goal.step = new AbortController();
+  const step = new AbortController();
+  const running = { step: planned.step, controller: new AbortController() };
+  goal.step = step;
+  goal.running = running;
   const stack = [goal];
   const night = pushSituation(stack, state("night"), "night", planned);
   const health = pushSituation(stack, state("low_health"), "health", planned);
-  assert.equal(goal.step.signal.aborted, false);
-  assert.equal(night.planned, planned);
+  assert.equal(step.signal.aborted, false);
+  assert.equal(goal.step, step);
+  assert.equal(goal.running, running);
+  assert.equal(running.controller.signal.aborted, false);
+  // Plan w2-a3 T3: a plan decided for a scene that a newer situation interrupts is stale; the model decides again.
+  assert.equal(night.planned, null);
+  assert.equal(health.planned, planned);
   assert.equal(topWork(stack), goal);
   assert.equal(situationOf(stack, "night"), night);
   assert.equal(situationOf(stack, "respawn"), undefined);

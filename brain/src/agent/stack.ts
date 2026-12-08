@@ -13,10 +13,25 @@ export function neededWork(stack: readonly Work[], work: Work): Work {
   return topWork(below) ?? below[0] ?? work;
 }
 
-/** Add a decided situation without interrupting the running work. */
+/**
+ * Plan w2-a3 T3: a planned step was decided for the scene it was on; once something is pushed above it, that scene
+ * has changed, so every planned step is dropped and the model is asked again with the later view. A running step and
+ * its controller are left as they are. Live 2026-12-08 s2: a hit's fight ran 7.6 min later, 120 blocks away.
+ */
+export function setAside(stack: readonly Work[]): void {
+  for (const work of stack) work.planned = null;
+}
+
+/** Pushes work above the stack's work, setting the planned steps below it aside first (plan w2-a3 T3). */
+export function pushAbove(stack: Work[], work: Work): void {
+  setAside(stack);
+  stack.push(work);
+}
+
+/** Add a decided situation without interrupting the running work; the planned steps below it are set aside first. */
 export function pushSituation(stack: Work[], state: SituationState, text: string, planned: StepDecision): Work {
   const work = newWork({ text, requester: null, purpose: null }, null, state, planned);
-  stack.push(work);
+  pushAbove(stack, work);
   return work;
 }
 

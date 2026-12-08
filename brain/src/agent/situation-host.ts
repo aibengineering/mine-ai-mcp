@@ -97,7 +97,24 @@ export class SituationDecisions implements SituationHost {
       for (const stop of this.stops) void this.checkStop(stop);
     }).catch((error: unknown) => this.host.options.log(`situation observation failed: ${String(error)}`));
   }
-  poll(): Promise<void> { return this.host.runSignal().aborted ? Promise.resolve() : this.watch.poll(); }
+  /**
+   * Each agent tick re-reads every pending stop whose step a read can stop (plan w2-a3 T2): live 2026-12-08, a hit's
+   * answer waited 41 s for a land read, because the observations that drain a stop came only every 10 s (fallback poll)
+   * or 30 s (gain sample) during a long step, and 5 of the 6 reads in that wait were off the ground.
+   */
+  poll(): Promise<void> {
+    if (this.host.runSignal().aborted) return Promise.resolve();
+    for (const stop of this.stops) if (this.stopCanFire(stop)) void this.checkStop(stop);
+    return this.watch.poll();
+  }
+
+  /** Whether a read can stop this stop's step: a step that finishes in place or answers the night is never stopped by one (checked with no read). */
+  private stopCanFire(stop: PendingStop): boolean {
+    const step = stop.work.running?.step;
+    if (step === undefined) return false;
+    const traits = SKILL_TRAITS[step.skill];
+    return traits.finishesInPlace !== true && traits.answersNight !== true;
+  }
 
   /** Every drained observation (fallback polls included) sets the open-sky report; its write never holds a stop back. */
   observed(snapshot: BotSnapshot): void {
@@ -261,7 +278,7 @@ export class SituationDecisions implements SituationHost {
       this.host.stack.includes(stop.work) && stop.work.running?.controller === stop.controller;
   }
 
-  /** Each attempt reads safety anew; failed transport leaves the stop for the next observation. */
+  /** Each attempt reads safety anew; failed transport leaves the stop for the next tick or observation. */
   private async checkStop(stop: PendingStop): Promise<void> {
     if (!this.ownsStop(stop)) { this.stops.delete(stop); return; }
     if (stop.reading) return;
@@ -273,7 +290,7 @@ export class SituationDecisions implements SituationHost {
       if (!restsOnLand(snapshot) || snapshot.clock?.sleeping === true || traits.finishesInPlace === true || traits.answersNight === true) return;
       this.stops.delete(stop);
       stop.controller.abort();
-    } catch { /* The next observation retries the fresh read. */ }
+    } catch { /* The next tick or observation retries the fresh read. */ }
     finally { stop.reading = false; }
   }
 

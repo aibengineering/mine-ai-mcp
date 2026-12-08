@@ -29,7 +29,7 @@ import { GameFacts } from "./agent/game-facts.ts";
 import { opportunitiesFor } from "./agent/house-opportunities.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
-import { fightsEndedBy, neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
@@ -310,7 +310,7 @@ export class Agent {
     if (objective.requester === null || this.state.memberBeforeLine.get(objective.requester.toLowerCase()) !== true) this.talks?.end("taken_over", this.runSignal);
     const current = this.stack.at(-1);
     current?.step?.abort();
-    this.stack.push(newWork(objective, whisperTo));
+    pushAbove(this.stack, newWork(objective, whisperTo));
     this.journalObjective("taken", objective, duringTrade);
     this.wake?.();
   }
@@ -321,7 +321,7 @@ export class Agent {
     const running = topWork(this.stack)?.objective.requester ?? null;
     if (running !== null && !isGiveTo(h, running)) return this.queue(objective);
     this.stack.at(-1)?.step?.abort();
-    this.stack.push(newWork(objective));
+    pushAbove(this.stack, newWork(objective));
     this.journalObjective("taken", objective);
     this.wake?.();
   }
@@ -347,7 +347,7 @@ export class Agent {
   private queue(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
     const work = newWork(objective, whisperTo);
     const top = topWork(this.stack);
-    if (top === undefined) this.stack.push(work);
+    if (top === undefined) pushAbove(this.stack, work);
     else this.stack.splice(this.stack.indexOf(top), 0, work);
     this.journalObjective("queued", objective, duringTrade);
     this.wake?.();

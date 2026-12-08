@@ -264,3 +264,32 @@ test("a hit by a new attacker is decided and pushed while an earlier hit's answe
     assert.equal(h.stack.filter((work) => work.situation?.info.kind === "hit").length, 2, "each answer is on the stack once its decision is made");
   } finally { await h.stop(); }
 });
+
+// Plan w2-a3 T3 (F2, the 7.6 min): a fight back planned for a hit is stale once a newer situation is pushed above it.
+// The night is answered first (its own planned step), then the hit's later view is the one model call, before any fight.
+test("a planned fight back waits for a model call after a night answer above it: no fight runs before that call, and carry on ends the hit", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const goal = ordinary(h);
+  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null } };
+  h.stack.push(newWork({ text: "answer Bob", requester: null, purpose: null }, null, { info, order: null, told: false }, { kind: "step", thought: "", step: FIGHT_BOB.step }));
+  // Decisions in order: the night's answer, the hit's later view, then the goal's work below.
+  h.action.reply(HOME, CARRY, FETCH);
+  try {
+    // The status reads must still say night, or the first read after start would end the night as dawn.
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { timeOfDay: 12_100, phase: "day", minutesUntilChange: 442 / 1_200, sleeping: false } };
+    h.agent["situations"].raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "navigate"));
+    h.agent["situations"].end("night", "day came", h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length >= 2);
+    assert.equal(h.runtime.submitted.some((call) => call.tool === "fight_player"), false, "the planned fight is not run before the model is asked again");
+    assert.match(JSON.stringify(h.action.requests[1]), /Bob hit you/u, "the model is asked with the hit's later view");
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    assert.equal(h.stack.some((work) => work.situation?.info.kind === "hit"), false, "carry on ends the hit");
+    assert.equal(h.stack.at(-1), goal);
+    assert.equal(h.runtime.submitted.some((call) => call.tool === "fight_player"), false);
+  } finally { await h.stop(); }
+});
