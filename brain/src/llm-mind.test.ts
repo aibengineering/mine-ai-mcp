@@ -501,6 +501,29 @@ test("give_up or done written as a skill inside step is read as what it says, it
   assert.deepEqual(await mind.next(work, signal), { kind: "done", summary: "built it" });
 });
 
+test("done or give_up written as the step's own key is read as what it says, its text kept", async () => {
+  const { mind, action } = scriptedMind();
+  const work: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
+  action.reply({ thought: "x", step: { done: "carry on" } }, { step: { give_up: "no way" } });
+  assert.deepEqual(await mind.next(work, signal), { kind: "done", summary: "carry on" });
+  assert.deepEqual(await mind.next(work, signal), { kind: "give_up", reason: "no way" });
+  // A step that names a skill as well, or a done that is not text, is still refused.
+  const mixed = { step: { done: "a", skill: "explore" } };
+  const notText = { step: { done: 3 } };
+  action.reply(mixed, mixed, mixed);
+  await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u);
+  action.reply(notText, notText, notText);
+  await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u);
+});
+
+test("a step naming the done skill and also carrying a done key is refused, not read as done", async () => {
+  const { mind, action } = scriptedMind();
+  const work: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
+  const both = { step: { skill: "done", done: "x" } };
+  action.reply(both, both, both);
+  await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u);
+});
+
 /**
  * Live 2026-10-03, in a conversation with Ayla: "no stop harvesting, this is important" and "I can move away, no
  * problem" were read as spoken to StarOr1, who said them, and ignored.

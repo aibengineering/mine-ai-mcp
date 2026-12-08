@@ -158,6 +158,28 @@ export const stepSchema = z.discriminatedUnion("skill", [
 
 export type Step = z.infer<typeof stepSchema>;
 
+const nestedEnd = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() });
+const keyedEnd = z.union([z.strictObject({ done: z.string() }), z.strictObject({ give_up: z.string() })]);
+
+/**
+ * A work reply that ends the objective, read from its "step": "give_up" or "done" written as a skill (live 2026-10-03,
+ * twice in a row: the reason, "all nearby oak logs are in protected areas", was lost with the rejected reply), or as the
+ * step's own key (live 2026-12-08 s1: 4 calls, 2 failed, all in a hit event's later decision). The text it carries is
+ * kept, the thought when it carries none. Null for any other step.
+ */
+export function endOfWorkReply(step: unknown, thought: string): { kind: "done"; summary: string } | { kind: "give_up"; reason: string } | null {
+  const nested = nestedEnd.safeParse(step);
+  if (nested.success) {
+    // A step that also carries an end key names two endings: refused, as a step with a skill and a done key is.
+    if (typeof step === "object" && step !== null && ("done" in step || "give_up" in step)) return null;
+    const text = nested.data.reason ?? nested.data.summary ?? thought;
+    return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
+  }
+  const keyed = keyedEnd.safeParse(step);
+  if (!keyed.success) return null;
+  return "done" in keyed.data ? { kind: "done", summary: keyed.data.done } : { kind: "give_up", reason: keyed.data.give_up };
+}
+
 /**
  * Why a step was refused, in words a model can act on: zod's text, plus, when the skill is known and the step carried
  * fields it does not have, the fields it does accept (read from its own schema, so every skill's list is current).

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, endOfWorkReply, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn, CompleteOptions } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
@@ -216,13 +216,9 @@ export class LlmMind implements Mind {
     const refused = input.refused ?? new Map<string, number>();
     return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
-      // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
-      // oak logs are in protected areas", was lost with the rejected reply) is read as what it says.
-      const nested = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() }).safeParse(reply.step);
-      if (nested.success) {
-        const text = nested.data.reason ?? nested.data.summary ?? reply.thought;
-        return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
-      }
+      // "done" or "give_up" inside "step", as a skill or as the step's own key, is read as what it says (actions.ts).
+      const ended = endOfWorkReply(reply.step, reply.thought);
+      if (ended !== null) return ended;
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error)}`);

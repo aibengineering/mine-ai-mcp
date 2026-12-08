@@ -10,7 +10,7 @@ import { situationEventPart } from "../prompt-parts.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { situationView, type SituationViewInput } from "./situation-options.ts";
-import { reaches, setup, FETCH, CARRY, HOME, ordinary } from "./situation-fixtures.test.ts";
+import { reaches, setup, FETCH, CARRY, HOME, ordinary, fightBackEvidence } from "./situation-fixtures.test.ts";
 import type { HitFact, SituationInfo } from "./situations.ts";
 import { newWork } from "./work.ts";
 
@@ -186,14 +186,8 @@ test("a fight back answer pushes the fight step and stops the running step at a 
   using _timers = clock.install();
   const h = setup(clock);
   ordinary(h);
-  // The fight runs for 50 status reads, long enough to be seen running, then settles with the evidence the runtime sends
-  // for every fight that began (`fight-player.ts` `settleFight`; a fight with no stop that loses its target succeeds).
-  // The reply after it is a walk, a tool no earlier step used.
-  h.runtime.durations.fight_player = 50;
-  h.runtime.fightEvidence = {
-    target: "Bob", outcome: "target_lost", met: null, hitsLanded: 2, hitsTaken: 1, swings: 3, targetDistance: null, targetHealth: 11, health: 15, marked: true,
-    reason: "Bob is no longer loaded near you (they left, logged out or went out of range)",
-  };
+  // The reply after the fight is a walk, a tool no earlier step used.
+  fightBackEvidence(h);
   h.action.reply(FETCH, FIGHT_BOB, HOME);
   const tools = () => h.runtime.submitted.map((call) => call.tool);
   try {

@@ -61,3 +61,15 @@ export function ordinary(h: ReturnType<typeof setup>, requester: string | null =
   h.stack.push(work);
   return work;
 }
+
+/**
+ * A fight against Bob runs for 50 status reads, long enough to be seen running, then settles with the evidence the runtime
+ * sends for every fight that began (`fight-player.ts` `settleFight`; a fight with no stop that loses its target succeeds).
+ */
+export function fightBackEvidence(h: ReturnType<typeof setup>): void {
+  h.runtime.durations.fight_player = 50;
+  h.runtime.fightEvidence = {
+    target: "Bob", outcome: "target_lost", met: null, hitsLanded: 2, hitsTaken: 1, swings: 3, targetDistance: null, targetHealth: 11, health: 15, marked: true,
+    reason: "Bob is no longer loaded near you (they left, logged out or went out of range)",
+  };
+}
