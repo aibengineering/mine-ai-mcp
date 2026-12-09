@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { skillUsage } from "./actions.ts";
 import { BOLDNESS } from "./persona.ts";
-import { hitSituation, snapshotWith } from "./prompt-fixtures.ts";
-import { situationEventPart, situationParts } from "./prompt-parts.ts";
+import { hitSituation } from "./prompt-fixtures.ts";
+import { situationEventPart } from "./prompt-parts.ts";
 import { describeRelation, newRelation } from "./relations/record.ts";
 import { testScoring } from "./testing.ts";
 
@@ -50,13 +50,5 @@ test("a friend, a neutral and an enemy get the same hit options at every boldnes
     assert.ok(friend!.options.some((option) => option.label === "fight back"), `${boldness}: the guard's menu offers fight back`);
     assert.deepEqual(neutral, friend, boldness);
     assert.deepEqual(enemy, friend, boldness);
-  }
-});
-
-test("the foes line states no condition on a score or a relation word, for one name and for two", () => {
-  for (const foes of [["Bob"], ["Bob", "Eve"]]) {
-    const text = situationParts({ ...snapshotWith([]), foes }, "idle", [], [], [], []).find((part) => part.key === "foes")!.render(0);
-    assert.notEqual(text, "", `${foes.join(", ")}: the line is there`);
-    assert.doesNotMatch(text, CONDITIONED_ON_RELATION, text);
   }
 });

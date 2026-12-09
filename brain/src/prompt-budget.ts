@@ -38,18 +38,14 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // (plan 2026-12-05-pvp-by-relationship-w2-a2 T3a).
   // 8390 for the fight usage line saying the step walks up first (11 characters longer): the hit worst floor measured 8231
   // against 8230 (8380 less 150 reserved), the excess 1 rounded up to 10 (plan 2026-12-05-pvp-by-relationship-w2-a3 T1).
-  // 8430 for the "You are fighting" line in the situation part (spec D7): the hit worst floor measured 8272 against 8240
-  // (8390 less 150 reserved), the excess 32 rounded up to 40 (plan 2026-12-05-pvp-by-relationship-w2-a5 T2 step 1).
-  work: 8430,
+  work: 8390,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
   // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,
   // so the excess 13 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
   // 6300 for the two fight usage lines in the goal prompt too: measured 5997 against 5810 (6110 less 300 reserved), the
   // excess 187 rounded up to 190 (plan 2026-12-05-pvp-by-relationship-w2 T1).
-  // 6350 for the "You are fighting" line in the goal prompt too: the goal worst floor measured 6041 against 6000 (6300 less
-  // 300 reserved), the excess 41 rounded up to 50 (plan 2026-12-05-pvp-by-relationship-w2-a5 T2 step 1).
-  goal: 6350,
+  goal: 6300,
   narrate: 6000,
   sign: 6000,
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.

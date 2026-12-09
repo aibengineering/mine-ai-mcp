@@ -185,23 +185,12 @@ function describeInventory(snapshot: BotSnapshot): string {
   return `${[...totals].map(([name, count]) => `${count} ${name}`).join(", ")} (${snapshot.inventory.length} of ${INVENTORY_SLOTS} slots used)`;
 }
 
-/**
- * Who the bot is fighting (spec D7, plan 2026-12-05-pvp-by-relationship-w2-a5 T2): the same words for every persona and
- * relation; no line when none is marked. Chat shows it too (its situation block is this part).
- */
-function foesLine(snapshot: BotSnapshot): string {
-  const [first, ...rest] = snapshot.foes ?? [];
-  if (first === undefined) return "";
-  if (rest.length === 0) return `- You are fighting: ${first} (if ${first} hits you, you hit back; call_off_fight drops it).`;
-  return `- You are fighting: ${[first, ...rest].join(", ")} (if one of them hits you, you hit back; call_off_fight drops one).`;
-}
-
 function fixedPart(key: string, text: string, before = "\n"): PromptPart {
   return { key, render: () => text, maxLevel: 0, before };
 }
 
 /**
- * The Situation block as parts: position, inventory, places, who she is fighting and "doing" are never shrunk; players and areas are, and the
+ * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
  * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
 export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], claims: readonly SignClaimFact[], keepPlayers: readonly string[]): PromptPart[] {
@@ -214,7 +203,6 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
     areasPart(snapshot, areas),
     claimsPart(snapshot, claims),
-    fixedPart("foes", foesLine(snapshot)),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }

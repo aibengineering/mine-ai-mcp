@@ -64,9 +64,9 @@ test("the worst case of every tier fits its budget with the room still reserved"
 });
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
-  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a5 T2, the "You are fighting" line): the hit worst floor is 8272
-  // estimated tokens against the allowance 8280 (PROMPT_BUDGET.work 8430 less 150 reserved); the respawn worst floor is
-  // 6973, the goal worst 6041 against 6050. At the floor the hit's facts are cut to the kept ones.
+  // Measured (plan 2026-12-05-pvp-by-relationship-w2-a3 T1, the fight line saying the step walks up): the hit worst
+  // floor is 8231 estimated tokens against the allowance 8240 (PROMPT_BUDGET.work 8390 less 150 reserved); the respawn
+  // worst floor is 6932, the goal worst 6000 against 6000. At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
@@ -489,42 +489,5 @@ test("a claim of another dimension is not shown, nor counted (a situation after 
 test("no claims: no line at any level", () => {
   for (const level of [0, 1, 2]) assert.equal(claimsText([], level), "");
   assert.equal(fitPrompt("", workParts({ ...workP50(), claims: [] }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text, golden("work-p50"));
-});
-
-// ---- who the bot is fighting (spec D7, plan 2026-12-05-pvp-by-relationship-w2-a5 T2) -----------------------------------
-
-/** The three tiers' p50 inputs with the snapshot's `foes` set; `undefined` leaves the field out (a runtime that sends no `foes`); with none marked the runtime sends `[]`. */
-function fightingInputs(foes?: readonly string[]) {
-  const snapshotOf = (snapshot: BotSnapshot): BotSnapshot => (foes === undefined ? snapshot : { ...snapshot, foes });
-  const work = workP50();
-  const goal = goalP50();
-  const chat = chatP50();
-  return {
-    work: { ...work, snapshot: snapshotOf(work.snapshot) },
-    goal: { ...goal, snapshot: snapshotOf(goal.snapshot) },
-    chat: { ...chat, snapshot: snapshotOf(chat.snapshot) },
-  };
-}
-
-test("the situation part says who the bot is fighting, right before Currently doing, in the work, goal and chat prompts; the line never shrinks", () => {
-  const cases: [readonly string[], string][] = [
-    [["Bob"], "- You are fighting: Bob (if Bob hits you, you hit back; call_off_fight drops it)."],
-    [["Bob", "Eve"], "- You are fighting: Bob, Eve (if one of them hits you, you hit back; call_off_fight drops one)."],
-  ];
-  for (const [foes, sentence] of cases) {
-    const { work, goal, chat } = fightingInputs(foes);
-    const tiers: [MindTier, readonly PromptPart[]][] = [["work", workParts(work)], ["goal", goalParts(goal)], ["chat", chatParts(chat, true)]];
-    for (const [tier, parts] of tiers) {
-      assert.ok(unlimited(parts, tier).text.includes(`\n${sentence}\n- Currently doing:`), `${tier} with ${foes.join(" + ")}`);
-      assert.equal(part(parts, "foes").maxLevel, 0, tier);
-      assert.ok(fitPrompt("", parts, SHRINK_ORDER[tier], 1, 3.4).text.includes(sentence), `${tier} at its floor`);
-    }
-  }
-});
-
-test("no foes marked (an empty list): no line in any of the three prompts", () => {
-  const { work, goal, chat } = fightingInputs([]);
-  const tiers: [MindTier, readonly PromptPart[]][] = [["work", workParts(work)], ["goal", goalParts(goal)], ["chat", chatParts(chat, true)]];
-  for (const [tier, parts] of tiers) assert.doesNotMatch(unlimited(parts, tier).text, /You are fighting/u, tier);
 });
 
