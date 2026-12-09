@@ -210,6 +210,8 @@ function crowdedSnapshotAndAreas() {
     gear: { tools: Array.from({ length: 12 }, (_, index) => ({ class: `class_${index}`, item: item(index) })), armour: [] },
     respawn: { kind: "world_spawn", position: { x: 912, y: 64, z: 0 }, distance: 912 },
     lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death") },
+    // Three marked foes of 16 characters, the worst case the budget was measured with (plan 2026-12-05-pvp-by-relationship-w2-a5 T2); marks have no cap.
+    foes: [1, 2, 3].map((index) => `Foe${index}`.padEnd(16, "x")),
   };
   // Half her own areas, half other bots' (the peer read): the worst case of the list the model reads.
   const areas = Array.from({ length: 30 }, (_, index) => (index % 2 === 0 ? area(index + 1, 30 + index * 50) : peerArea(index, 30 + index * 50)));
