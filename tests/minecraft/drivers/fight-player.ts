@@ -89,6 +89,8 @@ const HIT_BUDGET_TICKS = 600;
 const WITNESS_BUDGET_TICKS = 2400;
 /** The damage the target's player does to the bot in the call-off scenario: a stone sword's worth, from the bot's own health. */
 const CALL_OFF_DAMAGE = 2;
+/** A stone sword's damage on an unarmored player at full swing strength (contract check `player-hits-seen`). */
+const STONE_SWORD_DAMAGE = 5;
 
 interface Names {
   readonly actor: string;
@@ -151,9 +153,11 @@ async function stopOnDistance(context: ScenarioContext, scenario: StopOnDistance
   return verdict(output, problems, `the bot closed ${travel.toFixed(2)} blocks on ${names.target} after the teleport`);
 }
 
-/** Stops after the scenario's hits: the server's confirmed count, read in the result. */
+/** Stops after the scenario's hits: the server's confirmed count, read in the result, with the health those hits leave the target. */
 async function stopOnHits(context: ScenarioContext, scenario: StopOnHits, names: Names): Promise<ClientCompletion> {
   const distance = scenario.target_farther_than === undefined ? {} : { target_farther_than: scenario.target_farther_than };
+  // every stop_on_hits scenario arms the bot with a stone sword and turns natural regeneration off, so the loss stays
+  const targetHealth = visibleHealthOf(context.bot, names.target) - scenario.hits_landed * STONE_SWORD_DAMAGE;
   const pushes = measurePushes(context.bot, names.target);
   let output: ScenarioCall;
   try {
@@ -161,7 +165,8 @@ async function stopOnHits(context: ScenarioContext, scenario: StopOnHits, names:
   } finally {
     pushes.stop();
   }
-  return verdict(output, fightProblems(output, { outcome: "goal_met", met: "hits_landed", hitsLanded: scenario.hits_landed, marked: true }), pushes.note());
+  const problems = fightProblems(output, { outcome: "goal_met", met: "hits_landed", hitsLanded: scenario.hits_landed, marked: true, targetHealth });
+  return verdict(output, problems, `expected target health ${targetHealth}; ${pushes.note()}`);
 }
 
 /**
@@ -255,8 +260,7 @@ async function watchQuietWindow(context: ScenarioContext, names: Names): Promise
  * the caller never waits on a fight that runs on; `fight` is the pending result either way.
  */
 async function startFightAfterHit(context: ScenarioContext, names: Names, stopWhen: Record<string, number> | undefined): Promise<{ fight: Promise<ScenarioCall>; hit: boolean }> {
-  const startHealth = healthOfPlayer(context.bot, names.target);
-  if (startHealth === undefined) throw new Error(`${names.target}'s health is not visible to the bot`);
+  const startHealth = visibleHealthOf(context.bot, names.target);
   let ended = false;
   const request = stopWhen === undefined ? { player: names.target } : { player: names.target, stop_when: stopWhen };
   const fight = context.call("fight_player", request).finally(() => void (ended = true));
@@ -271,6 +275,13 @@ async function startFightAfterHit(context: ScenarioContext, names: Names, stopWh
 function healthOfPlayer(bot: Bot, username: string): number | undefined {
   const entity = bot.players[username]?.entity;
   return entity ? (entityHealth(bot, entity) ?? undefined) : undefined;
+}
+
+/** The player's health as a fight starts; throws when the bot cannot see it. */
+function visibleHealthOf(bot: Bot, username: string): number {
+  const health = healthOfPlayer(bot, username);
+  if (health === undefined) throw new Error(`${username}'s health is not visible to the bot`);
+  return health;
 }
 
 function hitLanded(bot: Bot, username: string, startHealth: number): boolean {
@@ -319,8 +330,8 @@ function hurtRowsSince(page: ReadRecentEventsResult, after: number, attacker: st
   return page.events.filter((event) => event.type === "hurt_by" && event.eventId > after && event.payload.attacker === attacker);
 }
 
-/** The result's problems against what the scenario expects: the end, the stop field that held, the hits and the mark. */
-function fightProblems(output: ScenarioCall, want: { outcome: FightOutcome; met?: StopWhenField; hitsLanded?: number; marked: boolean }): string[] {
+/** The result's problems against what the scenario expects: the end, the stop field that held, the hits, the target's health and the mark. */
+function fightProblems(output: ScenarioCall, want: { outcome: FightOutcome; met?: StopWhenField; hitsLanded?: number; targetHealth?: number; marked: boolean }): string[] {
   const parsed = fightPlayerResultSchema.safeParse(output.result);
   if (!parsed.success || parsed.data.fight === null) return [`no fight began: ${output.summary}`];
   const { fight } = parsed.data;
@@ -328,6 +339,7 @@ function fightProblems(output: ScenarioCall, want: { outcome: FightOutcome; met?
   if (fight.outcome !== want.outcome) problems.push(`expected ${want.outcome}, got ${fight.outcome}`);
   if (want.met !== undefined && fight.met !== want.met) problems.push(`expected met ${want.met}, got ${fight.met}`);
   if (want.hitsLanded !== undefined && fight.hitsLanded !== want.hitsLanded) problems.push(`expected ${want.hitsLanded} hits landed, got ${fight.hitsLanded}`);
+  if (want.targetHealth !== undefined && fight.targetHealth !== want.targetHealth) problems.push(`expected target health ${want.targetHealth}, got ${fight.targetHealth}`);
   if (fight.marked !== want.marked) problems.push(`expected marked ${want.marked}, got ${fight.marked}`);
   if (fight.targetHealth === null) problems.push(`${fight.target}'s health was never seen`);
   else if (fight.targetHealth <= 0) problems.push(`${fight.target} is dead (health ${fight.targetHealth})`);
