@@ -20,6 +20,7 @@ import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
+import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
@@ -202,12 +203,17 @@ export class LlmMind implements Mind {
     }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
   }
 
-  /** Steps already sent back as a repeat of one that just succeeded, per objective. */
+  /** Send-back keys already used per objective: a repeat step's label, and "done after part" (work-send-backs.ts). */
   private readonly resends = new WeakMap<object, Set<string>>();
   private resent(input: WorkInput): Set<string> {
     let sent = input.sentBackSteps ?? this.resends.get(input.objective);
     if (sent === undefined) this.resends.set(input.objective, (sent = new Set()));
     return sent;
+  }
+  private finishDone(input: WorkInput, summary: string): WorkDecision {
+    const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
+    if (back !== null) throw new SendBack(back);
+    return { kind: "done", summary };
   }
 
   async next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision> {
@@ -221,7 +227,7 @@ export class LlmMind implements Mind {
       const nested = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() }).safeParse(reply.step);
       if (nested.success) {
         const text = nested.data.reason ?? nested.data.summary ?? reply.thought;
-        return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
+        return nested.data.skill === "done" ? this.finishDone(input, text) : { kind: "give_up", reason: text };
       }
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
@@ -260,14 +266,8 @@ export class LlmMind implements Mind {
           const known = knownByEarlierExplore(input.steps, wanted);
           if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`);
         }
-        // A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
-        // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains). Not after a part of a job.
-        const label = describeStep(step.data);
-        const last = input.steps.at(-1);
-        if (last !== undefined && last.outcome === "done" && last.goesOn === undefined && last.step === label && !this.resent(input).has(label)) {
-          this.resent(input).add(label);
-          throw new SendBack(`"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`);
-        }
+        const back = repeatSendBack(describeStep(step.data), input.steps.at(-1), this.resent(input));
+        if (back !== null) throw new SendBack(back);
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
         if (earlier !== undefined) {
           // Rule 2 (owner, 2026-10-11): refused again and again with nothing changed, the objective is over.
@@ -280,7 +280,7 @@ export class LlmMind implements Mind {
         }
         return { kind: "step", step: step.data, thought: reply.thought };
       }
-      if (reply.done !== undefined) return { kind: "done", summary: reply.done };
+      if (reply.done !== undefined) return this.finishDone(input, reply.done);
       if (reply.give_up !== undefined) return { kind: "give_up", reason: reply.give_up };
       throw new Error(`answer with "step", "done" or "give_up"`);
     });

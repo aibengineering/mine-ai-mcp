@@ -1060,6 +1060,22 @@ test("a step that just succeeded, sent again identically, goes back once per obj
   assert.equal((await other.mind.next(failed, signal)).kind, "step");
 });
 
+test("a done right after a part that goes on is sent back once, then taken, in either done form", async () => {
+  const part = { step: "level 16 -76 to 63 -29 at y 73", outcome: "done", detail: "leveled 1 of 3 tiles", goesOn: "tile 16,-76" } as const;
+  const forms = [
+    { thought: "Finished.", done: "leveled" },
+    { thought: "Finished.", step: { skill: "done", summary: "leveled" } },
+  ] as const;
+  for (const form of forms) {
+    const { action, mind } = scriptedMind();
+    action.reply(form, form);
+    const input = workInput("level the yard", { steps: [part] });
+    assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "leveled" });
+    assert.equal(action.requests.length, 2);
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", /said it goes on \(tile 16,-76\): answer done only if the order asked for just that part/u);
+  }
+});
+
 test("explore for a player or for air goes back before it runs (live 2026-10-11 improve test: 'explore for player' x3, 'explore for air' x7)", async () => {
   const explore = (target: string) => ({ skill: "explore", toward: "north", chunks: 2, for: target }) as const;
   const base = workInput("find a site");
