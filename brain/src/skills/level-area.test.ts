@@ -31,7 +31,7 @@ test("levelTiles cuts a zone into near-equal tiles of at most 32 a side, z-major
 test("level_area takes a zone up to 64 by 64 and refuses a wider one", async () => {
   const runtime = levelingWorld();
   const widest = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 63, z2: 63, y: 64 }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(widest, { status: "done", detail: "the whole 64x64 zone at y 64 is level" });
+  assert.deepEqual(widest, { status: "done", detail: "the whole 64x64 (x 0..63, z 0..63) at y 64 zone is level" });
   // The width side is level-zone.test.ts's "65 by 4".
   const deeper = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 63, z2: 64, y: 64 }), contextFor(runtime, { areas: [] }));
   assert.deepEqual(deeper, { status: "failed", detail: "the zone is 64 by 65: at most 64 by 64 at a time" });
@@ -43,7 +43,42 @@ test("level_area between markers 64 apart finds all four from inside the zone, n
   for (const [x, z] of [[-31, -5], [32, -5], [-31, 58], [32, 58]] as const) runtime.world.set(`${x},64,${z}`, "gold_block");
   runtime.world.set("0,64,30", "dirt");
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
-  assert.match(detailOf(result) ?? "", /^leveled tile \d of 4 \(x -31\.\.0, z 27\.\.58\) of 64x64 at y 64: dug 1, filled 0; /u);
+  assert.match(detailOf(result) ?? "", /^leveled tile \d of 4 \(x -31\.\.0, z 27\.\.58\) of 64x64 \(x -31\.\.32, z -5\.\.58\) at y 64: dug 1, filled 0; /u);
+});
+
+test("level_area names a one-tile zone by its corners in its result", async () => {
+  const runtime = levelingWorld();
+  // A ground top of 72 puts the walking level at 73, where nothing needs moving.
+  runtime.groundTop = 72;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 21.5, y: 73, z: -49.5 } };
+  runtime.world.set("21,74,-50", "dirt");
+  const oneTile = await runStep(stepSchema.parse({ skill: "level_area", x1: 20, z1: -50, x2: 22, z2: -49, y: 73 }), contextFor(runtime, { areas: [] }));
+  assert.deepEqual(oneTile, { status: "done", detail: "leveled 3x2 (x 20..22, z -50..-49) at y 73: dug 1, filled 0" });
+});
+
+test("level_area refuses markers that are not only the corners: five of the kind within reach, and no block moves", async () => {
+  // Each row: five blocks of one kind within 91 of the bot (0.5, 64, 0.5), the five positions they list.
+  const refusals = [
+    { block: "gold_block", spots: [[5, 5], [10, -3], [-20, 8], [30, 30], [-40, -20]], listed: ["5 64 5", "10 64 -3", "-20 64 8", "30 64 30", "-40 64 -20"] },
+    { block: "cobblestone", spots: [[-10, -10], [10, -10], [-10, 10], [10, 10], [30, 0]], listed: ["-10 64 -10", "10 64 -10", "-10 64 10", "10 64 10", "30 64 0"] },
+    { block: "gold_block", spots: [[-31, -5], [32, -5], [-31, 58], [32, 58], [0, 30]], listed: ["-31 64 -5", "32 64 -5", "-31 64 58", "32 64 58", "0 64 30"] },
+  ];
+  for (const row of refusals) {
+    const runtime = levelingWorld();
+    for (const [x, z] of row.spots) runtime.world.set(`${x},64,${z}`, row.block);
+    const result = await runStep(stepSchema.parse({ skill: "level_area", markers: row.block }), contextFor(runtime, { areas: [] }));
+    assert.equal(result.status, "failed", row.block);
+    assertMarkerRefusal(detailOf(result) ?? "", row.block, row.listed);
+    assert.deepEqual(builds(runtime), [], `${row.block}: no block moves`);
+  }
+});
+
+test("level_area with four gold corners and a fifth gold block beyond the reach still levels the zone", async () => {
+  const runtime = levelingWorld();
+  for (const [x, z] of [[-31, -5], [32, -5], [-31, 58], [32, 58], [100, 100]] as const) runtime.world.set(`${x},64,${z}`, "gold_block");
+  runtime.world.set("0,64,30", "dirt");
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
+  assert.match(detailOf(result) ?? "", /^leveled tile \d of 4 \(x -31\.\.0, z 27\.\.58\) of 64x64 \(x -31\.\.32, z -5\.\.58\) at y 64: dug 1, filled 0; /u);
 });
 
 test("level_area levels the nearest tile that moves blocks each step, and says so until the whole zone is level", async () => {
@@ -51,14 +86,14 @@ test("level_area levels the nearest tile that moves blocks each step, and says s
   runtime.world.set("-10,64,-10", "dirt");
   runtime.world.set("10,64,10", "dirt");
   const first = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(first, { status: "done", detail: "leveled tile 1 of 4 (x -16..0, z -16..0) of 33x33 at y 64: dug 1, filled 0; 1 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level", goesOn: "tile -16,-16" });
+  assert.deepEqual(first, { status: "done", detail: "leveled tile 1 of 4 (x -16..0, z -16..0) of 33x33 (x -16..16, z -16..16) at y 64: dug 1, filled 0; 1 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level", goesOn: "tile -16,-16" });
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: -10, y: 64, z: -10, block_name: "air" }], "the nearest tile only");
   applyBuilds(runtime);
   const second = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(second, { status: "done", detail: "leveled tile 4 of 4 (x 1..16, z 1..16) of 33x33 at y 64: dug 1, filled 0; the whole 33x33 zone at y 64 is level" });
+  assert.deepEqual(second, { status: "done", detail: "leveled tile 4 of 4 (x 1..16, z 1..16) of 33x33 (x -16..16, z -16..16) at y 64: dug 1, filled 0; the whole 33x33 (x -16..16, z -16..16) at y 64 zone is level" });
   applyBuilds(runtime);
   // The new end state: the same step again finds nothing left to do.
-  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 zone at y 64 is level" });
+  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 (x -16..16, z -16..16) at y 64 zone is level" });
   assert.deepEqual(levelingAreas(runtime), [], "the zone and every tile margin given back");
 });
 
@@ -67,7 +102,7 @@ test("level_area refuses a zone another owner's area reaches into before any til
   runtime.world.set("-10,64,-10", "dirt");
   runtime.areas = [{ regionId: 9, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } }];
   const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "33x33 at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it, or ask whoever asked you" });
+  assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it, or ask whoever asked you" });
   assert.deepEqual(builds(runtime), []);
 });
 
@@ -80,13 +115,21 @@ test("level_area between markers keeps the markers in every tile, nearest tile f
   const markers = new Set(["-39,64,0", "0,64,0", "-39,64,9", "0,64,9"]);
   const step = stepSchema.parse({ skill: "level_area", markers: "gold_block" });
   const first = await runStep(step, contextFor(runtime, { areas: [] }));
-  assert.match(detailOf(first) ?? "", /^leveled tile 1 of 2 \(x -19\.\.0, z 0\.\.9\) of 40x10 at y 64: dug 1, filled 0; 1 of 2 tiles checked: /u);
+  assert.match(detailOf(first) ?? "", /^leveled tile 1 of 2 \(x -19\.\.0, z 0\.\.9\) of 40x10 \(x -39\.\.0, z 0\.\.9\) at y 64: dug 1, filled 0; 1 of 2 tiles checked: /u);
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: -10, y: 64, z: 5, block_name: "air" }]);
   applyBuilds(runtime);
   const second = await runStep(step, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(second, { status: "done", detail: "leveled tile 2 of 2 (x -39..-20, z 0..9) of 40x10 at y 64: dug 1, filled 0; the whole 40x10 zone at y 64 is level" });
+  assert.deepEqual(second, { status: "done", detail: "leveled tile 2 of 2 (x -39..-20, z 0..9) of 40x10 (x -39..0, z 0..9) at y 64: dug 1, filled 0; the whole 40x10 (x -39..0, z 0..9) at y 64 zone is level" });
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks).filter((cell) => markers.has(`${cell.x},${cell.y},${cell.z}`)), [], "no marker cell is ever sent");
 });
+
+/** A marker refusal: the kind, the five positions it lists (any order), and the fixed hint. */
+function assertMarkerRefusal(detail: string, block: string, listed: string[]): void {
+  const head = `found more than 4 ${block} within 91 blocks, the nearest at `;
+  const tail = `: markers must be the only blocks of their kind around the zone; if 4 of these are the corners, or the order gave corners, use "x1","z1","x2","z2" with "y"`;
+  assert.ok(detail.startsWith(head) && detail.endsWith(tail), detail);
+  assert.deepEqual(detail.slice(head.length, detail.length - tail.length).split(", ").sort(), [...listed].sort(), detail);
+}
 
 /** Dirt over the box of cells (inclusive), `layers` high from the level 64. */
 function pileDirt(runtime: FakeRuntime, zone: Zone, layers: number): void {
@@ -107,25 +150,25 @@ const corners = (x2: number, z2: number) => stepSchema.parse({ skill: "level_are
 test("level_area levels a tile over the block budget in parts, one a step, until the whole zone is level", async () => {
   const runtime = bigSecondTile();
   const first = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(first, { status: "done", detail: "leveled tile 2 of 4 (x 1..16, z -16..0) of 33x33 at y 64, part x 1..16 z -16..-1: dug 256, filled 0; about 16 blocks left in this tile, 1 of 4 tiles level before it: send the same level_area step again until it says the whole zone is level", goesOn: "tile 1,-16 part 1,-16,16,-1" });
+  assert.deepEqual(first, { status: "done", detail: "leveled tile 2 of 4 (x 1..16, z -16..0) of 33x33 (x -16..16, z -16..16) at y 64, part x 1..16 z -16..-1: dug 256, filled 0; about 16 blocks left in this tile, 1 of 4 tiles level before it: send the same level_area step again until it says the whole zone is level", goesOn: "tile 1,-16 part 1,-16,16,-1" });
   assert.equal(builds(runtime).flatMap((call) => call.blocks).length, 256);
   assert.deepEqual(levelingAreas(runtime), []);
   applyBuilds(runtime);
   const second = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(second, { status: "done", detail: "leveled tile 2 of 4 (x 1..16, z -16..0) of 33x33 at y 64: dug 16, filled 0; 2 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level", goesOn: "tile 1,-16" });
+  assert.deepEqual(second, { status: "done", detail: "leveled tile 2 of 4 (x 1..16, z -16..0) of 33x33 (x -16..16, z -16..16) at y 64: dug 16, filled 0; 2 of 4 tiles checked: the others may still need leveling: send the same level_area step again until it says the whole zone is level", goesOn: "tile 1,-16" });
   applyBuilds(runtime);
-  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 zone at y 64 is level" });
+  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 (x -16..16, z -16..16) at y 64 zone is level" });
 });
 
 test("level_area levels one tile over the budget in parts: the blocks left, then done, then already level", async () => {
   const runtime = levelingWorld();
   pileDirt(runtime, { minX: 0, maxX: 9, minZ: 0, maxZ: 9 }, 3);
   const first = await runStep(corners(9, 9), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(first, { status: "done", detail: "leveled 10x10 at y 64, part x 0..9 z 0..7: dug 240, filled 0; about 60 blocks left to move in it: send the same level_area step again to go on", goesOn: "part 0,0,9,7" });
+  assert.deepEqual(first, { status: "done", detail: "leveled 10x10 (x 0..9, z 0..9) at y 64, part x 0..9 z 0..7: dug 240, filled 0; about 60 blocks left to move in it: send the same level_area step again to go on", goesOn: "part 0,0,9,7" });
   applyBuilds(runtime);
-  assert.deepEqual(await runStep(corners(9, 9), contextFor(runtime, { areas: [] })), { status: "done", detail: "leveled 10x10 at y 64: dug 60, filled 0" });
+  assert.deepEqual(await runStep(corners(9, 9), contextFor(runtime, { areas: [] })), { status: "done", detail: "leveled 10x10 (x 0..9, z 0..9) at y 64: dug 60, filled 0" });
   applyBuilds(runtime);
-  assert.deepEqual(await runStep(corners(9, 9), contextFor(runtime, { areas: [] })), { status: "done", detail: "10x10 at y 64 is already level" });
+  assert.deepEqual(await runStep(corners(9, 9), contextFor(runtime, { areas: [] })), { status: "done", detail: "10x10 (x 0..9, z 0..9) at y 64 is already level" });
 });
 
 /** Every cell of `refused` is turned down by the runtime when a build sends it, as a cell the bot may not dig is. */
@@ -158,7 +201,7 @@ test("level_area with a cell it may not dig in a part goes on to ever new parts,
   }
   // The refused cell keeps row z 1 the first one that moves: only the part's far side tells the parts apart.
   assert.deepEqual(steps.map((record) => record.goesOn), ["part 0,0,9,1", "part 0,1,9,3", "part 0,1,9,5", "part 0,1,9,7", undefined]);
-  assert.equal(steps.at(-1)!.detail, "leveled 10x10 at y 64: dug 180, filled 0 (left 1 cell it may not dig, leveled around)");
+  assert.equal(steps.at(-1)!.detail, "leveled 10x10 (x 0..9, z 0..9) at y 64: dug 180, filled 0 (left 1 cell it may not dig, leveled around)");
 });
 
 test("level_area whose part holds only cells it may not dig sets them aside and levels the next part in the same step", async () => {
@@ -169,9 +212,9 @@ test("level_area whose part holds only cells it may not dig sets them aside and 
   const refused = new Set(["5,64,0"]);
   refuseCells(runtime, refused);
   const result = await runStep(corners(31, 1), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 32x2 at y 64: dug 256, filled 0 (left 1 cell it may not dig, leveled around)" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 32x2 (x 0..31, z 0..1) at y 64: dug 256, filled 0 (left 1 cell it may not dig, leveled around)" });
   applyBuilds(runtime, refused);
-  assert.deepEqual(await runStep(corners(31, 1), contextFor(runtime, { areas: [] })), { status: "done", detail: "leveled 32x2 at y 64: dug 0, filled 0 (left 1 cell it may not dig, leveled around)" });
+  assert.deepEqual(await runStep(corners(31, 1), contextFor(runtime, { areas: [] })), { status: "done", detail: "leveled 32x2 (x 0..31, z 0..1) at y 64: dug 0, filled 0 (left 1 cell it may not dig, leveled around)" });
 });
 
 /** A 3x3 zone, three blocks high above the level, leveled with `budget` blocks a go. */
@@ -327,7 +370,7 @@ test("level_area over one tile holds no zone area", async () => {
   const runtime = levelingWorld();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 10.4, y: 64, z: -3.6 } }] };
   runtime.world.set("12,64,-2", "dirt");
-  // Its result is level-zone.test.ts's "leveled 5x5 at y 64: dug 1, filled 0".
+  // Its result is level-zone.test.ts's "leveled 5x5 (x 8..12, z -6..-2) at y 64: dug 1, filled 0".
   assert.equal((await runStep(stepSchema.parse({ skill: "level_area", around: "tom", radius: 2 }), contextFor(runtime))).status, "done");
   const labels = runtime.submitted.filter((call) => call.tool === "protect_region").map((call) => String(call.input.label));
   assert.deepEqual(labels, ["leveling 5x5"]);
@@ -340,9 +383,9 @@ test("level_area counts a tile left with only cells it may not dig as level and 
   const refused = new Set(["-10,64,-10"]);
   refuseCells(runtime, refused);
   const first = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(first, { status: "done", detail: "leveled tile 4 of 4 (x 1..16, z 1..16) of 33x33 at y 64: dug 1, filled 0; the whole 33x33 zone at y 64 is level except 1 cell it may not dig" });
+  assert.deepEqual(first, { status: "done", detail: "leveled tile 4 of 4 (x 1..16, z 1..16) of 33x33 (x -16..16, z -16..16) at y 64: dug 1, filled 0; the whole 33x33 (x -16..16, z -16..16) at y 64 zone is level except 1 cell it may not dig" });
   applyBuilds(runtime, refused);
-  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 zone at y 64 is level except 1 cell it may not dig" });
+  assert.deepEqual(await runStep(AROUND_TOM, contextFor(runtime, { areas: [] })), { status: "done", detail: "the whole 33x33 (x -16..16, z -16..16) at y 64 zone is level except 1 cell it may not dig" });
 });
 
 test("level_area holds the whole zone while a later tile fetches its fill, so no fill is dug from a tile leveled before", async () => {
@@ -364,7 +407,7 @@ test("level_area holds the whole zone while a later tile fetches its fill, so no
   };
   const start = runtime.submitted.length;
   const second = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.match(detailOf(second) ?? "", /^leveled tile 2 of 4 \(x 1\.\.16, z -16\.\.0\) of 33x33 at y 64: dug 0, filled 1; /u);
+  assert.match(detailOf(second) ?? "", /^leveled tile 2 of 4 \(x 1\.\.16, z -16\.\.0\) of 33x33 \(x -16\.\.16, z -16\.\.16\) at y 64: dug 0, filled 1; /u);
   const calls = runtime.submitted.map((call, index) => ({ ...call, index })).slice(start);
   const order = JSON.stringify(calls.map((call) => call.tool));
   const held = calls.findIndex((call) => call.tool === "protect_region" && call.input.label === "leveling zone 33x33");

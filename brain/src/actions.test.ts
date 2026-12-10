@@ -88,6 +88,12 @@ test("collect_block, get_items, farm and level_area accept ignore_claims, a bool
   }
 });
 
+test("the level_area usage names the zone's corners in brackets and no longer says \"even after walking up to them\"", () => {
+  const usage = skillUsage("level_area", "europe");
+  assert.match(usage, /\(they keep no block; when a player placed markers, use "markers" so they stay\)/u);
+  assert.doesNotMatch(usage, /even after walking up to them/u);
+});
+
 test("build accepts ignore_claims and its line does not name it", () => {
   const step = stepSchema.parse({ skill: "build", size: "small", ignore_claims: true });
   assert.equal(step.skill === "build" && step.ignore_claims, true);

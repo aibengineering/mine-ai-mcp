@@ -29,8 +29,14 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   const keep = new Set<string>();
   if (step.markers !== undefined) {
     const here = snapshot.position;
-    const nearest = await context.runtime.findBlocks(step.markers, MAX_MARKERS);
+    const nearest = await context.runtime.findBlocks(step.markers, MAX_MARKERS + 1);
     const found = nearest.filter((at) => distanceBetween(at, here) <= MARKER_RANGE);
+    // Five of the kind in reach are a wall or a row, not the corners: refused before any block moves, and the order is
+    // told which corners to give instead.
+    if (found.length > MAX_MARKERS) {
+      const listed = nearest.map((at) => `${at.x} ${at.y} ${at.z}`).join(", ");
+      return { status: "failed", detail: `found more than ${MAX_MARKERS} ${step.markers} within ${MARKER_RANGE} blocks, the nearest at ${listed}: markers must be the only blocks of their kind around the zone; if ${MAX_MARKERS} of these are the corners, or the order gave corners, use "x1","z1","x2","z2" with "y"` };
+    }
     if (found.length < 2) {
       // Where the farther ones are, so the next step can walk there (live 2026-10-02: 66 blocks away after her own
       // goal, she went to her own position six times).
@@ -65,8 +71,13 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
   // Others' sign claims are kept off unless the step says otherwise (spec 2026-11-25-sign-claims D6).
   const claims = claimsToKeepOff(context, step.ignore_claims);
   const size = `${width}x${depth}`;
-  if (levelTiles(zone).length === 1) return levelOneTile(context, zone, level, `${size} at y ${level}`, { ...options, claims });
+  if (levelTiles(zone).length === 1) return levelOneTile(context, zone, level, zoneWords(zone, level), { ...options, claims });
   return levelTiled(context, { zone, level, size, from: snapshot.position }, options, claims);
+}
+
+/** A zone in the words of a result: its size, its corners and its walking level (`48x48 (x 16..63, z -76..-29) at y 73`). */
+function zoneWords(zone: Zone, level: number): string {
+  return `${zone.maxX - zone.minX + 1}x${zone.maxZ - zone.minZ + 1} (x ${zone.minX}..${zone.maxX}, z ${zone.minZ}..${zone.maxZ}) at y ${level}`;
 }
 
 /** The options every tile of one step levels with (the step's claims are checked once, over the whole zone). */
@@ -106,7 +117,7 @@ interface TiledZone {
  */
 async function levelTiled(context: SkillContext, job: TiledZone, options: TileOptions, claims: readonly SignClaimFact[]): Promise<SkillResult> {
   const { zone, level, size } = job;
-  const blocked = await levelBlockers(context, zone, level, `${size} at y ${level}`, { claims });
+  const blocked = await levelBlockers(context, zone, level, zoneWords(zone, level), { claims });
   if (blocked !== null) return blocked;
   const held = await context.runtime.protectRegion({
     min: { x: zone.minX, y: level - FILL_MARGIN_BELOW, z: zone.minZ },
@@ -135,7 +146,7 @@ async function levelNearestTile(context: SkillContext, job: TiledZone, options: 
   for (const [index, tile] of tiles.entries()) {
     if (context.signal.aborted) return { status: "stopped" };
     let counts: LevelCounts = { moved: 0, left: 0 };
-    const what = `tile ${index + 1} of ${tiles.length} (x ${tile.minX}..${tile.maxX}, z ${tile.minZ}..${tile.maxZ}) of ${job.size} at y ${job.level}`;
+    const what = `tile ${index + 1} of ${tiles.length} (x ${tile.minX}..${tile.maxX}, z ${tile.minZ}..${tile.maxZ}) of ${zoneWords(job.zone, job.level)}`;
     const result = await levelZone(context, tile, job.level, what, { ...options, claims: [], report: (got) => { counts = got; } }, [], [zoneRegion]);
     if (result.status !== "done") return result;
     left += counts.left;
@@ -156,8 +167,8 @@ function tilesNearestFirst(tiles: readonly Zone[], from: Pick<Position, "x" | "z
   return [...tiles].sort((a, b) => distance(a) - distance(b));
 }
 
-/** "the whole 64x48 zone at y 70 is level", with the cells the tiles left because she may not dig them. */
+/** "the whole 64x48 (x 0..63, z 0..47) at y 70 zone is level", with the cells the tiles left because she may not dig them. */
 function wholeZoneLevel(job: TiledZone, left: number): string {
   const except = left === 0 ? "" : ` except ${left} cell${left === 1 ? "" : "s"} it may not dig`;
-  return `the whole ${job.size} zone at y ${job.level} is level${except}`;
+  return `the whole ${zoneWords(job.zone, job.level)} zone is level${except}`;
 }

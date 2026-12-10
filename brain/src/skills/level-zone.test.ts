@@ -49,7 +49,7 @@ test("level_area flattens the zone between two marker blocks at their level, kee
   runtime.world.set("5,63,4", "air");
   const context = contextFor(runtime, { areas: [] });
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), context);
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 at y 64: dug 2, filled 1" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 (x 2..6, z 2..5) at y 64: dug 2, filled 1" });
   const cells = builds(runtime).flatMap((call) => call.blocks);
   assert.deepEqual(cells, [
     { x: 4, y: 65, z: 3, block_name: "air" },
@@ -138,7 +138,7 @@ test("a claim beside the zone, a block past its edge, does not refuse it", async
 test("ignore_claims: true levels a zone over a claim", async () => {
   const runtime = markedZone();
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block", ignore_claims: true }), contextFor(runtime, { areas: [], claims: [tomsClaim] }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 at y 64: dug 1, filled 0" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 (x 2..6, z 2..5) at y 64: dug 1, filled 0" });
 });
 
 test("a tool worn out while leveling is made again and the batch done again, not the end of the job", async () => {
@@ -151,7 +151,7 @@ test("a tool worn out while leveling is made again and the batch done again, not
   runtime.world.set("4,64,3", "grass_block");
   runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] wooden_shovel was lost at 4,64,3; family: shovel; no shovel remains.", effect: () => runtime.addItem("wooden_shovel", -1) };
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 at y 64: dug 1, filled 0" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 (x 2..6, z 2..5) at y 64: dug 1, filled 0" });
   // The tool refetch is a means fetch (plan 2026-11-14 Task 5): the shovel is crafted at once, the planks it took made again after.
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall), ["build_structure", "craft wooden_shovel at table", "craft oak_planks at table", "build_structure"]);
 });
@@ -198,7 +198,7 @@ test("level_area lays a one-block floor over a hole, of the block asked for", as
   runtime.world.set("6,64,5", "gold_block");
   for (const y of [63, 62, 61]) runtime.world.set(`5,${y},4`, "air");
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block", fill: "cobblestone" }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 at y 64: dug 0, filled 1" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x4 (x 2..6, z 2..5) at y 64: dug 0, filled 1" });
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: 5, y: 63, z: 4, block_name: "cobblestone" }]);
 });
 
@@ -215,7 +215,7 @@ test("level_area around a player uses their level; it refuses a zone it cannot m
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }], players: [{ username: "Tom", position: { x: 10.4, y: 64, z: -3.6 } }] };
   runtime.world.set("12,64,-2", "dirt");
   const result = await runStep(stepSchema.parse({ skill: "level_area", around: "tom", radius: 2 }), contextFor(runtime));
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x5 at y 64: dug 1, filled 0" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x5 (x 8..12, z -6..-2) at y 64: dug 1, filled 0" });
 
   const alone = new FakeRuntime();
   assert.deepEqual(await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(alone)), { status: "failed", detail: "found no gold_block within 91 blocks: the zone needs two corners" });
@@ -236,7 +236,7 @@ test("level_area never levels over a protected area, her own houses included", a
   // What each area is, so the model does not just release them (live 2026-10-02).
   assert.deepEqual(result, {
     status: "failed",
-    detail: "6x6 at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them, or ask whoever asked you",
+    detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them, or ask whoever asked you",
   });
   assert.deepEqual(builds(runtime), []);
 });
@@ -250,7 +250,7 @@ test("leveling goes on around a cell it may not dig, and says so", async () => {
   // The structured audit says it, not the wording of the error (run 14 review N10).
   runtime.failNext.build_structure = { ...refusedBuild([{ x: 1, y: 64, z: 1, detail: "movement policy prohibits breaking this block" }]), error: "[BUILD_INCOMPLETE] one cell was turned down" };
   const result = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 }), contextFor(runtime));
-  assert.deepEqual(result, { status: "done", detail: "leveled 4x4 at y 64: dug 2, filled 0 (left 1 cell it may not dig, leveled around)" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 4x4 (x 0..3, z 0..3) at y 64: dug 2, filled 0 (left 1 cell it may not dig, leveled around)" });
   assert.equal(builds(runtime).length, 2, "the batch after the refused one still ran");
 });
 
@@ -291,7 +291,7 @@ test("level_area tells a pit whatever the count of blocks, when it is done", asy
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
   runtime.groundTop = 67;
   const result = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 2, z2: 2, y: 64 }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 3x3 at y 64: dug 36, filled 0 (this digs a pit 4 deep)" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 3x3 (x 0..2, z 0..2) at y 64: dug 36, filled 0 (this digs a pit 4 deep)" });
 });
 
 test("level_area around a player levels the same place for the whole objective, wherever the player goes", async () => {
@@ -306,11 +306,11 @@ test("level_area around a player levels the same place for the whole objective, 
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 30.5, y: 68, z: 20.5 } }] };
   const again = await runStep(step, contextFor(runtime, { levelSites }));
   assert.equal(again.status, "done");
-  assert.match(again.status === "done" ? again.detail : "", /^leveled 5x5 at y 64: /u);
+  assert.match(again.status === "done" ? again.detail : "", /^leveled 5x5 \(x 8\.\.12, z -6\.\.-2\) at y 64: /u);
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks).slice(first.length), first, "the first zone, at the first level");
   // Another objective (no shared record) goes where Tom is now.
   const moved = await runStep(step, contextFor(runtime, { levelSites: new Map() }));
-  assert.match(moved.status === "done" ? moved.detail : "", /^leveled 5x5 at y 68: /u);
+  assert.match(moved.status === "done" ? moved.detail : "", /^leveled 5x5 \(x 28\.\.32, z 18\.\.22\) at y 68: /u);
 });
 
 test("level_area builds one support column under a platform in the air, then fills the layer outward from it", async () => {
@@ -319,7 +319,7 @@ test("level_area builds one support column under a platform in the air, then fil
   runtime.groundTop = 118;
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 40 }], players: [{ username: "Tom", position: { x: 10.5, y: 123, z: 10.5 } }] };
   const result = await runStep(stepSchema.parse({ skill: "level_area", around: "Tom", radius: 2 }), contextFor(runtime, { levelSites: new Map() }));
-  assert.deepEqual(result, { status: "done", detail: "leveled 5x5 at y 123: dug 0, filled 28 (3 of them a support column up from the ground)" });
+  assert.deepEqual(result, { status: "done", detail: "leveled 5x5 (x 8..12, z 8..12) at y 123: dug 0, filled 28 (3 of them a support column up from the ground)" });
   const batches = builds(runtime).map((call) => call.blocks.map(({ x, y, z }) => `${x},${y},${z}`));
   assert.deepEqual(batches[0], ["10,119,10", "10,120,10", "10,121,10"], "the column first, bottom up");
   assert.equal(batches[1]!.length, 25);
@@ -331,7 +331,7 @@ test("level_area refuses a platform in the air with no ground within reach, befo
   runtime.groundTop = 20;
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 40 }] };
   const result = await runStep(stepSchema.parse({ skill: "level_area", x1: 0, z1: 0, x2: 4, z2: 4, y: 123 }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "leveling 5x5 at y 123 would build a platform in the air with no solid ground within 16 blocks under it: choose a nearer height" });
+  assert.deepEqual(result, { status: "failed", detail: "leveling 5x5 (x 0..4, z 0..4) at y 123 would build a platform in the air with no solid ground within 16 blocks under it: choose a nearer height" });
   assert.deepEqual(builds(runtime), []);
 });
 
