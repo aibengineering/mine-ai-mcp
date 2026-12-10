@@ -1,5 +1,6 @@
 // What a new house's site meets before anything is protected or dug: the protected areas and others' sign claims in the
 // way and where the nearest clear site is, and what the new house would do to the unfinished one on record.
+import { askerWay } from "../asker-words.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { areaBoxes, claimsOver, describeClaimBlocker, describeSiteBlocker, earlierProtections, ignoreClaimsClause, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -29,8 +30,8 @@ export async function siteRefusal(context: SkillContext, site: { template: Templ
   const found = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing);
   const clear = found === null ? null : await groundedDoor(context.runtime, found);
   const where = clear === null
-    ? `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-    : `the nearest site clear of them has its ${entry} ${describeWay(plan.site.door, clear)} of this one's ${entry}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
+    ? `no site clear of protected areas${claims.length === 0 ? "" : " and claimed places"} within ${SITE_SEARCH} blocks: ${context.requester ? `${askerWay(context.requester)}, or ` : ""}build somewhere else`
+    : `the nearest site clear of them has its ${entry} ${describeWay(plan.site.door, clear)} of this one's ${entry}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates${context.requester ? `, or ${askerWay(context.requester)}` : ""}`;
   const houses = { self: context.self, unfinished, places: context.places?.() ?? [], templates: context.templates };
   const blockers = [...blocked.map((area) => describeSiteBlocker(houses, area)), ...claimed.map(describeClaimBlocker)].join("; ");
   const override = blocked.length === 0 ? ignoreClaimsClause("build here") : "";

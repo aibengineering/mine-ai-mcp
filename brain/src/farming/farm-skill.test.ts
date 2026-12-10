@@ -528,6 +528,18 @@ test("a farm's walk with no unfinished house keeps nothing", async () => {
   assert.equal(walk.keep_items, undefined);
 });
 
+// T5a (plan 2026-12-10-order-completion): the asker is named when an order is on; with none, the refusal asks nobody.
+test("a farm with no clear plot anywhere names the asker only when an order is on (plan 2026-12-10-order-completion T5a)", async () => {
+  const everywhere = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 }, sign: { x: -61, y: 65, z: -60 }, lines: ["Tom", "", "", ""] } as const;
+  const inventory = [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }];
+  const asked = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(farmRuntime(inventory), { claims: [everywhere], requester: "Mira" }));
+  assert.match(asked.status === "failed" ? asked.detail : "", /no plot clear of protected areas and claimed places within \d+ blocks: give the order up saying why: Mira hears your reason, or farm somewhere else/u);
+  const alone = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(farmRuntime(inventory), { claims: [everywhere] }));
+  const detail = alone.status === "failed" ? alone.detail : "";
+  assert.match(detail, /no plot clear of protected areas and claimed places within \d+ blocks: farm somewhere else/u);
+  assert.doesNotMatch(detail, /whoever asked you|ask whoever/u);
+});
+
 test("a farm with no plot clear of another's claim nearby names the claim, the nearest clear plot and ignore_claims; with ignore_claims it is made there (plan 2026-11-25-sign-claims T7b)", async () => {
   // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
   const claim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 }, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;

@@ -1,4 +1,5 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { askerWay } from "../asker-words.ts";
 import { z } from "zod";
 import { FARM_RANGE, type Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
@@ -141,7 +142,7 @@ function keptOffRefusal(context: SkillContext, plot: FarmPlot, what: string, { a
   const clear = nearestClearSpot([...areaBoxes(areas), ...claims], water, (spot) => farmBox(farmPlot(spot, plot.size)));
   const clearOf = `protected areas${claims.length === 0 ? "" : " and claimed places"}`;
   const where = clear === null
-    ? `no plot clear of ${clearOf} within ${SITE_SEARCH} blocks: ask whoever asked you, or farm somewhere else`
+    ? `no plot clear of ${clearOf} within ${SITE_SEARCH} blocks: ${context.requester ? `${askerWay(context.requester)}, or ` : ""}farm somewhere else`
     : `the nearest plot clear of them has its middle ${describeWay(water, clear)} of this plot's middle, at ${clear.x} ${clear.y + 1} ${clear.z} (clear of ${clearOf}; its ground is checked when you farm there): farm there with those coordinates, or if that fails for its ground, farm somewhere else`;
   const overlaps = [...(blocked.length === 0 ? [] : [describeOverlaps(context, blocked)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   return `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) ${overlaps}; ${where}${blocked.length === 0 ? ignoreClaimsClause("farm here") : ""}`;

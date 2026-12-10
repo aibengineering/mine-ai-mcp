@@ -1,5 +1,6 @@
 // Making a zone flat at a walking level: the protection of its margin, the plan, the tools and fill, the batches.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { askerWay } from "../asker-words.ts";
 import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, type TerrainCell, type Zone } from "../building/terrain.ts";
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import type { Stacks } from "../gathering/stacks.ts";
@@ -85,7 +86,8 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   if (overlapping.length === 0 && claimed.length === 0) return null;
   const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
-  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}, or ask whoever asked you${override}` };
+  const asker = context.requester ? `, or ${askerWay(context.requester)}` : "";
+  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}` };
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */

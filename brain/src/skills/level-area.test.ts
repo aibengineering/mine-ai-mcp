@@ -102,7 +102,9 @@ test("level_area refuses a zone another owner's area reaches into before any til
   runtime.world.set("-10,64,-10", "dirt");
   runtime.areas = [{ regionId: 9, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } }];
   const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it, or ask whoever asked you" });
+  assert.deepEqual(result, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it" });
+  const asked = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], requester: "Tom" }));
+  assert.deepEqual(asked, { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #9 'Steve's garden' (owned by Steve): choose another zone clear of it, or give the order up saying why: Tom hears your reason" }, "the asker is named when there is one (plan 2026-12-10-order-completion T5a)");
   assert.deepEqual(builds(runtime), []);
 });
 

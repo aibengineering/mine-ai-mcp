@@ -236,7 +236,7 @@ test("level_area never levels over a protected area, her own houses included", a
   // What each area is, so the model does not just release them (live 2026-10-02).
   assert.deepEqual(result, {
     status: "failed",
-    detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them, or ask whoever asked you",
+    detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them",
   });
   assert.deepEqual(builds(runtime), []);
 });

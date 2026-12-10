@@ -153,6 +153,20 @@ test("an unfinished wall built for Tom is named with him in a new site's note, t
   assert.equal(replacedHouseNote(contextFor(botAtOrigin(), { self: "Ayla" }), wall, []), "; your unfinished stone wall for Tom at 10 64 3 is no longer tracked");
 });
 
+// T5a (plan 2026-12-10-order-completion): the asker is named in both refusals when there is one, and never when there is none.
+test("a new house's site refusal names the asker only when an order is on: the nearest clear site and no clear site", async () => {
+  const claim = claimOver(await defaultHouseBox());
+  const asked = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim], requester: "Mira" })));
+  assert.match(asked, /build there with those coordinates, or give the order up saying why: Mira hears your reason/u);
+  const alone = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim] })));
+  assert.match(alone, /build there with those coordinates/u);
+  assert.doesNotMatch(alone, /whoever asked you|ask whoever/u);
+  // Claims over the whole search radius: no clear site at all.
+  const everywhere = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 }, sign: { x: -61, y: 65, z: -60 }, lines: ["Tom", "", "", ""] } as const;
+  const none = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [everywhere], requester: "Mira" })));
+  assert.match(none, /no site clear of protected areas and claimed places within \d+ blocks: give the order up saying why: Mira hears your reason, or build somewhere else/u);
+});
+
 test("ignore_claims keeps the site clear of protected areas still, and an area's refusal does not offer ignore_claims", async () => {
   const box = await defaultHouseBox();
   const runtime = botAtOrigin();
