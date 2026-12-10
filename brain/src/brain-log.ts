@@ -92,6 +92,8 @@ export type BrainEvent =
     readonly thought: string;
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
+    /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
+    readonly goesOn?: string;
     readonly ms: number;
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
