@@ -143,7 +143,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "sleep":
     case "dig_shelter":
     case "protect_area":
-    case "release_area": return null;
+    case "release_area":
+    case "wait": return null;
   }
 }
 
@@ -174,6 +175,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   dig_shelter: [],
   protect_area: [],
   release_area: [],
+  wait: [],
 };
 
 /** A part of a step's time spent on one activity. */

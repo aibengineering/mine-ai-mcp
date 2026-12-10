@@ -6,9 +6,10 @@ import type { StepRecord } from "./mind.ts";
 const DONE_AFTER_PART = "done after part";
 
 /** A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
- * "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains). Not after a part of a job. */
+ * "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains). Not after a part of a job, nor
+ * after a result that says the same step again is a normal move: "answer done" would end an order still waiting. */
 export function repeatSendBack(label: string, last: StepRecord | undefined, resent: Set<string>): string | null {
-  if (last !== undefined && last.outcome === "done" && last.goesOn === undefined && last.step === label && !resent.has(label)) {
+  if (last !== undefined && last.outcome === "done" && last.goesOn === undefined && !last.sendAgain && last.step === label && !resent.has(label)) {
     resent.add(label);
     return `"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`;
   }

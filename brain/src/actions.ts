@@ -137,6 +137,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
   z.strictObject({ skill: z.literal("abandon_house") }),
   z.strictObject({ skill: z.literal("list_houses"), family: z.string().trim().min(1).max(40) }),
+  z.strictObject({ skill: z.literal("wait"), seconds: z.number().int().min(5).max(60), for: playerName }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -162,14 +163,14 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "farm",
+  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "farm", "wait",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2. */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true }> = {
   follow_player: {}, go_to_player: {}, go_to: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true }, dig_shelter: { answersNight: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, farm: {},
+  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, farm: {}, wait: {},
 };
 
 /** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
@@ -224,6 +225,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
     case "list_houses": return `{"skill":"list_houses","family":"<family>"}  read the houses of a family you know, your own too (one line each: size, floors, blocks, main materials, what its first stage takes, description); each line ends with the step that builds it`;
+    case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
   }
 }
 
@@ -279,6 +281,7 @@ export function describeStep(step: Step): string {
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;
+    case "wait": return `wait up to ${step.seconds} s for ${step.for} to move`;
   }
 }
 

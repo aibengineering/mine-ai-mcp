@@ -170,7 +170,7 @@ async function tellOccupied(context: SkillContext, what: string, cells: readonly
   return playersIn(cells, players).map(({ name, cell }) => {
     const at = `${cell.x} ${cell.y} ${cell.z}`;
     context.progress?.(`${name} stands in a cell of ${what} at ${at}: it cannot be placed until they step out`, { now: true });
-    return `; ${name} stands in a cell of it (${at}): no step moves a player: they must step out themselves; send the same step only once they have left it`;
+    return `; ${name} stands in a cell of it (${at}): no step moves a player: they must step out themselves; send {"skill":"wait","seconds":30,"for":"${name}"} until they have left it, then the same step again`;
   }).join("");
 }
 

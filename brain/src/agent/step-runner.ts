@@ -101,6 +101,8 @@ export class StepRunner {
       const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
       result = await withMaterialsKept(options.runtime, held, () => runStep(decision.step, context));
       after = await options.runtime.status().catch(() => null);
+      // A step that sent no action (a wait) has no cancelled action to betray a death: only its last read can.
+      if (after !== null && actions.length === 0) death.sample(after);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
         await this.checkVisit(context, after);
@@ -242,7 +244,7 @@ export class StepRunner {
         ? { step: label, outcome: "failed", detail: stalled }
         : result.status === "stopped"
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
-          : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.site !== undefined && { site: result.site }) };
+          : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.site !== undefined && { site: result.site }) };
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     const owed = this.host.relations?.trades.owed() ?? [];
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) record = { ...record, detail: `${record.detail}; ${junkHint(room, new Set([...this.neededFor(room, work), ...heldKinds(owed, room.inventory)]))}` };

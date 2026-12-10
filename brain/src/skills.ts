@@ -29,6 +29,7 @@ import { listHouses } from "./skills/list-houses.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-action.ts";
+import { waitFor } from "./skills/wait.ts";
 import { houseReserve } from "./walks.ts";
 
 export interface SkillContext {
@@ -139,6 +140,8 @@ export type SkillResult =
     readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
     /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
     readonly goesOn?: string;
+    /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
+    readonly sendAgain?: true;
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
   }
@@ -186,6 +189,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "improve_house": return await improveHouse(context, step);
       case "abandon_house": return await abandonHouse(context);
       case "farm": return await farm(context, step);
+      case "wait": return await waitFor(context, step);
     }
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };

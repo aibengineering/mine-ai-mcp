@@ -236,8 +236,12 @@ export async function loadPersona(path: string): Promise<Persona> {
 /** The skills that come with `build`: a character who may build a house may also improve it, give it up and look up other families' houses. */
 const HOUSE_SKILLS = ["improve_house", "abandon_house", "list_houses"] as const satisfies readonly SkillName[];
 
-/** The skills a character may use: its own list or the whole catalog, plus the house skills when it may build. */
+/** The basic functions every character has, whatever its own list says: results ask for them (a player must move first). */
+const BASIC_SKILLS = ["wait"] as const satisfies readonly SkillName[];
+
+/** The skills a character may use: its own list or the whole catalog, plus the house skills when it may build, and the basic ones. */
 export function personaSkills(persona: Pick<Persona, "skills">): readonly SkillName[] {
   const skills = persona.skills ?? SKILL_NAMES;
-  return skills.includes("build") ? [...skills, ...HOUSE_SKILLS.filter((skill) => !skills.includes(skill))] : skills;
+  const granted: readonly SkillName[] = skills.includes("build") ? [...HOUSE_SKILLS, ...BASIC_SKILLS] : BASIC_SKILLS;
+  return [...skills, ...granted.filter((skill) => !skills.includes(skill))];
 }

@@ -1,7 +1,8 @@
 // A player standing in a cell of a build: the model is told they must step out, and the order's narration says so.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type Step } from "../actions.ts";
+import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { stepSchema, type Step } from "../actions.ts";
 import type { StepRecord } from "../mind.ts";
 import { runStep, type SkillContext, type SkillResult, type UnfinishedHouse } from "../skills.ts";
 import { loopVerdict } from "../step-loop-rules.ts";
@@ -16,7 +17,9 @@ import { builds, contextFor, refusedBuild } from "./skill-fixtures.test.ts";
 const WALL: Step = { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" };
 const RESUMES = '{"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east","for":"Steve"} resumes it';
 const STOPPED = "a stone wall stopped at part 2/5: [BUILD_INCOMPLETE] 1 cell still wrong: 1 were refused.";
-const IN_CELL = "; Tester stands in a cell of it (6 69 -14): no step moves a player: they must step out themselves; send the same step only once they have left it";
+const WAIT_FOR_TESTER = '{"skill":"wait","seconds":30,"for":"Tester"}';
+const THEN = `no step moves a player: they must step out themselves; send ${WAIT_FOR_TESTER} until they have left it, then the same step again`;
+const IN_CELL = `; Tester stands in a cell of it (6 69 -14): ${THEN}`;
 const FACT = "Tester stands in a cell of a stone wall at 6 69 -14: it cannot be placed until they step out";
 
 const CELL = { x: 6, y: 69, z: -14 };
@@ -102,7 +105,62 @@ test("a house's refused cell with a player in it says the same words, naming the
   const at = `${cell!.x} ${cell!.y} ${cell!.z}`;
   assert.deepEqual(site.occupied(), [{ fact: `Tester stands in a cell of a small rustic house at ${at}: it cannot be placed until they step out`, now: true }]);
   assert.match(detailOf(result), /^a small rustic house stopped at part 2\//u);
-  assert.ok(detailOf(result).includes(`; Tester stands in a cell of it (${at}): no step moves a player: they must step out themselves; send the same step only once they have left it; `), detailOf(result));
+  assert.ok(detailOf(result).includes(`; Tester stands in a cell of it (${at}): ${THEN}; `), detailOf(result));
+});
+
+/** The wall's part 2 refused for Tester, who stands in the middle of its first cell; `cell` is that cell. */
+async function refusedInAPlannedCell(): Promise<{ readonly site: Site; readonly cell: Position; readonly detail: string }> {
+  const site = wallSite([]);
+  let cell: Position | undefined;
+  const submit = site.runtime.submit.bind(site.runtime);
+  site.runtime.submit = async (tool, input, ...rest) => {
+    if (tool === "build_structure" && builds(site.runtime).length === 1) {
+      const { x, y, z } = (input as { blocks: Position[] }).blocks[0]!;
+      cell = { x, y, z };
+      site.runtime.snapshot = { ...site.runtime.snapshot, players: [tester({ x: x + 0.5, y, z: z + 0.5 })] };
+      site.runtime.failNext.build_structure = refusedBuild([{ ...cell, detail: "overlaps player Tester", cause: "entity" }]);
+      site.runtime.submit = submit;
+    }
+    return submit(tool, input, ...rest);
+  };
+  const result = await runStep(WALL, site.context);
+  assert.equal(result.status, "failed", detailOf(result));
+  return { site, cell: cell!, detail: detailOf(result) };
+}
+
+/** Runs the wait step the refusal's text names, moving the players to `players` once it is under way. */
+async function runNamedWait(site: Site, detail: string, players: readonly NearbyPlayer[]): Promise<SkillResult> {
+  const named = stepSchema.parse(JSON.parse(/\{"skill":"wait"[^}]*\}/u.exec(detail)?.[0] ?? "null"));
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const waiting = runStep(named, site.context);
+  await flush();
+  site.runtime.snapshot = { ...site.runtime.snapshot, players };
+  return await clock.settle(waiting, 2_000);
+}
+
+test("the wait the refusal names ends when the player has left, and the same build then places the cell", async () => {
+  const { site, cell, detail } = await refusedInAPlannedCell();
+  // The wall runs along z: 3 blocks along x is clear of it.
+  const waited = await runNamedWait(site, detail, [tester({ x: cell.x + 3.5, y: cell.y, z: cell.z + 0.5 })]);
+  assert.equal(waited.status, "done", detailOf(waited));
+  const sent = builds(site.runtime).length;
+  const second = await runStep(WALL, site.context);
+  assert.equal(second.status, "done", detailOf(second));
+  const placed = builds(site.runtime).slice(sent).flatMap((call) => call.blocks);
+  assert.ok(placed.some((block) => block.x === cell.x && block.y === cell.y && block.z === cell.z), JSON.stringify(cell));
+});
+
+test("a player who steps one block along the wall ends the wait, and the build sent again is refused naming the new cell", async () => {
+  const { site, cell, detail } = await refusedInAPlannedCell();
+  // The wall facing east runs south: one block along it is z + 1.
+  const next = { x: cell.x, y: cell.y, z: cell.z + 1 };
+  const there = tester({ x: next.x + 0.5, y: next.y, z: next.z + 0.5 });
+  const waited = await runNamedWait(site, detail, [there]);
+  assert.deepEqual(waited, { status: "done", detail: `waited 1 s: Tester moved 1.0 blocks (now at ${next.x} ${next.y} ${next.z})`, sendAgain: true });
+  site.runtime.failNext.build_structure = refusedBuild([{ ...next, detail: "overlaps player Tester", cause: "entity" }]);
+  const second = await runStep(WALL, site.context);
+  assert.ok(detailOf(second).includes(`; Tester stands in a cell of it (${next.x} ${next.y} ${next.z}): ${THEN}`), detailOf(second));
 });
 
 test("every player in a refused cell is named, each with the first cell they stand in", async () => {

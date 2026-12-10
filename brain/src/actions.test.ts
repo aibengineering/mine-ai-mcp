@@ -72,6 +72,22 @@ test("improve_house swaps back for the house's own blocks", () => {
   assert.match(skillUsage("improve_house", "europe"), /for the house's own blocks/u);
 });
 
+test("the wait line says what it does and when to use it", () => {
+  assert.equal(skillUsage("wait", "europe"), '{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)');
+});
+
+test("a wait takes 5 to 60 whole seconds and the player it waits for", () => {
+  const parses = (fields: object) => stepSchema.safeParse({ skill: "wait", ...fields }).success;
+  assert.deepEqual(stepSchema.parse({ skill: "wait", seconds: 5, for: "Tester" }), { skill: "wait", seconds: 5, for: "Tester" });
+  assert.equal(parses({ seconds: 60, for: "Tester" }), true);
+  assert.equal(parses({ seconds: 4, for: "Tester" }), false);
+  assert.equal(parses({ seconds: 61, for: "Tester" }), false);
+  assert.equal(parses({ seconds: 5.5, for: "Tester" }), false);
+  assert.equal(parses({ seconds: 30 }), false, "for whom");
+  assert.equal(parses({ for: "Tester" }), false, "how long");
+  assert.equal(describeStep({ skill: "wait", seconds: 30, for: "Tester" }), "wait up to 30 s for Tester to move");
+});
+
 test("collect_block, get_items, farm and level_area accept ignore_claims, a boolean, absent by default; no usage line names it", () => {
   const items = [{ item: "oak_log", count: 4 }];
   const steps = [

@@ -185,6 +185,7 @@ export interface StepRecord {
   readonly detail: string;
   /** `SkillResult`'s fields of the same names; not shown to the model. */
   readonly goesOn?: string;
+  readonly sendAgain?: true;
   readonly site?: string;
 }
 

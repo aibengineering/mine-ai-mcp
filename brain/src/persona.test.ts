@@ -5,7 +5,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
+import { workSystemPrompt } from "./llm-mind.ts";
 import { loadPersona, personaSchema, personaSkills } from "./persona.ts";
 
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
@@ -81,12 +83,21 @@ test("feeling multipliers default to the owner's pick and each may be set from 0
 
 test("a persona allowed to build may improve its house, give it up and look up other families' houses too", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
-  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to", "build"] })), ["go_to", "build", "improve_house", "abandon_house", "list_houses"]);
-  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to"] })), ["go_to"]);
-  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["build", "abandon_house"] })), ["build", "abandon_house", "improve_house", "list_houses"]);
+  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to", "build"] })), ["go_to", "build", "improve_house", "abandon_house", "list_houses", "wait"]);
+  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to"] })), ["go_to", "wait"]);
+  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["build", "abandon_house"] })), ["build", "abandon_house", "improve_house", "list_houses", "wait"]);
   assert.ok(personaSkills(personaSchema.parse(base)).includes("list_houses"));
   assert.ok(personaSkills(personaSchema.parse(base)).includes("abandon_house"));
   assert.ok(personaSkills(personaSchema.parse(base)).includes("improve_house"));
+});
+
+test("every character may wait, whatever its own list says, and its work prompt shows how", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const own = personaSchema.parse({ ...base, skills: ["build", "go_to"] });
+  assert.ok(workSystemPrompt(own, false).includes(`- ${skillUsage("wait", "europe")}`));
+  // A list that names it, and the whole catalog, hold it once.
+  assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["wait", "go_to"] })), ["wait", "go_to"]);
+  assert.equal(personaSkills(personaSchema.parse(base)).filter((skill) => skill === "wait").length, 1);
 });
 
 test("conversation settings default", () => {
