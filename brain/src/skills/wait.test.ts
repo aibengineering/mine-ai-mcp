@@ -61,7 +61,7 @@ test("a wait ends once the player has moved 1 block, sideways, up or down, sayin
 test("a player who is not seen fails the wait at once", async () => {
   const cases = [
     { players: [], detail: "cannot see Tester: Tester is not online now" },
-    { players: [tester(null)], detail: "cannot see Tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are" },
+    { players: [tester(null)], detail: "cannot see Tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so" },
   ];
   for (const { players, detail } of cases) {
     const clock = createFakeClock({ mode: "mocked" });
@@ -71,6 +71,18 @@ test("a player who is not seen fails the wait at once", async () => {
     assert.equal(site.polls(), 0);
     assert.equal(clock.pendingGlobalTimers(), 0);
   }
+});
+
+test("a player who is not seen inside an order fails the wait naming the asker as the one who hears the reason (plan 2026-12-10-order-completion T5b)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const site = watching(() => [tester(null)]);
+  assert.deepEqual(await clock.settle(runStep(WAIT, contextFor(site.runtime, { requester: "Steve" })), 0), {
+    status: "failed",
+    detail: "cannot see Tester: Tester is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason",
+  });
+  assert.equal(site.polls(), 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 test("a wait for itself fails at once, naming the step that does move it", async () => {

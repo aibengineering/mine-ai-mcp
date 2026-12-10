@@ -34,7 +34,7 @@ export async function waitFor(context: SkillContext, step: Extract<Step, { skill
   if (isSelf(step.for, context.self)) return { status: "failed", detail: `${step.for} is you: wait is for another player to move; to move yourself, send go_to` };
   const snapshot = await runtime.status();
   const player = findPlayer(snapshot, step.for);
-  if (!player?.position) return { status: "failed", detail: `cannot see ${step.for}: ${unseenPlayer(snapshot, step.for)}` };
+  if (!player?.position) return { status: "failed", detail: `cannot see ${step.for}: ${unseenPlayer(snapshot, step.for, context.requester)}` };
   const began = monotonicNow();
   const deadline = began + step.seconds * 1_000;
   for (;;) {

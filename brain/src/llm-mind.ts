@@ -258,7 +258,7 @@ export class LlmMind implements Mind {
           const wanted = step.data.for;
           const player = input.snapshot.players.find((entry) => entry.username.toLowerCase() === wanted.toLowerCase());
           if (player !== undefined || wanted === "player") {
-            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, say so or ask where they are`);
+            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, ${input.objective.requester !== null ? "give it up saying where you looked: whoever asked hears it" : "say so"}`);
           }
           if (wanted === "air") throw new SendBack("air is everywhere: to find a clear site, use the coordinates the last failure gave");
           // A block the last explore already found known is fetched, not explored for again (live 2026-10-11 run 10: Kenji and

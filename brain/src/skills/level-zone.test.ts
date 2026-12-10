@@ -13,7 +13,14 @@ test("level_area explains when the player is online but out of sight", async () 
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
   const result = await runStep(stepSchema.parse({ skill: "level_area", around: "Tom" }), contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to level the ground around them: Tom is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are" });
+  assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to level the ground around them: Tom is online but too far away for you to know where they are: go_to a place you know, or say so" });
+});
+
+test("level_area inside an order names the asker as the one who hears the give-up reason (plan 2026-12-10-order-completion T5b)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
+  const result = await runStep(stepSchema.parse({ skill: "level_area", around: "Tom" }), contextFor(runtime, { requester: "Steve" }));
+  assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to level the ground around them: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
 });
 
 test("protect_area keeps a radius around a seen player, owned by that player, and release_area gives it back", async () => {
@@ -28,6 +35,14 @@ test("protect_area keeps a radius around a seen player, owned by that player, an
   assert.deepEqual(await runStep({ skill: "release_area", area: 1 }, context), { status: "done", detail: "released area #1: I may dig and place blocks there again" });
   assert.deepEqual(areas, []);
   assert.equal((await runStep({ skill: "release_area", area: 1 }, context)).status, "failed");
+});
+
+test("protect_area inside an order names the asker as the one who hears the give-up reason (plan 2026-12-10-order-completion T5b)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
+  const result = await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), contextFor(runtime, { requester: "Steve" }));
+  assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
+  assert.deepEqual(runtime.areas, [], "nothing is protected");
 });
 
 test("protect_area needs a player in sight or coordinates", async () => {

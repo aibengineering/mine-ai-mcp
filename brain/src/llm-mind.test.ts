@@ -1106,8 +1106,18 @@ test("explore for a player or for air goes back before it runs (live 2026-10-11 
   const { action, mind } = scriptedMind();
   action.reply({ thought: "Look.", step: explore("tester") }, { thought: "Look.", step: explore("air") }, { thought: "Look.", step: explore("oak_log") });
   assert.deepEqual((await mind.next(input, signal)).kind, "step");
-  assert.match(action.requests[1]?.at(-1)?.content ?? "", /"Tester" is a player: go_to_player reaches a player you can see; if you cannot see them, say so or ask where they are/u);
+  assert.match(action.requests[1]?.at(-1)?.content ?? "", /"Tester" is a player: go_to_player reaches a player you can see; if you cannot see them, give it up saying where you looked: whoever asked hears it/u);
   assert.match(action.requests[2]?.at(-1)?.content ?? "", /air is everywhere: to find a clear site, use the coordinates the last failure gave/u);
+});
+
+test("an own player-explore with no asker says so, not who hears it (plan 2026-12-10-order-completion T5b)", async () => {
+  const base = workInput("find a site", { objective: { text: "find a site", requester: null, purpose: null } });
+  const input = { ...base, snapshot: { ...base.snapshot, players: [{ username: "Tester", position: null }] } };
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Look.", step: { skill: "explore", toward: "north", chunks: 2, for: "tester" } }, { thought: "Look.", step: { skill: "explore", toward: "north", chunks: 2, for: "oak_log" } });
+  assert.deepEqual((await mind.next(input, signal)).kind, "step");
+  assert.match(action.requests[1]?.at(-1)?.content ?? "", /if you cannot see them, say so\b/u);
+  assert.doesNotMatch(action.requests[1]?.at(-1)?.content ?? "", /whoever asked/u);
 });
 
 test("an explore for a block the last explore found known goes back every time, unless a get_items of it failed since (live 2026-10-11 run 10: explore for oak_log 40 times)", async () => {

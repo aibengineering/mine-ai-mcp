@@ -51,7 +51,7 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
     // The first look fixes the place for the whole objective (the player may walk or fly away between two steps).
     const fixed = context.levelSites?.get(step.around.toLowerCase());
     const seen = fixed ?? whereIs(snapshot, step.around, context.self);
-    if (seen === null) return { status: "failed", detail: `cannot see ${step.around} to level the ground around them: ${unseenPlayer(snapshot, step.around)}` };
+    if (seen === null) return { status: "failed", detail: `cannot see ${step.around} to level the ground around them: ${unseenPlayer(snapshot, step.around, context.requester)}` };
     const site = { x: Math.floor(seen.x), y: Math.floor(seen.y), z: Math.floor(seen.z) };
     if (fixed === undefined) context.levelSites?.set(step.around.toLowerCase(), site);
     zone = { minX: site.x - step.radius, maxX: site.x + step.radius, minZ: site.z - step.radius, maxZ: site.z + step.radius };
