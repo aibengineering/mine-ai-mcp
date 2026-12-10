@@ -210,14 +210,18 @@ function crowdedSnapshotAndAreas() {
   return { snapshot, areas, places: manyPlaces(), claims: fullClaims() };
 }
 
+/** An order of over 300 characters with commas and quotes, asked by a 16-character name. */
+function longOrder(): Objective {
+  return { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
+}
+
 /**
  * A night respawn's four-option event (spec D5): a home 40 characters long, home, deaths and bed facts,
- * the gear at its longest, an order of 300 characters with commas and quotes, requested by
- * a 16-character name, that the running step works on (the order is on top, so the carry-on option names it and the
- * requester hears the answer).
+ * the gear at its longest, the {@link longOrder} that the running step works on (the order is on top, so the carry-on
+ * option names it and the requester hears the answer).
  */
 export function situationWorst(): NonNullable<WorkInput["situation"]> {
-  const order: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
+  const order = longOrder();
   const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 400, y: 64, z: 0 }, facing: "north", materials: {} } };
   // The longest gear of spec D5: melee, bow and shield ids of 30 characters; exposure 1 gives the longest risk suffix (100%).
   const item30 = (index: number) => `long_gear_item_${index}`.padEnd(30, "x");
@@ -242,6 +246,23 @@ export function workWorst(): WorkInput {
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
     situation: situationWorst(),
+  };
+}
+
+/**
+ * The work tier's worst case of an order's own call, where the order check shows: {@link workWorst} with no event, the
+ * {@link longOrder} with its failures, and a last step that ended done with a detail as long as any.
+ */
+export function workWorstOrder(): WorkInput {
+  const worst = workWorst();
+  const objective = longOrder();
+  const longest = Math.max(...worst.steps.map((record) => record.detail.length));
+  return {
+    ...worst,
+    situation: undefined,
+    objective,
+    steps: [...worst.steps.slice(0, -1), { step: "get 10 oak_log", outcome: "done", detail: filler(longest, "step10") }],
+    earlierFailures: failures(8, 2, 700, objective.text),
   };
 }
 

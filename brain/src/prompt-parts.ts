@@ -8,6 +8,7 @@ import { describeActivity } from "./activities.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
 import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
+import { orderCheckLine } from "./order-check.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
@@ -324,7 +325,7 @@ export function situationEventPart(situation: NonNullable<WorkInput["situation"]
   return { key: "situation-event", render, maxLevel: 1, label: () => "situation-event: facts line dropped", before: "\n" };
 }
 
-/** The work tier's user message as parts, in the order it has always had them. */
+/** The work tier's user message as parts: the older ones in the order they have always had, then the order check. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
@@ -336,6 +337,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     stepsPart(input.steps),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", nowCarried(input), "\n\n"),
+    fixedPart("order-check", orderCheckLine(objective, input.steps.at(-1), input.situation !== undefined), "\n\n"),
   ];
 }
 

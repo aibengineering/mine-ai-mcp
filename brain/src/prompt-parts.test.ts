@@ -7,7 +7,8 @@ import { ACTIVITIES } from "./activities.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst, workWorstOrder } from "./prompt-fixtures.ts";
+import { orderCheckLine } from "./order-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -20,23 +21,25 @@ const part = (parts: readonly PromptPart[], key: string): PromptPart => {
   return found;
 };
 const unlimited = (parts: readonly PromptPart[], tier: MindTier) => fitPrompt("", parts, SHRINK_ORDER[tier], Number.POSITIVE_INFINITY, 3.4);
+/** A work golden file holds no order check: its fixture is an order whose last step ended done, so the line follows it. */
+const goldenThenOrderCheck = (name: string, input: WorkInput) => `${golden(name)}\n\n${orderCheckLine(input.objective, input.steps.at(-1), false)}`;
 
-test("level 0 is today's text: every fixture fitted with no limit equals its golden file, nothing shrunk", () => {
-  const cases: [string, readonly PromptPart[], MindTier][] = [
-    ["work-p50", workParts(workP50()), "work"],
-    ["work-large", workParts(workLarge()), "work"],
-    ["goal-p50", goalParts(goalP50()), "goal"],
-    ["chat-p50", chatParts(chatP50(), true), "chat"],
+test("level 0 is today's text: every fixture fitted with no limit equals its golden file (a work one then its order check), nothing shrunk", () => {
+  const cases: [string, readonly PromptPart[], MindTier, string][] = [
+    ["work-p50", workParts(workP50()), "work", goldenThenOrderCheck("work-p50", workP50())],
+    ["work-large", workParts(workLarge()), "work", goldenThenOrderCheck("work-large", workLarge())],
+    ["goal-p50", goalParts(goalP50()), "goal", golden("goal-p50")],
+    ["chat-p50", chatParts(chatP50(), true), "chat", golden("chat-p50")],
   ];
-  for (const [name, parts, tier] of cases) {
+  for (const [name, parts, tier, expected] of cases) {
     const fitted = unlimited(parts, tier);
-    assert.equal(fitted.text, golden(name), name);
+    assert.equal(fitted.text, expected, name);
     assert.deepEqual(fitted.shrunk, [], name);
   }
   // The median prompts fit the real budget as they are.
-  for (const [name, parts, tier] of cases.filter(([name]) => name.endsWith("p50"))) {
+  for (const [name, parts, tier, expected] of cases.filter(([name]) => name.endsWith("p50"))) {
     const fitted = fitPrompt("", parts, SHRINK_ORDER[tier], PROMPT_BUDGET[tier], 3.4);
-    assert.equal(fitted.text, golden(name), name);
+    assert.equal(fitted.text, expected, name);
     assert.deepEqual(fitted.shrunk, [], name);
   }
 });
@@ -46,13 +49,15 @@ test("the worst case of every tier fits its budget with the room still reserved"
   // fixture of `prompt-fixtures.ts`), deleting its row of RESERVED in `prompt-budget.ts`, and keeping this test green; one
   // that needs more changes PROMPT_BUDGET in its own commit.
   const work = workWorst();
+  const order = workWorstOrder();
   const goal = goalWorst();
   const chat = chatWorst();
   const narrate = narrateWorst();
-  for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
+  for (const persona of [work.persona, order.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [
     ["chat", chatSystemPrompt(chat.persona, true), chatParts(chat, true)],
     ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true), workParts(work)],
+    ["work", workSystemPrompt(order.persona, order.ownsTemporaryHouse === true), workParts(order)],
     ["goal", goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal)],
     ["narrate", narrateSystemPrompt(narrate.persona), narrateParts(narrate, "news", "tell")],
   ];
@@ -439,6 +444,28 @@ test("a claim of another dimension is not shown, nor counted (a situation after 
 
 test("no claims: no line at any level", () => {
   for (const level of [0, 1, 2]) assert.equal(claimsText([], level), "");
-  assert.equal(fitPrompt("", workParts({ ...workP50(), claims: [] }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text, golden("work-p50"));
+  assert.equal(fitPrompt("", workParts({ ...workP50(), claims: [] }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text, goldenThenOrderCheck("work-p50", workP50()));
+});
+
+// ---- the order check (plan 2026-12-10-order-completion T1) ----------------------------------------------------------
+
+const workText = (input: WorkInput) => unlimited(workParts(input), "work").text;
+
+test("an event's work request has no order check, though its order's last step ended done", () => {
+  const input = workWorst();
+  assert.equal(input.steps.at(-1)?.outcome, "done");
+  assert.doesNotMatch(workText(input), /The last step ended done/u);
+});
+
+test("the order check follows the note that a refused build's materials are carried now", () => {
+  const input: WorkInput = {
+    ...workP50(),
+    snapshot: snapshotWith([{ name: "oak_log", count: 3 }]),
+    steps: [
+      { step: "build a small house", outcome: "failed", detail: "missing 3 oak_log for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again" },
+      { step: "get 3 oak_log", outcome: "done", detail: "got 3 oak_log" },
+    ],
+  };
+  assert.match(workText(input), /\n\nEverything a small medieval house was missing \(3 oak_log\) is carried now: build it again\.\n\nThe last step ended done: get 3 oak_log: got 3 oak_log\. The order was: /u);
 });
 

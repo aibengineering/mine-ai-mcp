@@ -5,7 +5,8 @@ import { chatParts, chatSystemPrompt, LlmMind, workSystemPrompt } from "./llm-mi
 import { fitPrompt, PROMPT_BUDGET } from "./prompt-budget.ts";
 
 import { SHRINK_ORDER, workParts } from "./prompt-parts.ts";
-import { chatP50, goalP50, narrateWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { chatP50, goalP50, narrateWorst, workP50, workWorst, workWorstOrder } from "./prompt-fixtures.ts";
+import { orderCheckLine } from "./order-check.ts";
 import { ScriptedModel } from "./testing.ts";
 
 const signal = new AbortController().signal;
@@ -33,6 +34,18 @@ test("a model with no token count fits with 3.4 characters per token", async () 
   const expected = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
   assert.equal(sent, expected.text);
   assert.ok(expected.shrunk.length > 0, "the worst case does shrink: the fit is not a no-op");
+});
+
+test("the worst order prompt is sent within its budget, shrunk elsewhere, the order check whole and last", async () => {
+  const { action, calls, mind } = mindOver();
+  action.reply(done);
+  const input = workWorstOrder();
+  await mind.next(input, signal);
+  const line = orderCheckLine(input.objective, input.steps.at(-1), false);
+  assert.notEqual(line, "");
+  assert.ok(action.requests[0]?.[1]?.content.endsWith(`\n\n${line}`));
+  assert.equal(calls[0]?.budget?.overBudget, false);
+  assert.ok((calls[0]?.budget?.shrunk.length ?? 0) > 0);
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {
