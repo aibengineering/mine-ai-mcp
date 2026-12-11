@@ -10,7 +10,7 @@ import type { ItemCount, NearbyPlayer, Position } from "../runtime-client.ts";
 import { NO_KEEP } from "../walk-keep.ts";
 import { houseScaffoldReserveFrom } from "../walks.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, endedForWantOfRoute, entityRefusedCells, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+import { auditSuffix, endedForWantOfRoute, entityRefusedCells, onlyRefused, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
 
 /** What stops {@link buildParts} short, and what it tells the model. */
 interface PartsOptions {
@@ -140,9 +140,12 @@ async function endFailedPart(context: SkillContext, what: string, options: Parts
   if (repeated) options.abandon?.();
   const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
   // A site given up has no step to send again, so nothing is asked of a player there.
-  const occupied = repeated ? "" : await tellOccupied(context, what, entityRefusedCells(outcome.result));
+  const held = entityRefusedCells(outcome.result);
+  const occupied = repeated ? NOBODY : await tellOccupied(context, what, held);
   if (context.signal.aborted) return { status: "stopped" };
-  return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied}${again}` };
+  // Players alone in the way: every cell left is a named entity cell (so none is a policy cell, and `repeated` is false), a player in each, and no tool was lost.
+  const playersAlone = why === "" && occupied.everyCell && held.length === onlyRefused(outcome.result);
+  return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied.text}${again}`, ...(playersAlone && { reason: "player_in_cell" as const }) };
 }
 
 /** Each player whose body meets one of `cells`, with the first such cell. */
@@ -154,24 +157,33 @@ function playersIn(cells: readonly Cell[], players: readonly NearbyPlayer[]): { 
   });
 }
 
+/** What {@link tellOccupied} found: the model's clauses, and whether each of the cells has a player's body in it. */
+interface Occupied {
+  readonly text: string;
+  readonly everyCell: boolean;
+}
+
+const NOBODY: Occupied = { text: "", everyCell: false };
+
 /**
  * The model's clauses for the players standing in refused cells, each also narrated at once: no step of ours moves a
- * player, and unasked she walked to them three times (live wall12). Empty when none is there or the body is down.
+ * player, and unasked she walked to them three times (live wall12). {@link NOBODY} when there is no cell or the body is down.
  */
-async function tellOccupied(context: SkillContext, what: string, cells: readonly Cell[]): Promise<string> {
-  if (cells.length === 0) return "";
+async function tellOccupied(context: SkillContext, what: string, cells: readonly Cell[]): Promise<Occupied> {
+  if (cells.length === 0) return NOBODY;
   let players: readonly NearbyPlayer[];
   try {
     players = (await context.runtime.status()).players;
   } catch {
-    return "";
+    return NOBODY;
   }
-  if (context.signal.aborted) return "";
-  return playersIn(cells, players).map(({ name, cell }) => {
+  if (context.signal.aborted) return NOBODY;
+  const text = playersIn(cells, players).map(({ name, cell }) => {
     const at = `${cell.x} ${cell.y} ${cell.z}`;
     context.progress?.(`${name} stands in a cell of ${what} at ${at}: it cannot be placed until they step out`, { now: true });
     return `; ${name} stands in a cell of it (${at}): no step moves a player: they must step out themselves; send {"skill":"wait","seconds":30,"for":"${name}"} until they have left it, then the same step again`;
   }).join("");
+  return { text, everyCell: cells.every((cell) => playersIn([cell], players).length > 0) };
 }
 
 /** The runtime cannot replace a kept support: refuse before it reports an impossible build as progress. */

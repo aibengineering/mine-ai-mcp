@@ -254,7 +254,9 @@ export class StepRunner {
     work.steps.push(record);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
-    if (record.outcome === "failed" && !restarted && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
+    // A player in a build's cell leaves on their own, which changes nothing the memory watches (owner 2026-12-11).
+    const playerInCell = stalled === null && result.status === "failed" && result.reason === "player_in_cell";
+    if (record.outcome === "failed" && !restarted && !playerInCell && !record.detail.startsWith(GIVE_OUTSIDE_TRADE) && !record.detail.startsWith(NOT_TRUSTED)) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times: spans, purpose });
     this.host.journalState(null);
     // A give made by any objective but the trade's own hand-off still counts for the trade with that player (B1).

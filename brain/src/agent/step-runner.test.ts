@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { describeStep } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
+import { refusedBuild } from "../skills/skill-fixtures.test.ts";
+import { FakeRuntime, scriptedMind,SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -18,9 +20,53 @@ function stepRunnerFor(runtime: FakeRuntime, persona = testPersona(), mind = scr
   const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {}, ...(journal !== undefined && { journal }) };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
-  return { runner, body, memory };
+  const failedSteps = new FailedSteps();
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, relations: null, startStep: (work, controller) => { work.step = controller; }, endStep: (work, controller) => { if (work.step === controller) work.step = null; } });
+  return { runner, body, memory, failedSteps };
 }
+
+const WALL = { kind: "step", thought: "", step: { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" } } as const;
+const TESTER = { username: "Tester", position: { x: 6.46, y: 69, z: -13.49 } };
+
+/** The wall of build-occupied.test.ts sent `sends` times for an own objective, each send refused for the body in its cell. */
+async function sendRefusedWall(players: FakeRuntime["snapshot"]["players"], sends: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 41 }], players };
+  runtime.blockTags = { air: ["air"], ...runtime.blockTags };
+  const { runner, failedSteps } = stepRunnerFor(runtime);
+  const work = newWork({ text: "build a wall", requester: null, purpose: "building" });
+  for (let send = 0; send < sends; send += 1) {
+    runtime.failNext.build_structure = refusedBuild([{ x: 6, y: 69, z: -14, detail: "overlaps an entity", cause: "entity" }]);
+    const snapshot = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, WALL, snapshot), 1_000);
+    await clock.settle(runner.recordStep(work, WALL, run, snapshot), 1_000);
+  }
+  return { work, earlier: failedSteps.earlier(await runtime.status()) };
+}
+
+test("a build refused only for a player in its cell stays out of the failed-step memory; the objective keeps its records", async () => {
+  const { work, earlier } = await sendRefusedWall([TESTER], 3);
+  assert.deepEqual(earlier, []);
+  assert.deepEqual(work.steps.map((record) => record.outcome), ["failed", "failed", "failed"]);
+  for (const record of work.steps) assert.match(record.detail, /Tester stands in a cell of it/u);
+  assert.equal(work.steps[1]!.detail, work.steps[2]!.detail);
+});
+
+test("a build refused for a mob in its cell is remembered, each failure counted", async () => {
+  const { earlier } = await sendRefusedWall([], 2);
+  assert.deepEqual(earlier.map(({ step, count }) => ({ step, count })), [{ step: describeStep(WALL.step), count: 2 }]);
+});
+
+test("a stalled step's record is the stall's, so it is remembered whatever reason the skill gave", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, failedSteps } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  await runner.recordStep(newWork({ text: "build a wall", requester: null, purpose: "building" }), WALL,
+    { label: "build wall", result: { status: "failed", detail: "cancelled", reason: "player_in_cell" }, started: monotonicNow(), actions: [], phases: [], after: null, stalled: "nothing gained", died: null }, snapshot);
+  assert.deepEqual(failedSteps.earlier(snapshot).map(({ detail }) => detail), ["nothing gained"]);
+});
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });

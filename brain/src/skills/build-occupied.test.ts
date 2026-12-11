@@ -28,6 +28,7 @@ const ENTITY_REFUSAL = { ...CELL, detail: "Placement cell (6, 69, -14) overlaps 
 const tester = (position: Position | null = { x: 6.46, y: 69, z: -13.49 }): NearbyPlayer => ({ username: "Tester", position });
 
 const detailOf = (result: SkillResult) => (result.status === "stopped" ? "stopped" : result.detail);
+const reasonOf = (result: SkillResult) => (result.status === "failed" ? result.reason : undefined);
 
 type Fact = { readonly fact: string; readonly now: boolean | undefined };
 
@@ -52,19 +53,22 @@ function siteWith(inventory: FakeRuntime["snapshot"]["inventory"], players: read
 
 const wallSite = (players: readonly NearbyPlayer[] = [tester()]) => siteWith([{ name: "cobblestone", count: 41 }], players);
 
-/** The second `build_structure` call of the next step (part 2) is refused with `cells`; `before` runs as it is sent. */
-function refuseSecondCall(runtime: FakeRuntime, cells: Parameters<typeof refusedBuild>[0], before: () => void = () => {}): void {
+/** The second `build_structure` call of the next step (part 2) fails with `failure`; `before` runs as it is sent. */
+function failSecondCall(runtime: FakeRuntime, failure: ReturnType<typeof refusedBuild>, before: () => void = () => {}): void {
   const submit = runtime.submit.bind(runtime);
   const sent = builds(runtime).length;
   runtime.submit = async (tool, input, ...rest) => {
     if (tool === "build_structure" && builds(runtime).length === sent + 1) {
       before();
-      runtime.failNext.build_structure = refusedBuild(cells);
+      runtime.failNext.build_structure = failure;
       runtime.submit = submit;
     }
     return submit(tool, input, ...rest);
   };
 }
+
+/** {@link failSecondCall} with an audit that refuses `cells`. */
+const refuseSecondCall = (runtime: FakeRuntime, cells: Parameters<typeof refusedBuild>[0], before?: () => void) => failSecondCall(runtime, refusedBuild(cells), before);
 
 test("a player standing in a refused cell is named to the model and narrated at once", async () => {
   const site = wallSite();
@@ -73,6 +77,7 @@ test("a player standing in a refused cell is named to the model and narrated at 
   assert.deepEqual(site.occupied(), [{ fact: FACT, now: true }]);
   assert.equal(result.status, "failed");
   assert.equal(detailOf(result), `${STOPPED}${IN_CELL}; ${RESUMES}`);
+  assert.equal(reasonOf(result), "player_in_cell", "the player is all that is in the way");
 });
 
 test("the same refusal with the player gone, or its position not loaded, names nobody: the detail is the plain one", async () => {
@@ -82,6 +87,83 @@ test("the same refusal with the player gone, or its position not loaded, names n
     const result = await runStep(WALL, site.context);
     assert.deepEqual(site.occupied(), []);
     assert.equal(detailOf(result), `${STOPPED}; ${RESUMES}`);
+    assert.equal(reasonOf(result), undefined, "an animal's cell, as far as anyone can tell");
+  }
+});
+
+test("a refused cell that no player holds gives no reason: a policy cell's, or a mob's", async () => {
+  const others = [
+    { x: 6, y: 69, z: -12, detail: "movement policy prohibits breaking this block", cause: "policy" },
+    { x: 6, y: 69, z: -10, detail: "overlaps cow", cause: "entity" },
+  ];
+  for (const other of others) {
+    const site = wallSite();
+    refuseSecondCall(site.runtime, [ENTITY_REFUSAL, other]);
+    const result = await runStep(WALL, site.context);
+    assert.match(detailOf(result), /Tester stands in a cell of it/u);
+    assert.equal(reasonOf(result), undefined, other.detail);
+  }
+});
+
+test("an audit that names fewer cells than it left gives no reason: the unnamed one may be refused for good", async () => {
+  // Tester stands where four cells meet, so each named cell meets their body.
+  const named = [{ x: 6, z: -14 }, { x: 7, z: -14 }, { x: 6, z: -13 }, { x: 7, z: -13 }].map((cell) => ({ ...cell, y: 69, cause: "entity" }));
+  const site = wallSite([tester({ x: 7, y: 69, z: -13 })]);
+  failSecondCall(site.runtime, { error: "[BUILD_INCOMPLETE] 5 cell still wrong: 5 were refused.", result: { status: "failed", error: "refused", structure: { placed: 0, dug: 0, wrong: 5, left: [{ reason: "refused", count: 5, named }], missing: [] } } });
+  const result = await runStep(WALL, site.context);
+  assert.match(detailOf(result), /Tester stands in a cell of it/u);
+  assert.equal(reasonOf(result), undefined);
+});
+
+test("a build ended by a tool lost again gives no reason, even with a player in the refused cell", async () => {
+  const site = siteWith([{ name: "cobblestone", count: 41 }, { name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }], [tester()]);
+  const submit = site.runtime.submit.bind(site.runtime);
+  // The first loss is made good from the pickaxe carried; the second ends the step.
+  site.runtime.submit = async (tool, input, ...rest) => {
+    if (tool === "build_structure") site.runtime.failNext.build_structure = { ...refusedBuild([ENTITY_REFUSAL]), error: "[TOOL_TIER_LOST] wooden_pickaxe was lost; family: pickaxe; no pickaxe remains." };
+    return submit(tool, input, ...rest);
+  };
+  const result = await runStep(WALL, site.context);
+  assert.match(detailOf(result), /lost again.*Tester stands in a cell of it/u);
+  assert.equal(reasonOf(result), undefined);
+});
+
+/** The refusal with the runtime's words for the player, which hold their exact position (live rlvlt12). */
+const refusalAt = (x: number) => ({ ...refusedBuild([ENTITY_REFUSAL]), error: `[BUILD_INCOMPLETE] 1 cell still wrong: 1 were refused. Placement cell (6, 69, -14) overlaps player Tester at (${x}, 69, -13.52643127781243)` });
+const LIVE_X = 6.2384538548947;
+
+/** The loop verdict after each step of: the wall refused once per x of `xs`, Tester standing there; with `waits`, a wait that sees no move before each send but the first. */
+async function verdictsOfRefusedBuilds(xs: readonly number[], waits: boolean): Promise<(string | null)[]> {
+  const site = wallSite();
+  const state = { steps: [] as StepRecord[], carried: [] as string[], failing: { skill: "", count: 0 } };
+  const verdictOn = (record: StepRecord, skill: string) => {
+    state.steps.push(record);
+    state.carried.push("cobblestone:41");
+    return loopVerdict(state, record, skill, { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 });
+  };
+  const verdicts: (string | null)[] = [];
+  for (const [send, x] of xs.entries()) {
+    if (waits && send > 0) verdicts.push(verdictOn({ step: "wait up to 30 s for Tester to move", outcome: "done", detail: "waited 30 s: Tester did not move (at 6 69 -14)" }, "wait"));
+    site.runtime.failNext.build_structure = refusalAt(x);
+    verdicts.push(verdictOn({ step: "build stone-wall", outcome: "failed", detail: detailOf(await runStep(WALL, site.context)) }, "build"));
+  }
+  return verdicts;
+}
+
+// The first send started the record, so its resume step still names who it is for: only the three after it fail identically.
+test("a player standing still ends the order at the fourth refused build, waits between or not; one who moved 0.01 is not ended by that rule", async () => {
+  const still = [LIVE_X, LIVE_X, LIVE_X, LIVE_X];
+  const cases = [
+    { name: "still, a wait between", xs: still, waits: true, ends: true },
+    { name: "still, sent again at once", xs: still, waits: false, ends: true },
+    { name: "moved 0.01 for the third build", xs: [LIVE_X, LIVE_X, LIVE_X + 0.01, LIVE_X], waits: true, ends: false },
+  ];
+  for (const { name, xs, waits, ends } of cases) {
+    const verdicts = await verdictsOfRefusedBuilds(xs, waits);
+    const last = verdicts.pop() ?? null;
+    assert.deepEqual(verdicts, verdicts.map(() => null), name);
+    if (ends) assert.match(last ?? "", /failed the same way 3 times/u, name);
+    else assert.equal(last, null, name);
   }
 });
 
@@ -169,6 +251,7 @@ test("every player in a refused cell is named, each with the first cell they sta
   refuseSecondCall(site.runtime, [ENTITY_REFUSAL, { x: 6, y: 69, z: -10, detail: "overlaps player Brea", cause: "entity" }]);
   const result = await runStep(WALL, site.context);
   assert.deepEqual(site.occupied().map((entry) => entry.fact), [FACT, "Brea stands in a cell of a stone wall at 6 69 -10: it cannot be placed until they step out"]);
+  assert.equal(reasonOf(result), "player_in_cell", "each cell holds a player, if not the same one");
   assert.match(detailOf(result), /Tester stands in a cell of it \(6 69 -14\).*; Brea stands in a cell of it \(6 69 -10\)/u);
 });
 
@@ -203,23 +286,6 @@ test("once the player has left, the same step builds on: an entity cell is no re
   assert.equal(second.status, "done", detailOf(second));
 });
 
-test("with the player still there the same step fails the same way, and the third identical failure ends the order", async () => {
-  const site = wallSite();
-  const records: StepRecord[] = [];
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    site.runtime.failNext.build_structure = refusedBuild([ENTITY_REFUSAL]);
-    const result = await runStep(WALL, site.context);
-    records.push({ step: "build stone-wall", outcome: "failed", detail: detailOf(result) });
-  }
-  // The first send started the record, so its resume step still names the player it is for; the resumed ones read it from the record.
-  assert.equal(records[0]!.detail.replace(',"for":"Steve"', ""), records[1]!.detail);
-  assert.deepEqual(records.slice(1).map((record) => record.detail), [records[1]!.detail, records[1]!.detail, records[1]!.detail], "the record is unchanged, so is the failure");
-  assert.match(records[1]!.detail, /Tester stands in a cell of it/u);
-  const verdictAfter = (sends: number) => loopVerdict({ steps: records.slice(0, sends), carried: records.slice(0, sends).map(() => "cobblestone:41"), failing: { skill: "", count: 0 } }, records[sends - 1]!, "build", { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 });
-  assert.equal(verdictAfter(3), null);
-  assert.match(verdictAfter(4) ?? "", /failed the same way 3 times/u);
-});
-
 test("a status that cannot be read in the failure path leaves the plain detail and the record", async () => {
   const site = wallSite();
   const status = site.runtime.status.bind(site.runtime);
@@ -228,6 +294,7 @@ test("a status that cannot be read in the failure path leaves the plain detail a
   site.runtime.status = status;
   assert.deepEqual(site.occupied(), []);
   assert.equal(detailOf(result), `${STOPPED}; ${RESUMES}`);
+  assert.equal(reasonOf(result), undefined);
   assert.deepEqual({ part: site.building.unfinished?.part, refused: site.building.unfinished?.refused }, { part: 1, refused: undefined });
 });
 
