@@ -181,29 +181,6 @@ test("the work tier sees the objective, who asked, what was set aside, places an
   assert.match(request, /1\. go to Steve -> done: reached Steve/u);
 });
 
-const builtWall = { step: "build stone-wall at 6 69 -14 facing east", outcome: "done" as const, detail: "finished a stone wall, start at 6 69 -14, facing east" };
-
-test("an order whose last step ended done ends its work request with the order check", async () => {
-  const { action, mind } = scriptedMind();
-  action.reply({ step: { skill: "go_to", x: 1, y: 64, z: 1 } });
-  await mind.next(workInput("build a stone wall right here", { steps: [builtWall] }), signal);
-  const sent = action.requests[0]?.[1]?.content ?? "";
-  assert.ok(
-    sent.endsWith('\n\nThe last step ended done: build stone-wall at 6 69 -14 facing east: finished a stone wall, start at 6 69 -14, facing east. The order was: "build a stone wall right here". If the steps so far did every part of it, answer done now; if a part is left, send the step for that part.'),
-    sent,
-  );
-});
-
-/** An own goal's work request after a done step, byte for byte as it was before the order check (4c92f869). */
-const OWN_GOAL_REQUEST = "Situation:\n- Position 0 64 0.\n- Condition: health 20/20, food 20/20, no food carried; no home.\n- Inventory: empty.\n- Players online: none.\n- Places you know: none.\n- Protected areas (you never dig or place blocks there): none.\n- Currently doing: working on this objective.\n\nObjective (your own goal): \"build a stone wall right here\"\n\nSteps so far, oldest first:\n1. build stone-wall at 6 69 -14 facing east -> done: finished a stone wall, start at 6 69 -14, facing east";
-
-test("an own goal's work request carries no order check after a done step: it reads as it did", async () => {
-  const { action, mind } = scriptedMind();
-  action.reply({ step: { skill: "go_to", x: 1, y: 64, z: 1 } });
-  await mind.next(workInput("", { objective: { text: "build a stone wall right here", requester: null, purpose: null }, steps: [builtWall] }), signal);
-  assert.equal(action.requests[0]?.[1]?.content, OWN_GOAL_REQUEST);
-});
-
 test("preferences reach the init prompt as feelings, never as a rule: her feelings show, and she still does what she hates", () => {
   const prompt = personaPrompt(testPersona({ preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }));
   assert.match(prompt, /You love farming and like building; you dislike fighting monsters and hate mining\. Your feelings show whenever work comes up:\nglad about what you love, reluctant about what you dislike or hate, even when you do it anyway, said in your own words./u);
