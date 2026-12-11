@@ -21,6 +21,7 @@ import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./promp
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
+import { LEFT_WHEN_SENT_AGAIN, leftDoneSummary, leftIsNothing, WORK_REPLY_FORMAT, workReplySchema } from "./work-left.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
@@ -75,7 +76,6 @@ export interface LocalizedChat {
   readonly foodCost?: number;
 }
 
-const workReplySchema = z.object({ thought: z.string().default(""), step: z.unknown().optional(), done: z.string().optional(), give_up: z.string().optional() });
 // "for" is the kind of work the objective is for (spec 2026-10-09-activity-draw); one we do not know is no purpose.
 const goalReplySchema = z.object({ objective: z.string().trim().min(1), for: z.string().optional() });
 const narrateReplySchema = z.object({ say: z.string().default("") });
@@ -212,7 +212,7 @@ export class LlmMind implements Mind {
   }
   private finishDone(input: WorkInput, summary: string): WorkDecision {
     const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
-    if (back !== null) throw new SendBack(back);
+    if (back !== null) throw new SendBack(back + LEFT_WHEN_SENT_AGAIN);
     return { kind: "done", summary };
   }
 
@@ -229,6 +229,7 @@ export class LlmMind implements Mind {
         const text = nested.data.reason ?? nested.data.summary ?? reply.thought;
         return nested.data.skill === "done" ? this.finishDone(input, text) : { kind: "give_up", reason: text };
       }
+      if (input.situation === undefined && leftIsNothing(reply.left) && reply.give_up === undefined) return this.finishDone(input, leftDoneSummary(reply, input.steps.at(-1)));
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error)}`);
@@ -579,8 +580,7 @@ ${persona.preferences === undefined ? "" : `- When there are several ways to rea
 - When the objective is reached, answer done only when the steps so far did every part of it: making something for
   someone is not giving it to them (a give step must have succeeded); never claim what no step did. When it is impossible, unclear, or you do not know how, give up and
   say why in a few words; when no skill can do it (teleporting, server commands, flying), give up at once.
-Reply with only one JSON object: {"thought": "<one short sentence>", "step": {...}} or {"done": "<what you achieved>"}
-or {"give_up": "<why>"}.`;
+${WORK_REPLY_FORMAT}`;
 }
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
