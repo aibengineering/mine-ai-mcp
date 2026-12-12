@@ -4,6 +4,7 @@ import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
+import type { OrderCheckInput } from "./order-end-check.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
@@ -264,6 +265,14 @@ export function chatWorst(): ChatInput {
 /** The narrate tier's worst case: 12 history lines of 200 characters and a long detail. */
 export function narrateWorst(): NarrateInput {
   return { persona: bigPersona(), objective: "build a small house next to the river", outcome: "progress", detail: filler(300, "detail"), history: historyLines(12, 200) };
+}
+
+/**
+ * The order check's worst case (plan 2026-12-10-order-completion-a4 T15): an order of 300 characters and 20 steps of 1200
+ * characters (the longest measured over the bench journals was 1157).
+ */
+export function orderCheckWorst(): OrderCheckInput {
+  return { persona: bigPersona(), objective: { text: filler(300, "order"), requester: "Tester", purpose: null }, steps: stepRecords(20, 1200) };
 }
 
 /** The chat tier: 12 history lines of 90 characters, 3 players, 1 area, a message that names a player. */

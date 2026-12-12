@@ -26,7 +26,7 @@ export function chatSlotsRefusal(slots: number | null, chatSlots: number): strin
  * The lane and the order of a model call (spec 2026-11-18 D2; lower priority goes first). A person waits for the chat
  * tier, so only its replies to a person's line use the slots kept for chat: 0 for a line to the bot, 1 for a line to
  * everyone (every bot in range asks). The other calls share the rest: 2 the chat tier on another agent's line, 3 a
- * conversation line or a narration (read at leisure), 4 goals and work (the bots' own pace).
+ * conversation line or a narration (read at leisure), 4 goals, work and the order check (the bots' own pace).
  */
 export function tierCall(tier: MindTier, line?: LineFacts): { readonly lane: ModelLane; readonly priority: number } {
   switch (tier) {
@@ -40,6 +40,7 @@ export function tierCall(tier: MindTier, line?: LineFacts): { readonly lane: Mod
       return { lane: "shared", priority: 3 };
     case "goal":
     case "work":
+    case "check":
       return { lane: "shared", priority: 4 };
   }
 }

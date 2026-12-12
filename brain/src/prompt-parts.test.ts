@@ -7,7 +7,8 @@ import { ACTIVITIES } from "./activities.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -204,8 +205,8 @@ test("lately, paused and history have their shrink levels, and the order of ever
   const paused = part(workParts(workWorst()), "paused");
   assert.match(paused.render(1), /objective c.*objective d.*and 2 more/u);
   assert.match(paused.render(2), /objective d.*and 3 more/u);
-  const tiers = { work: workParts(workWorst()), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t") };
-  for (const tier of ["work", "goal", "chat", "narrate"] as const) {
+  const tiers = { work: workParts(workWorst()), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t"), check: orderCheckParts(orderCheckWorst()) };
+  for (const tier of ["work", "goal", "chat", "narrate", "check"] as const) {
     for (const key of SHRINK_ORDER[tier]) assert.ok(tiers[tier].some((candidate) => candidate.key === key && candidate.maxLevel > 0), `${tier}.${key}`);
   }
   const history = part(narrateParts(narrateWorst(), "n", "t"), "history");

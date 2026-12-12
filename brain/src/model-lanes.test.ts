@@ -12,4 +12,5 @@ test("tierCall maps every tier: the chat tier by who spoke and whether to the bo
   assert.deepEqual(tierCall("narrate"), { lane: "shared", priority: 3 });
   assert.deepEqual(tierCall("goal"), { lane: "shared", priority: 4 });
   assert.deepEqual(tierCall("work"), { lane: "shared", priority: 4 });
+  assert.deepEqual(tierCall("check"), { lane: "shared", priority: 4 }, "the order check goes as work does");
 });

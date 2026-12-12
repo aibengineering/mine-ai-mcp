@@ -49,6 +49,7 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
   narrate: ["history"],
   sign: [],
   conversation: [],
+  check: ["steps"],
 };
 
 /** The level's cap on a list (the last level's value for a level past the table). */
@@ -224,8 +225,12 @@ export function historyPart(history: readonly ChatLine[]): PromptPart {
 
 // ---- the work tier --------------------------------------------------------------------------------------------------
 
-function describeStepRecord(record: StepRecord, index: number): string {
-  return `${index + 1}. ${record.step} -> ${record.outcome}: ${record.detail}`;
+/** Steps as a prompt numbers them, from 1; each detail cut to `detailChars`, the last two never. */
+export function describeStepLines(shown: readonly StepRecord[], detailChars: number): string[] {
+  return shown.map(({ step, outcome, detail }, index) => {
+    const whole = index >= shown.length - WHOLE_DETAIL_STEPS;
+    return `${index + 1}. ${step} -> ${outcome}: ${whole ? detail : cut(detail, detailChars)}`;
+  });
 }
 
 /** The latest steps, numbered within the shown slice; at a shrunk level the older details are cut, the last two never. */
@@ -234,8 +239,7 @@ function stepsPart(steps: readonly StepRecord[]): PromptPart {
   const shownAtLevel = (level: number) => recent.slice(-shownAt(STEPS_SHOWN, level));
   const render = (level: number): string => {
     if (recent.length === 0) return "Steps so far: none yet.";
-    const shown = shownAtLevel(level);
-    const lines = shown.map((record, index) => describeStepRecord(level > 0 && index < shown.length - WHOLE_DETAIL_STEPS ? { ...record, detail: cut(record.detail, STEP_DETAIL_CHARS) } : record, index));
+    const lines = describeStepLines(shownAtLevel(level), level > 0 ? STEP_DETAIL_CHARS : Infinity);
     return `Steps so far, oldest first:\n${lines.join("\n")}`;
   };
   const label = (level: number) => {
