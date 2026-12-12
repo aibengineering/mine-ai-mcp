@@ -29,9 +29,7 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // T22 reverted the done-at-once rule and the axes line, which had raised the budget to 6940).
   // 6940 for the `wait` skill's usage line: measured 6783 against 6740 at the worst case (T3's shorter level_area line
   // included), so the excess 43 rounds up to 50 (plan 2026-12-10-order-completion T4).
-  // 6990 for the work reply's "left" field: measured 6836 against 6790 at the worst case, so the excess 46 rounds up to
-  // 50 (plan 2026-12-10-order-completion-a2 T9).
-  work: 6990,
+  work: 6940,
   // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
   // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
   // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,

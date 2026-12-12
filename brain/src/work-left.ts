@@ -1,5 +1,5 @@
-// The work reply and its "left" field: every reply says what of the objective is left, and the model's own "nothing"
-// is its done (plan 2026-12-10-order-completion-a2 T9, owner 2026-12-11).
+// The work reply and its "left" field (plan 2026-12-10-order-completion-a2 T9). Not wired in the work request: the T11
+// bench's part-left harm gate failed for both arms, so llm-mind.ts went back; the module stays for the left-words bench.
 import { z } from "zod";
 import type { StepRecord } from "./mind.ts";
 
