@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Objective, StepRecord } from "./mind.ts";
-import { ORDER_CHECK_RULES, orderCheckParts, orderCheckRuns, orderCheckSystemPrompt, readOrderCheck } from "./order-end-check.ts";
+import {
+  ORDER_CHECK_PLAIN_RULES,
+  ORDER_CHECK_RULES,
+  orderCheckParts,
+  orderCheckRuns,
+  orderCheckSystemPrompt,
+  orderPlainCheckSystemPrompt,
+  readOrderCheck,
+  readOrderPlainCheck,
+} from "./order-end-check.ts";
 import { filler, stepRecords } from "./prompt-fixtures.ts";
 import { fitPrompt } from "./prompt-budget.ts";
 
@@ -122,4 +131,46 @@ test("the summary joins the parts' texts, cut to 200 characters, else is the las
   assert.equal(summaryOf({ parts: [{ part: " a wall ", step: 3 }, { part: " ", step: 1 }, { part: "cobblestone", step: 1 }], finished: true }), "a wall; cobblestone");
   assert.equal(summaryOf(reply(3, true, "x".repeat(300))), `${"x".repeat(199)}…`);
   assert.equal(summaryOf(reply(3, true, " ")), "build stone-wall at 6 69 -14 facing east");
+});
+
+// ---- B2, the check as a plain question (plan 2026-12-10-order-completion-a5 T21) ----------------------------------------
+
+test("B2's system prompt is the persona and then its rules", () => {
+  assert.equal(
+    ORDER_CHECK_PLAIN_RULES,
+    'You now check one order you were given, without taking any step: is every part of it done? You get the order, who gave it, and the steps you took for it, numbered, each with its result.\n- The parts of an order are each thing to make, build, level, fetch, place or give, and each place to be at. "me" in the order is whoever gave it.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it; making or fetching something for someone is not giving it to them: only a give step that succeeded gave it. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.',
+  );
+  assert.equal(orderPlainCheckSystemPrompt("P"), `P\n\n${ORDER_CHECK_PLAIN_RULES}`);
+});
+
+test("B2 is one change against B1: only the parts list and the step numbers are gone", () => {
+  const b1 = ORDER_CHECK_RULES.split("\n");
+  const b2 = ORDER_CHECK_PLAIN_RULES.split("\n");
+  assert.equal(b1.length, 5);
+  assert.equal(b2.length, 5);
+  assert.equal(b2[0], b1[0]);
+  const rewritten: readonly [number, string, string][] = [
+    [1, "List the parts the order asks for: each thing", "The parts of an order are each thing"],
+    [2, "For each part, give the number of the step whose result shows that part done, or 0 when no result shows it.", "A part is done only when a step's result shows it done."],
+    [3, "has a step.", "is done."],
+  ];
+  for (const [line, was, now] of rewritten) {
+    assert.ok(b1[line]?.includes(was), `B1's line ${line + 1} holds the replaced text`);
+    assert.equal(b2[line], b1[line]?.replace(was, now), `line ${line + 1}`);
+  }});
+
+test("B2 reads only finished: no part to check against the steps, and the summary is the last shown step", () => {
+  const finished = { finished: true, summary: "build stone-wall at 6 69 -14 facing east" };
+  assert.deepEqual(readOrderPlainCheck({ finished: true }, wallSteps), finished);
+  assert.deepEqual(readOrderPlainCheck({ finished: false }, wallSteps), { finished: false, why: "goes on" });
+  assert.deepEqual(readOrderPlainCheck({ parts: [{ part: "x", step: 0 }], finished: true }, wallSteps), finished, "listed parts are ignored");
+  assert.throws(() => readOrderPlainCheck({ finished: "yes" }, wallSteps), { name: "ZodError" });
+  assert.throws(() => readOrderPlainCheck({}, wallSteps), { name: "ZodError" });
+  const summaryOf = (steps: readonly StepRecord[]) => {
+    const answer = readOrderPlainCheck({ finished: true }, steps);
+    assert.ok(answer.finished);
+    return answer.summary;
+  };
+  assert.equal(summaryOf(stepRecords(21, 40)), stepRecords(21, 40)[20]!.step);
+  assert.equal(summaryOf([{ step: "x".repeat(250), outcome: "done", detail: "" }]), `${"x".repeat(199)}…`);
 });
