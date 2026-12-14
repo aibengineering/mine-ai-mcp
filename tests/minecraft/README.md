@@ -22,6 +22,17 @@ Group scenarios by behavior: `collect`, `craft`, `build`, `bucket`, `barter`,
 verification belong in the fixture's YAML, so flat and natural-world cases
 appear together when reviewing a capability.
 
+The `bucket/raised-step-fall-rescue-{20,10}.yaml` and
+`dragon/supported-staging-{20,10}.yaml` regressions run directly through
+`bun tests/minecraft/shared/submit.ts <yaml>` without proof inputs. For a frozen
+proof invocation, an external YAML wrapper sets `MINE_AI_RAISED_STEP_TERMINAL=1`
+in `client.env`. Raised-step additionally requires `MINE_AI_RAISED_STEP_INSTRUMENT`
+pointing to the frozen module exporting `captureDirected`. Supported staging
+requires `MINE_AI_RESIDUAL_INPUT` (an absolute frozen manifest path) and
+`MINE_AI_RESIDUAL_MANIFEST_DIGEST` (its SHA-256). The native runner provides the
+artifacts directory. Missing proof inputs fail before the fixture acts; ordinary
+runs retain the same physical checks without starting the proof producer.
+
 ## One action, specified in YAML
 
 Each scenario also declares its purpose in `description` and its type in `tags`:
@@ -83,6 +94,14 @@ our driver's parameters, not Mine Labs goal types.
 combat collection case checks `[HOSTILE_CONTACT]` so merely finishing before the
 zombie arrives cannot pass. This proves interruption of the collection action;
 it does not assert which mining animation frame was interrupted.
+
+| Scenario | Coverage |
+| --- | --- |
+| [requested-fight-ranged-a3](scenarios/combat/requested-fight-ranged-a3.yaml) | A passive collection fight encounters a separate ranged threat; records its selection and admission before checking the handoff. |
+| [refused-shaft-cap-a3](scenarios/combat/refused-shaft-cap-a3.yaml) | A hurt actor's shaft cap is refused by the server in Adventure mode, then placed again from the same shaft once Survival is restored; the next navigation completes. |
+| [spent-ranged-flight-a3-cover](scenarios/combat/spent-ranged-flight-a3-cover.yaml) | A hurt actor (food drained, so no recovery source) whose first evade runs out of its clock under a faster bow skeleton drops under engage health and takes the no-recovery cover: the shell closes round it, and a distinct navigate completes once the shooter is gone. |
+| [spent-ranged-flight-a3-fallback](scenarios/combat/spent-ranged-flight-a3-fallback.yaml) | The same chase with hide never: the spent first flight gets exactly one second flight, the spent second one a stand-down and no third flight, and a distinct navigate completes once the shooter is gone. |
+| [joined-ranged-cover-a3](scenarios/combat/joined-ranged-cover-a3.yaml) | A hurt actor's held navigate is evading a zombie when a skeleton joins; the evade's result is `reconsidered`, the hide's claim comes before the threat is cleared, the held navigate returns `cancelled` with its receipts in order, and a distinct navigate digs out and arrives. |
 
 For a short sequence that shares one fixture, select `drivers/action-sequence.ts`:
 
@@ -230,6 +249,8 @@ Results include `INFRA` for an infrastructure failure and a cause line. The sess
 failures within the failed total: `session: N/M passed, F failed, I infra, C cancelled`. A successful retry is marked
 `after an infra retry`. The shared submitter exits 0 for success, 1 for product failures or cancellation, 3 when all
 failures are infrastructure, 2 for a submitter error, and 130 on interruption. Older daemons omit the infra count.
+A connection end the scenario's client asked for itself (`bot.quit`, `bot.end`) is no infrastructure failure: the
+goals decide the result.
 
 Before a batch of at least two trials, an unverified daemon runs the submitter's scenario tagged `canary`
 (`collect/sand-single.yaml`). `bench canary passed in <s> s` starts the batch and verifies the bench; a one-trial
@@ -310,7 +331,7 @@ name (body 1, 2...: `<name>L0<body>`), like the trials of a lane, so no air or h
   (evidence, default `.mine-labs`), `--isolated` (today's `mine-labs run`, one server per worker), `--stop` (daemon
   stops once its trials end; `bun run scenarios:stop`). The clients run from the YAML's own checkout, so a worker tests
   its own code; the submitter's `MINE_AI_*` variables reach the clients through `client.env`.
-- **The daemon** listens on `/tmp/mine-ai-scenarios.sock`, owns game ports 25400-25559, logs to
+- **The daemon** listens on `~/.cache/mine-ai/scenario-control/daemon.sock` (its lock is `<socket>.lock` beside it; outside `/tmp`, so a boot cleanup leaves it alone), owns game ports 25400-25559, logs to
   `.tmp/scenario-server/daemon.log` of the checkout that started it, exits after 10 idle minutes. A change to
   `tests/minecraft/arena`, `tests/minecraft/shared` or `patches/` is tested on a daemon of its own: `--socket
   /tmp/mine-<name>.sock --port <base>` (40 ports from `<base>`, below 25360 so it meets neither the default block nor

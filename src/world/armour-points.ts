@@ -6,21 +6,10 @@
  */
 import type { Bot } from "mineflayer";
 import { wornArmour } from "../runtime/respawn-point.js";
+import { type Attribute, attributeValue } from "./entity-attribute.js";
 
 const ARMOUR_KEY = "generic.armor";
 const TOUGHNESS_KEY = "generic.armor_toughness";
-
-interface Attribute {
-  readonly value: number;
-  readonly modifiers: readonly { readonly amount: number; readonly operation: number }[];
-}
-
-/** base + operation 0 amounts, then operation 1 (of the sum), then operation 2 (of the running total): `mineflayer/lib/plugins/explosion.js:40-56`. */
-function attributeValue(attribute: Attribute): number {
-  const added = attribute.modifiers.reduce((total, modifier) => (modifier.operation === 0 ? total + modifier.amount : total), attribute.value);
-  const scaled = attribute.modifiers.reduce((total, modifier) => (modifier.operation === 1 ? total + added * modifier.amount : total), added);
-  return attribute.modifiers.reduce((total, modifier) => (modifier.operation === 2 ? total + total * modifier.amount : total), scaled);
-}
 
 const oneDecimal = (value: number) => Math.round(value * 10) / 10;
 

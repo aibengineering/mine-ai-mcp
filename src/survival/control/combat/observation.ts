@@ -19,11 +19,12 @@ import {
 import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "../../policy/combat/contract.js";
 import { DEFAULT_FOOD_POLICY } from "../../policy/contract.js";
 import { decideCombatResponse, type CombatContact, type CombatDecisionFacts } from "../../policy/combat/decision.js";
-import { permitsHide } from "../../policy/combat/permissions.js";
+import { permitsHide, permitsProtectiveHide } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileThreat } from "../../policy/combat/response.js";
 import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCombatItems } from "../../weapons/equipment.js";
+import { estimateShelter } from "../../responses/shelter-estimate.js";
 import { contextPolicy, type HostileContext } from "./context.js";
-import { responseScope } from "./scopes/response.js";
+import { answeredEvadeKind, responseScope } from "./scopes/response.js";
 const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set() };
 function inContact(threat: HostileThreat, context: HostileContext): boolean {
   return threat.distance <= HOSTILE_CONTACT_RANGE || context.attackerIds.has(threat.id);
@@ -60,18 +61,36 @@ export function assessContacts(bot: Bot, contacts: readonly Pick<CombatContact, 
   });
 }
 
+/** Estimate one fresh member of a species, without borrowing any live entity's health or equipment. */
+export function assessSpecies(bot: Bot, species: string): ThreatAssessment {
+  return assessThreats({
+    bot: botDefence(bot), difficulty: serverDifficulty(bot),
+    mobAttackScaling: damageScaling("mob_attack", bot.version), explosionScaling: damageScaling("explosion", bot.version),
+    weapon: meleeWeapon(bot), bareHand: bareHand(bot.version), meleeReach: MELEE_RANGE,
+    contacts: [{
+      id: -1, species, distance: 0, inContact: true,
+      data: mobCombatData(species, bot.version), health: null, heldItemAttack: null,
+      observedHitDamage: null, observedIntervalTicks: null, fuseRemainingTicks: null,
+      unknownMelee: variesFields(species, bot.version).includes("attackDamage"),
+    }],
+    source: combatDataSource(bot.version),
+  });
+}
+
 /** Reopen disproved approach failures before selection and admission read the same target memory. */
 function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: readonly CombatContact[]) {
   const policy = context.policy ?? DEFAULT_COMBAT_POLICY;
   const answeredFights = new Map<number, number>();
   const quarryAnsweredFights = new Set<number>();
-  if (!context.survival) return { answeredFights, quarryAnsweredFights };
+  const reachHeldFights = new Set<number>();
+  if (!context.survival) return { answeredFights, quarryAnsweredFights, reachHeldFights };
   for (const contact of contacts) {
     const scope = responseScope(bot, contextPolicy(context), "fight", contact.id);
     const entry = context.survival.answered.find(scope.capability, scope.scope);
     // A reachable attacker disproves an approach failure; clear admission's veto too.
-    // Limit stand-downs remain time-only (P4-06c T2, 2026-11-09).
+    // Reach disproves neither a refused stance nor exhausted damage (combat L4 T1, 2026-12-04).
     if (entry && entry.failure.kind !== "reflex_limit" && entry.failure.kind !== "no_confirmed_damage" &&
+      entry.failure.kind !== "no_melee_stance" &&
       bot.health >= policy.engage_min_health && contact.inReach) {
       context.survival.answered.forget(scope.capability, scope.scope);
       continue;
@@ -79,9 +98,10 @@ function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: read
     if (entry) {
       answeredFights.set(contact.id, entry.id);
       if (entry.failure.kind === "no_confirmed_damage") quarryAnsweredFights.add(contact.id);
+      if (entry.failure.kind === "no_melee_stance" && contact.inReach) reachHeldFights.add(contact.id);
     }
   }
-  return { answeredFights, quarryAnsweredFights };
+  return { answeredFights, quarryAnsweredFights, reachHeldFights };
 }
 
 /** Read shared relationship, exposure and equipment once before deciding. */
@@ -115,6 +135,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     burning: isBurning(bot),
     // A shelter needs ground: in a liquid the decision picks fight or evade (CMB-01).
     hideAllowed: permitsHide(policy, canRecover) && !isInWater(bot) && !isInLava(bot),
+    protectiveHideAllowed: permitsProtectiveHide(policy) && !isInWater(bot) && !isInLava(bot),
     recoveryAvailable: canRecover,
     weapon: carriesCombatWeapon(bot),
     rangedWeapon: carriesRangedWeapon(bot),
@@ -129,7 +150,14 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
         }
       : null,
     contacts,
+    // The shell's read costs a few block reads: only when a contact makes a hide possible (P4-26 part 3 D1).
+    ...(contacts.length > 0 && { shelter: estimateShelter(bot, policy.terrain) }),
     ...observeAnsweredFights(bot, context, contacts),
+    a2DecisionVersion: 3,
+    a3DecisionVersion: 2,
+    p426DecisionVersion: 1,
+    contactHealthVersion: 1,
+    answeredEvade: context.survival ? answeredEvadeKind(bot, contextPolicy(context), context.survival) : null,
     answered,
   };
 }

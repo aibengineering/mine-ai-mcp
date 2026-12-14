@@ -1,22 +1,7 @@
-/**
- * Movement controllers: which controls to hold on this physics tick to carry
- * out one planned step.
- *
- * A controller is created when a step's move begins, from the snapshot the
- * previous step handed over, and is then advanced once per tick with a new
- * snapshot. It answers `running` with a control intent and a steering target,
- * `arrived` with the cell it landed in, or `failed`. It never decides whether
- * the step belonged in the route; that was search's job.
- *
- * `WaterMovementController` owns swimming and transitions through water.
- * `PlannedMovementController` handles walking, sprinting, drops, climbing, step-ups, and
- * pillaring, with braking distance and arrival tolerance derived from the
- * observed velocity. `GapController` handles the jumps as a run-up, launch,
- * flight, landing sequence, because a standing jump cannot clear the spans
- * the catalogue offers.
- */
+/** Turn observed body motion into the next tick's controls for one planned movement. */
 import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH, stoppingDistance } from "../../world/player-physics.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
+import { LongFallWatch, observedArrival } from "./drop-landing.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { type BlockPosition, type Position3, blockPosition, samePosition } from "../world/world.js";
@@ -31,7 +16,20 @@ export type MovementExecution = Readonly<{
   stepUpHeadBonkClear?: boolean;
   /** Earlier launch required when the run-up would put feet on a damaging gap floor. */
   gapTakeoffPosition?: number;
+  /** A request-local veto, run before the actuator sends a preparation look. */
+  supportedWalkGuard?: SupportedWalkGuard;
 }>;
+
+/** Admit the proposed Mineflayer yaw in radians, or return the current reason to stop walking. */
+export type SupportedWalkGuard = (yaw: number) => string | null;
+
+/** The yaw the actuator would send. A missing or effectively vertical target keeps the held yaw. */
+export function proposedMovementYaw(position: Position3, target?: Position3): number | undefined {
+  if (!target) return undefined;
+  const dx = target.x - position.x;
+  const dz = target.z - position.z;
+  return Math.hypot(dx, dz) <= 0.001 ? undefined : Math.atan2(-dx, -dz);
+}
 
 export interface MovementSnapshot {
   readonly position: Position3;
@@ -132,23 +130,6 @@ type GapPhase =
   | { readonly kind: "airborne" }
   | { readonly kind: "landed"; readonly atTick: number };
 
-function observedArrival(
-  position: Position3,
-  arrivals: readonly BlockPosition[],
-  onGround: boolean,
-): BlockPosition | undefined {
-  const cell = blockPosition(position);
-  return arrivals.find(
-    (arrival) =>
-      samePosition(arrival, cell) ||
-      (onGround &&
-        cell.x === arrival.x &&
-        cell.z === arrival.z &&
-        position.y >= arrival.y - 0.5 &&
-        position.y < arrival.y),
-  );
-}
-
 class PlannedMovementController implements MovementController {
   #cancelling = false;
   cancel(snapshot: MovementSnapshot): "stopped" | "settling" {
@@ -172,6 +153,12 @@ class PlannedMovementController implements MovementController {
   readonly #horizontalDistance: number;
   readonly #direction: { readonly x: number; readonly z: number } | null;
   readonly #movementDeadline: number;
+  /**
+   * A two-arrival drop holds forward all the way down, and in the air forward keeps about 0.2 block a tick: 12 long falls of
+   * sets 56-57 landed 2-7 blocks past their landing, 10 of them deaths. When it would land past the arrivals the watch latches
+   * `#approachReleased`, and the air recentring steers the body back over the landing. A drop with a direction only.
+   */
+  readonly #longFall: LongFallWatch | null;
   #controls: MovementControlIntent;
   #lastMotionTick = 0;
   #tick = 0;
@@ -203,6 +190,10 @@ class PlannedMovementController implements MovementController {
             x: (this.#target.x - this.#start.x) / this.#horizontalDistance,
             z: (this.#target.z - this.#start.z) / this.#horizontalDistance,
           };
+    this.#longFall =
+      step.kind === "drop" && this.#direction
+        ? new LongFallWatch(step, this.#start, this.#direction, this.#horizontalDistance)
+        : null;
     this.#movementDeadline = Math.ceil(step.cost.expectedTicks) + 100;
     this.aim =
       step.kind === "drop"
@@ -370,10 +361,7 @@ class PlannedMovementController implements MovementController {
     if (this.step.kind === "climb" && this.step.to.y < this.step.from.y) {
       if (snapshot.onGround && !snapshot.climbing && position.y < this.#target.y - 0.5) return { kind: "failed" };
       this.#controls = snapshot.onGround
-        ? {
-            ...releasedControls,
-            ...horizontalControlsToward({ position, yaw: snapshot.yaw }, this.#target, 0),
-          }
+        ? { ...releasedControls, ...horizontalControlsToward({ position, yaw: snapshot.yaw }, this.#target, 0) }
         : recenterControls(snapshot, this.#target, 0.05, AIR_COAST_TICKS);
     }
     if (this.#direction) {
@@ -401,6 +389,7 @@ class PlannedMovementController implements MovementController {
         this.#controls = releasedControls;
         this.#approachReleased = true;
       }
+      if (this.#longFall?.observeTick(snapshot, this.#controls.forward)) this.#approachReleased = true;
       if (this.step.kind === "step_up") this.#controls = this.#stepUpControls(snapshot);
     }
     // Releasing the approach early is deliberate: it stops a drop overshooting

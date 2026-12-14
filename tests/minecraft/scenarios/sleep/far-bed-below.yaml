@@ -1,0 +1,113 @@
+# B1's dig corridor now exercises the production sleep deadline and its next action.
+template: ../../templates/flat-single-action.yaml
+name: far-bed-below
+tags: [acceptance, regression, reliability]
+description: >-
+  Sleep walks to a free bed 25 blocks below and 60 blocks across via a stair,
+  tunnel detour and stone obstruction. The old 30 s wall deadline cut this
+  progressing walk; after sleeping, the next navigation must finish.
+world:
+  type: flat
+  time: midnight
+  difficulty: peaceful
+  gamerules:
+    # B1 froze time only to measure navigation; production sleep must be able to wake at dawn.
+    doDaylightCycle: true
+    # The walk is under test: a different lane's awake player must not hold its sleeper in bed.
+    playersSleepingPercentage: 1
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset: []
+geometry:
+  - fill: { block: bedrock, from: [-2, -11, -3], to: [0, -11, 67] }
+  - fill: { block: bedrock, from: [-3, -37, -27], to: [30, -11, 3] }
+  - fill: { block: bedrock, from: [31, -37, -27], to: [64, -11, 3] }
+  - fill: { block: air, from: [1, -11, -1], to: [1, -9, 1] }
+  - fill: { block: air, from: [2, -12, -1], to: [2, -10, 1] }
+  - fill: { block: air, from: [3, -13, -1], to: [3, -11, 1] }
+  - fill: { block: air, from: [4, -14, -1], to: [4, -12, 1] }
+  - fill: { block: air, from: [5, -15, -1], to: [5, -13, 1] }
+  - fill: { block: air, from: [6, -16, -1], to: [6, -14, 1] }
+  - fill: { block: air, from: [7, -17, -1], to: [7, -15, 1] }
+  - fill: { block: air, from: [8, -18, -1], to: [8, -16, 1] }
+  - fill: { block: air, from: [9, -19, -1], to: [9, -17, 1] }
+  - fill: { block: air, from: [10, -20, -1], to: [10, -18, 1] }
+  - fill: { block: air, from: [11, -21, -1], to: [11, -19, 1] }
+  - fill: { block: air, from: [12, -22, -1], to: [12, -20, 1] }
+  - fill: { block: air, from: [13, -23, -1], to: [13, -21, 1] }
+  - fill: { block: air, from: [14, -24, -1], to: [14, -22, 1] }
+  - fill: { block: air, from: [15, -25, -1], to: [15, -23, 1] }
+  - fill: { block: air, from: [16, -26, -1], to: [16, -24, 1] }
+  - fill: { block: air, from: [17, -27, -1], to: [17, -25, 1] }
+  - fill: { block: air, from: [18, -28, -1], to: [18, -26, 1] }
+  - fill: { block: air, from: [19, -29, -1], to: [19, -27, 1] }
+  - fill: { block: air, from: [20, -30, -1], to: [20, -28, 1] }
+  - fill: { block: air, from: [21, -31, -1], to: [21, -29, 1] }
+  - fill: { block: air, from: [22, -32, -1], to: [22, -30, 1] }
+  - fill: { block: air, from: [23, -33, -1], to: [23, -31, 1] }
+  - fill: { block: air, from: [24, -34, -1], to: [24, -32, 1] }
+  - fill: { block: air, from: [25, -35, -1], to: [25, -33, 1] }
+  - fill: { block: air, from: [26, -35, -25], to: [27, -33, 1] }
+  - fill: { block: air, from: [26, -35, -25], to: [45, -33, -23] }
+  - fill: { block: air, from: [44, -35, -25], to: [45, -33, 1] }
+  - fill: { block: air, from: [44, -35, -1], to: [63, -33, 1] }
+  - fill: { block: bedrock, from: [-3, -37, 37], to: [30, -11, 67] }
+  - fill: { block: bedrock, from: [31, -37, 37], to: [64, -11, 67] }
+  - fill: { block: air, from: [1, -11, 63], to: [1, -9, 65] }
+  - fill: { block: air, from: [2, -12, 63], to: [2, -10, 65] }
+  - fill: { block: air, from: [3, -13, 63], to: [3, -11, 65] }
+  - fill: { block: air, from: [4, -14, 63], to: [4, -12, 65] }
+  - fill: { block: air, from: [5, -15, 63], to: [5, -13, 65] }
+  - fill: { block: air, from: [6, -16, 63], to: [6, -14, 65] }
+  - fill: { block: air, from: [7, -17, 63], to: [7, -15, 65] }
+  - fill: { block: air, from: [8, -18, 63], to: [8, -16, 65] }
+  - fill: { block: air, from: [9, -19, 63], to: [9, -17, 65] }
+  - fill: { block: air, from: [10, -20, 63], to: [10, -18, 65] }
+  - fill: { block: air, from: [11, -21, 63], to: [11, -19, 65] }
+  - fill: { block: air, from: [12, -22, 63], to: [12, -20, 65] }
+  - fill: { block: air, from: [13, -23, 63], to: [13, -21, 65] }
+  - fill: { block: air, from: [14, -24, 63], to: [14, -22, 65] }
+  - fill: { block: air, from: [15, -25, 63], to: [15, -23, 65] }
+  - fill: { block: air, from: [16, -26, 63], to: [16, -24, 65] }
+  - fill: { block: air, from: [17, -27, 63], to: [17, -25, 65] }
+  - fill: { block: air, from: [18, -28, 63], to: [18, -26, 65] }
+  - fill: { block: air, from: [19, -29, 63], to: [19, -27, 65] }
+  - fill: { block: air, from: [20, -30, 63], to: [20, -28, 65] }
+  - fill: { block: air, from: [21, -31, 63], to: [21, -29, 65] }
+  - fill: { block: air, from: [22, -32, 63], to: [22, -30, 65] }
+  - fill: { block: air, from: [23, -33, 63], to: [23, -31, 65] }
+  - fill: { block: air, from: [24, -34, 63], to: [24, -32, 65] }
+  - fill: { block: air, from: [25, -35, 63], to: [25, -33, 65] }
+  - fill: { block: air, from: [26, -35, 39], to: [27, -33, 65] }
+  - fill: { block: air, from: [26, -35, 39], to: [45, -33, 41] }
+  - fill: { block: air, from: [44, -35, 39], to: [45, -33, 65] }
+  - fill: { block: air, from: [44, -35, 63], to: [63, -33, 65] }
+  - fill: { block: stone, from: [50, -35, 63], to: [50, -33, 65] }
+setup:
+  - setblock 59 -35 64 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 60 -35 64 red_bed[facing=east,occupied=false,part=head]
+players:
+  - name: Actor
+    pos: [0.5, -10, 64.5]
+    op: true
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+params:
+  actions:
+    - { action: sleep, input: {} }
+    - { action: navigate, input: { x: 56, y: -35, z: 64, range: 0 } }
+goal:
+  kind: all
+  # wall: the measured ~65-block budget's 5 tps backstop (~188 s), sleep and next action.
+  timeout: 240
+  # Pilot longest still spans: 255 ticks at 20 tps, 21 at 10 tps; 2 x 255 rounded up to 20 ticks.
+  stillTicks: 520
+  goals:
+    - { kind: reach, who: Actor, pos: [56.5, -35, 64.5], radius: 1 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion, who: Actor }

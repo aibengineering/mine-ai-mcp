@@ -2,8 +2,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FakeRuntime, steppedClocks, testPersona, until } from "../testing.ts";
-import { agentFor, clockedAgentFor, say } from "./agent-fixtures.test.ts";
+import { FakeRuntime, scriptedMind, steppedClocks, testPersona, until } from "../testing.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
+import { snapshotWith } from "../prompt-fixtures.ts";
+import { AgentMemory } from "./agent-memory.ts";
+import { GameFacts } from "./game-facts.ts";
+import { prepareGoalInput } from "./goal-input.ts";
+import { agentFor, clockedAgentFor, others, say } from "./agent-fixtures.test.ts";
+
+test("the persona's reserve reaches the goal hint", async () => {
+  const runtime = new FakeRuntime();
+  const persona = testPersona({ foodReserve: 32 });
+  const log = () => {};
+  const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: others(), log };
+  const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
+  const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
+  const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log }, snapshot, persona, () => 0.5);
+  assert.ok(result.caring.some((need) => need.kind === "food"));
+});
 
 /** `condition` on the installed clock, checked every 1 ms of clock; fails once `maxMs` of clock pass (the bound of the `until` it replaces). */
 async function untilOnClock(clock: FakeClock, condition: () => boolean, maxMs = 2_000): Promise<void> {

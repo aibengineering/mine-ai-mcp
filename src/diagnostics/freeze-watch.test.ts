@@ -1,44 +1,129 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtempDisposable, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 // The wedge is counted on the monotonic clock, as the watch measures: `Atomics.wait` keeps its deadline on the wall clock.
 import { blockThread as wedge } from "../test-support/block-thread.js";
 import { createFakeClock } from "../test-support/fake-bot/index.js";
-import { createFreezeCheck, readMarkers } from "./freeze-watch-check.js";
-import { activeFreezeViews, freezeClockMs, markPhase, offsetToMainClockMs, stalledForMs, startFreezeWatch, wallMinusFreezeClockMs } from "./freeze-watch.js";
+import { monotonicNow } from "../utils/monotonic-clock.js";
+import { createFreezeCheck, readMarkers, readOpenSections } from "./freeze-watch-check.js";
+import {
+  activeFreezeViews,
+  enterSection,
+  freezeClockMs,
+  inSection,
+  leaveSection,
+  markPhase,
+  offsetToMainClockMs,
+  stalledForMs,
+  startFreezeWatch,
+  wallMinusFreezeClockMs,
+} from "./freeze-watch.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function withWatch(run: (dir: string, watch: ReturnType<typeof startFreezeWatch>) => Promise<void>) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "freeze-watch-"));
-  const watch = startFreezeWatch({ dir, botName: "Kenji", stallMs: 1000 });
-  try {
-    await run(dir, watch);
-  } finally {
-    watch[Symbol.dispose]();
-    await rm(dir, { recursive: true, force: true });
+  await using dir = await mkdtempDisposable(path.join(os.tmpdir(), "freeze-watch-"));
+  using watch = startFreezeWatch({ dir: dir.path, botName: "Kenji", stallMs: 1000 });
+  await run(dir.path, watch);
+}
+
+/**
+ * The freeze record in `dir`, once the watch thread has written it. The thread writes on its own real clock and opens the
+ * file before it fills it, so this polls in real time (bounded) until the file parses.
+ */
+async function freezeRecordIn(dir: string): Promise<{ count: number; file: string; record: any }> {
+  const deadline = monotonicNow() + 5000;
+  for (;;) {
+    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-"));
+    if (files.length > 0) {
+      const file = path.join(dir, files[0]!);
+      try {
+        return { count: files.length, file, record: JSON.parse(await readFile(file, "utf8")) };
+      } catch {
+        // Written partly: read it again.
+      }
+    }
+    if (monotonicNow() >= deadline) return { count: files.length, file: "", record: null };
+    // real wait: the poll interval of a real-time wait for the watch thread's own write (no fake clock reaches it).
+    await sleep(20);
   }
 }
 
-test("a wedged main thread leaves one freeze file holding the last marker", async () => {
+test("a wedged main thread leaves one freeze file: its last markers, and the sync section open in the wedge", async () => {
   await withWatch(async (dir, watch) => {
     markPhase("progress: swim: moving");
     await sleep(300);
     markPhase("physicsTick: swim");
+    const depth = enterSection("navigation search slice");
     wedge(2500);
-    await sleep(600);
-    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-"));
-    assert.equal(files.length, 1);
-    const record = JSON.parse(await readFile(path.join(dir, files[0]!), "utf8"));
+    leaveSection(depth);
+    const { count, file, record } = await freezeRecordIn(dir);
+    assert.equal(count, 1);
     assert.equal(record.bot, "Kenji");
     assert.equal(record.markers.at(-1).text, "physicsTick: swim");
     assert.equal(record.markers[0].text, "progress: swim: moving");
     assert.ok(record.stalledForMs >= 1000);
     assert.ok(record.memory.rss > 0);
     assert.equal(typeof record.stack, "string");
-    assert.equal(watch.lastRecord(), path.join(dir, files[0]!));
+    assert.equal(record.openSections.length, 1);
+    assert.equal(record.openSections[0].name, "navigation search slice");
+    assert.equal(record.openSections[0].depth, 0);
+    // The stall counts from the last heartbeat, which can be one 100 ms beat before the section opened: open >= stall - beat.
+    assert.ok(record.openSections[0].openMs >= 900, `open for ${record.openSections[0].openMs} ms`);
+    assert.equal(watch.lastRecord(), file);
+  });
+});
+
+test("inSection closes its section when the work returns and when it throws", async () => {
+  await withWatch(async () => {
+    assert.equal(inSection("search", () => readOpenSections(activeFreezeViews()!, freezeClockMs())[0]!.name), "search");
+    assert.throws(() => inSection("search", () => {
+      throw new Error("work failed");
+    }), /work failed/);
+    assert.deepEqual(readOpenSections(activeFreezeViews()!, freezeClockMs()), []);
+    // The next action from that state: a new section opens at depth 0 and reads its own name.
+    const next = enterSection("search");
+    assert.equal(next, 0);
+    assert.equal(readOpenSections(activeFreezeViews()!, freezeClockMs())[0]!.name, "search");
+    leaveSection(next);
+  });
+});
+
+test("a sync section name keeps up to 48 UTF-8 bytes and cuts before a character that does not fit", async () => {
+  await withWatch(async () => {
+    const cases: Array<[written: string, read: string]> = [
+      ["a".repeat(48), "a".repeat(48)],
+      ["b".repeat(49), "b".repeat(48)],
+      ["a".repeat(47) + "€", "a".repeat(47)],
+      ["é".repeat(30), "é".repeat(24)],
+    ];
+    for (const [written, read] of cases) {
+      const depth = enterSection(written);
+      const [open] = readOpenSections(activeFreezeViews()!, freezeClockMs());
+      leaveSection(depth);
+      assert.equal(open!.name, read);
+      assert.ok(Buffer.byteLength(open!.name) <= 48);
+    }
+  });
+});
+
+test("the sections past the 511 real names all read as other", async () => {
+  await withWatch(async () => {
+    for (let index = 0; index < 511; index++) leaveSection(enterSection(`section ${index}`));
+    const depth = enterSection("the 512th name");
+    const [late] = readOpenSections(activeFreezeViews()!, freezeClockMs());
+    leaveSection(depth);
+    assert.equal(late!.name, "other");
+    const again = enterSection("section 0");
+    const [known] = readOpenSections(activeFreezeViews()!, freezeClockMs());
+    leaveSection(again);
+    assert.equal(known!.name, "section 0");
+    const last = enterSection("section 510");
+    const [lastKnown] = readOpenSections(activeFreezeViews()!, freezeClockMs());
+    leaveSection(last);
+    assert.equal(lastKnown!.name, "section 510", "the 511th real name keeps its own name");
   });
 });
 

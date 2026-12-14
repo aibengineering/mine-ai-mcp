@@ -1,4 +1,6 @@
 import { setNavigationPolicyProvider } from "./navigation-policy.js";
+import { setFoodPolicyProvider } from "./food-policy.js";
+import { setCombatPolicyProvider } from "./combat-policy.js";
 import type { Bot } from "mineflayer";
 import { randomUUID } from "node:crypto";
 import type { CombatPolicy } from "../policy/combat/contract.js";
@@ -45,6 +47,8 @@ export class SurvivalPolicyState {
     private readonly now: () => number = Date.now,
   ) {
     setNavigationPolicyProvider(bot, () => this.effective.navigation);
+    setFoodPolicyProvider(bot, () => this.food);
+    setCombatPolicyProvider(bot, () => this.combat);
   }
 
   get effective(): Readonly<SurvivalPolicy> {
@@ -131,6 +135,13 @@ export class SurvivalPolicyState {
     this.#encounter = null;
     this.#overrides.clear();
     await this.#commit(reason);
+  }
+  /** Keep standing choices while retiring the previous life's temporary overrides and encounter. */
+  async resetForNewLife(reason: string): Promise<void> {
+    const encounterEnded = this.#encounter !== null;
+    this.#encounter = null;
+    const ended = this.#drop((override) => override.lifetime.kind !== "standing");
+    if (ended.length || encounterEnded) await this.#commit(reason);
   }
   /** Expire overrides whose condition now holds or whose time has run out. */
   async refresh(): Promise<void> {

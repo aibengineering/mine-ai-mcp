@@ -6,8 +6,9 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { occupyGoal } from "../../index.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
+import { countedTurnYield } from "../../../test-support/counted-turn-yield.js";
 import { type FakeHarness, createFakeBot, createFakeClock } from "../../../test-support/fake-bot/index.js";
-import { createNavigationRuntime } from "../../runtime.js";
+import { createMovements, createNavigationRuntime } from "../../runtime.js";
 import { createMovementPolicy } from "../../movements/policy.js";
 import { createMineflayerMovementPolicy } from "../../mineflayer/movement-policy.js";
 import { footprintColumns } from "../../../world/player-physics.js";
@@ -16,6 +17,7 @@ import { WORKING_OFFSETS } from "./drowned-target.js";
 import { DROP_PICKUP_TIMEOUT_MS } from "./mine-drops.js";
 import { mine, type MineRequest, type MineScan, type MineTarget } from "./mine-process.js";
 import { MineTargeting } from "./mine-targeting.js";
+import { scanMineTargets } from "./mine-target-scan.js";
 import { standsOnBlock } from "./target-safety.js";
 
 const goalTestWorld = new GoalTestWorld();
@@ -239,6 +241,61 @@ test("a non-exploratory run with nothing matching in range stops", async () => {
   assert.deepEqual(result.broken, []);
 });
 
+test("an intact extra whose eligibility is revoked is never credited as broken", () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(4, 64, 0)] });
+  let eligible = true;
+  const broken: string[] = [];
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+    matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+    additionalTargets: () => eligible ? [new Vec3(4, 64, 0)] : [],
+    targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+    onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+  }));
+  assert.deepEqual(targeting.targets().map((target) => target.position.x), [4]);
+  eligible = false;
+  assert.deepEqual(targeting.refresh().map((target) => target.position.x), [2]);
+  assert.equal(scene.bot.blockAt(new Vec3(4, 64, 0))?.name, "dirt");
+  assert.deepEqual(targeting.broken, []);
+  assert.deepEqual(broken, []);
+  assert.equal(targeting.anticipatingDrop, false, "deselection anticipates no gain");
+});
+
+test("an extra's actual swing and removal is credited once and the next request has no extras", async () => {
+  for (const [rate, stopped] of [[20, false], [10, false], [20, true]] as const) {
+    using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(1, 64, 0)] });
+    scene.server.setTickRate(rate);
+    if (stopped) scene.server.stop();
+    let eligible = true;
+    const broken: string[] = [];
+    let swings = 0;
+    const result = await runMine(scene, {
+      matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+      canMine: () => ({ kind: "mineable", routeMayBreak: false }),
+      matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+      additionalTargets: () => eligible ? [new Vec3(1, 64, 0)] : [],
+      targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+      onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+      isSatisfied: () => broken.length === 1,
+      breakInPlace: async ({ position }) => {
+        assert.equal(position.x, 1);
+        swings += 1;
+        scene.world.setCell(new Vec3(1, 64, 0), "air");
+        eligible = false;
+        return { status: "broken" };
+      },
+      route: noRouteNeeded,
+    });
+    assert.equal(result.status, "satisfied");
+    assert.equal(swings, 1);
+    assert.deepEqual(result.broken, [new Vec3(1, 64, 0)]);
+    assert.deepEqual(broken, ["1,64,0"]);
+    const next = new MineTargeting(scene.bot, request(scene));
+    assert.deepEqual(next.targets().map((target) => target.position.x), [2]);
+    assert.deepEqual(next.broken, []);
+  }
+});
+
 test("no targetCost keeps today's order and cut", async () => {
   const blocks = Array.from({ length: 70 }, (_, index) => new Vec3(index + 5, 64, 0));
   using scene = mineScene({ blocks });
@@ -253,6 +310,53 @@ test("no targetCost keeps today's order and cut", async () => {
     },
   });
   assert.deepEqual(offered, Array.from({ length: 64 }, (_, index) => index + 5));
+});
+
+test("disabled target cost retains the legacy block and drop order and scan limits", () => {
+  const blocks = Array.from({ length: 300 }, (_, index) => new Vec3(index + 5, 64, 0));
+  using scene = mineScene({ blocks, drops: [new Vec3(10, 64, 1), new Vec3(100, 64, 0)] });
+  let enabledCalls = 0;
+  let begun = false;
+  const scan = scanMineTargets(scene.bot, request(scene, {
+    targetCost: {
+      beginScan: () => { begun = true; },
+      enabled: () => { assert.equal(begun, true); enabledCalls += 1; return false; },
+      cost: () => { throw new Error("disabled cost called"); },
+    },
+  }), { blockCells: new Set(), blockStances: new Map(), stanceRefusals: new Map(), dropEntities: new Set() });
+  assert.equal(enabledCalls, 1);
+  assert.equal(scan.candidates.length, 64);
+  assert.deepEqual(scan.passedOver, []);
+  assert.deepEqual(scan.targets.map((target) => [target.kind, target.position.x]), [
+    ...Array.from({ length: 6 }, (_, index) => ["block", index + 5]),
+    ["drop", 10],
+    ...Array.from({ length: 57 }, (_, index) => ["block", index + 11]),
+  ]);
+});
+
+test("cost activation is refreshed after beginScan on each actual scan", () => {
+  const blocks = Array.from({ length: 1030 }, (_, index) => new Vec3(index + 5, 64, 0));
+  using scene = mineScene({ blocks });
+  let active = false;
+  let begins = 0;
+  let costs = 0;
+  const scans: MineScan[] = [];
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    targetCost: {
+      beginScan: () => { begins += 1; active = begins === 1; },
+      enabled: () => active,
+      cost: () => { costs += 1; return 0; },
+    },
+    onScan: (scan) => { scans.push(scan); },
+  }));
+  targeting.refresh();
+  assert.equal(scans[0]?.candidates.length, 1024);
+  assert.equal(costs, 1024);
+  targeting.refresh();
+  assert.equal(begins, 2);
+  assert.equal(scans[1]?.candidates.length, 64);
+  assert.equal(scans[1]?.passedOver.length, 0);
+  assert.equal(costs, 1024);
 });
 
 test("targetCost reorders blocks, never drops", async () => {
@@ -315,22 +419,25 @@ test("with a cost the scan looks past the 64 nearest and passedOver is the run's
   assert.deepEqual(result.passedOverNearest, { x: 5, y: 64, z: 0, distance: Math.sqrt(30.75) });
 });
 
-test("the under-water rejection count covers the widened scan", async () => {
+test("the under-water rejection count respects enabled and disabled scan limits", async () => {
   const blocks = Array.from({ length: 1030 }, (_, index) => new Vec3(index + 5, 64, 0));
-  using scene = mineScene({ blocks });
-  let inspected = false;
-  const result = await runMine(scene, {
-    targetCost: { beginScan() {}, cost: () => 0 },
-    canMine: () => ({ kind: "prohibited", reason: "in water: no dry ground", underWater: true }),
-    onScan: (scan) => {
-      inspected = true;
-      assert.equal(scan.underWaterRejections, 1024);
-      assert.deepEqual(scan.candidates, []);
-    },
-    route: noRouteNeeded,
-  });
-  assert.equal(inspected, true);
-  assert.equal(result.underWater, true);
+  for (const enabled of [true, false]) {
+    using scene = mineScene({ blocks });
+    let inspected = false;
+    const result = await runMine(scene, {
+      targetCost: { beginScan() {}, ...(enabled ? {} : { enabled: () => false }),
+        cost: () => { if (!enabled) throw new Error("disabled cost called"); return 0; } },
+      canMine: () => ({ kind: "prohibited", reason: "in water: no dry ground", underWater: true }),
+      onScan: (scan) => {
+        inspected = true;
+        assert.equal(scan.underWaterRejections, enabled ? 1024 : 256);
+        assert.deepEqual(scan.candidates, []);
+      },
+      route: noRouteNeeded,
+    });
+    assert.equal(inspected, true);
+    assert.equal(result.underWater, true);
+  }
 });
 
 test("a drained target excludes wet stances with and without weighing, preserving weighed identity and metadata", async () => {
@@ -939,6 +1046,27 @@ test("a target the movement policy cannot mine is reported as observed but unmin
   // The numbers, not "the movement policy": this is what the model reads.
   assert.equal(result.reason, "1 loaded matching block(s) cannot be mined: 3 lava faces, 1 block carried");
   assert.equal(routes, 0);
+});
+
+test("work then a sealed last scan keeps the attempted reason and the seal", async () => {
+  using scene = mineScene();
+  const open = new Vec3(3, 64, 0);
+  const sealed = new Vec3(8, 64, 0);
+  scene.world.setCell(open, "gravel");
+  scene.world.setCell(sealed, "gravel");
+  for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    scene.world.setCell(sealed.offset(x!, y!, z!), "stone");
+  }
+  const result = await runMine(scene, {
+    matches: (block) => block.name === "gravel",
+    matchingStateIds: new Set([stateIdOf(scene, "gravel")]),
+    movements: createMovements(scene.bot, { requireHarvestTool: true }),
+    route: async () => ({ status: "stopped", reason: "route refused", elapsedMs: 0, failedBreak: open }),
+  });
+  assert.equal(result.status, "unreachable");
+  assert.match(result.reason ?? "", /^route refused/u);
+  assert.equal(result.sealed?.[0]?.toolClass, "pickaxe");
+  assert.equal(result.attempted, true);
 });
 
 test("rejection reasons are counted separately so one bad tool does not hide a lava face", async () => {
@@ -1765,6 +1893,160 @@ test("a route stopped by a failed break gives up that block, not the target near
 
   assert.equal(result.status, "satisfied");
   assert.equal(routes, 2);
+});
+
+test("admission decides the scan: a refused match is never routed to and ends no_targets without exploring, an admitted one is routed to as today", async () => {
+  const cases = [
+    { admits: false, routes: 0, status: "no_targets", refused: 1 },
+    { admits: true, routes: 1, status: "satisfied", refused: undefined },
+  ] as const;
+  for (const { admits, routes: expectedRoutes, status, refused } of cases) {
+    using scene = mineScene({ blocks: [new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+    let routes = 0;
+    let satisfied = false;
+    const result = await runMine(scene, {
+      explore: true,
+      isSatisfied: () => satisfied,
+      targetCost: { beginScan() {}, cost: () => 64, admits: () => admits },
+      route: async () => {
+        routes += 1;
+        satisfied = true;
+        return { status: "completed", elapsedMs: 0 };
+      },
+    });
+    assert.equal(routes, expectedRoutes, `routes when admits is ${admits}`);
+    assert.equal(result.status, status, `status when admits is ${admits}`);
+    assert.equal(result.refused, refused, `refused when admits is ${admits}`);
+  }
+});
+
+test("a refused match beside a rejected one ends unreachable and carries refused", async () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0), new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  const result = await runMine(scene, {
+    canMine: (block) => block.position.x === 2
+      ? { kind: "prohibited", reason: "not mineable in this test" }
+      : { kind: "mineable", routeMayBreak: true },
+    targetCost: { beginScan() {}, cost: () => 0, admits: (position) => position.x !== 3 },
+    route: async () => { throw new Error("nothing is routed to: the rejected cell is no target and the other is refused"); },
+  });
+  assert.equal(result.status, "unreachable");
+  assert.equal(result.refused, 1);
+});
+
+test("a refused match after a blacklisted one ends unreachable and carries refused", async () => {
+  using scene = mineScene({ blocks: [new Vec3(1, 64, 0), new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  let routes = 0;
+  const result = await runMine(scene, {
+    targetCost: { beginScan() {}, cost: () => 0, admits: (position) => position.x === 1 },
+    route: async () => {
+      routes += 1;
+      if (routes > 1) throw new Error("the refused match was routed to");
+      return {
+        status: "stopped",
+        reason: "repeated_movement_failure: No face of the block at 1,64,0 is in view",
+        elapsedMs: 0,
+        failedBreak: { x: 1, y: 64, z: 0 },
+      };
+    },
+  });
+  assert.equal(routes, 1);
+  assert.equal(result.status, "unreachable");
+  assert.equal(result.refused, 1);
+});
+
+test("a refusal seen during an exploring leg ends the run, not a stopped route", async () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const kinds: string[] = [];
+  const result = await runMine(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+    route: async (options) => {
+      const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+      kinds.push(options.goal.resolve(observation).kind);
+      scene.world.setCell(new Vec3(30, 64, 0), "stone");
+      refuse = true;
+      return { status: "stopped", reason: "the exploring leg stopped", elapsedMs: 0 };
+    },
+  });
+  assert.deepEqual(kinds, ["active"]);
+  assert.equal(result.status, "no_targets");
+  assert.equal(result.refused, 1);
+});
+
+test("the next mine call from a refused exploring leg's mid-walk state settles within the bound without routing", async () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targetCost = () => ({ beginScan() {}, cost: () => 64, admits: () => !refuse });
+  const leg = await runMine(scene, {
+    explore: true,
+    targetCost: targetCost(),
+    route: async () => {
+      // Mid-walk: three cells along the branch, then a block there is refused.
+      scene.bot.entity.position = new Vec3(3.5, 64, 0.5);
+      scene.world.setCell(new Vec3(30, 64, 0), "stone");
+      refuse = true;
+      return { status: "stopped", reason: "the exploring leg stopped", elapsedMs: 0 };
+    },
+  });
+  assert.equal(leg.status, "no_targets");
+  assert.equal(leg.refused, 1);
+  // The next action from that state: runMine settles it within the bound or throws, and nothing is routed to.
+  const next = await runMine(scene, {
+    explore: true,
+    targetCost: targetCost(),
+    route: async () => { throw new Error("a refused match is never routed to from the mid-walk state"); },
+  });
+  assert.equal(next.status, "no_targets");
+  assert.equal(next.refused, 1);
+});
+
+test("a refusal seen while exploring makes the branch goal stop resolving", () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+  }));
+  const goal = targeting.routeGoal();
+  const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+  targeting.targets();
+  assert.equal(goal.resolve(observation).kind, "active");
+  scene.world.setCell(new Vec3(30, 64, 0), "stone");
+  refuse = true;
+  assert.deepEqual(targeting.refresh(), []);
+  assert.equal(targeting.refused, 1);
+  assert.equal(goal.resolve(observation).kind, "invalid");
+});
+
+test("a match admitted and then refused as the bot walks leaves no branch to mine", () => {
+  using scene = mineScene({ blocks: [new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+  }));
+  const goal = targeting.routeGoal();
+  const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+  assert.equal(targeting.targets().length, 1);
+  refuse = true;
+  assert.deepEqual(targeting.refresh(), []);
+  assert.equal(goal.resolve(observation).kind, "invalid");
+});
+
+test("no cast when the scan refused obsidian", async () => {
+  using scene = castShore({ water_bucket: 1 });
+  scene.world.setCell(new Vec3(5, 64, 0), "obsidian");
+  let casts = 0;
+  const result = await runMine(scene, {
+    ...obsidianRequest(scene),
+    targetCost: { beginScan() {}, cost: () => 0, admits: () => false },
+    cast: async () => { casts += 1; throw new Error("a refused obsidian is never cast for"); },
+    route: async () => { throw new Error("a refused obsidian is never routed to"); },
+  });
+  assert.equal(casts, 0);
+  assert.equal(result.status, "no_targets");
+  assert.equal(result.refused, 1);
 });
 
 test("a quantity already in hand is not mined for", async () => {
@@ -2674,3 +2956,46 @@ test("every working stance refused in turn leaves the scan: a second target is m
     assert.ok(swings <= WORKING_OFFSETS.length + 1, `${swings} swings`);
   }
 });
+
+test("a mining run whose routes all answer at once takes turns", async () => {
+  using scene = mineScene({ blocks: [new Vec3(10, 64, 0)] });
+  const yields = countedTurnYield();
+  let routes = 0;
+  const result = await runMine(scene, {
+    turnYield: yields.options,
+    isSatisfied: () => routes === 40,
+    observedInventoryGain: () => routes,
+    route: async () => {
+      routes += 1;
+      return { status: "completed", elapsedMs: 0 };
+    },
+  });
+  assert.equal(result.status, "satisfied");
+  assert.equal(routes, 40);
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+for (const during of ["cancel", "quantity met"] as const) {
+  test(`a ${during} landing during a mining turn ends the run before the next route`, async () => {
+    using scene = mineScene({ blocks: [new Vec3(10, 64, 0)] });
+    const cancel = new AbortController();
+    let met = false;
+    let routes = 0;
+    const turn = async () => {
+      if (during === "cancel") cancel.abort(new Error("cancelled during the turn"));
+      else met = true;
+    };
+    const ended = runMine(scene, {
+      signal: cancel.signal,
+      isSatisfied: () => met,
+      turnYield: { budgetMs: 0, turn },
+      route: async () => {
+        routes += 1;
+        return { status: "completed", elapsedMs: 0 };
+      },
+    });
+    if (during === "cancel") await assert.rejects(ended, /cancelled during the turn/);
+    else assert.equal((await ended).status, "satisfied");
+    assert.equal(routes, 0);
+  });
+}

@@ -1,0 +1,79 @@
+template: ../../templates/flat-single-action.yaml
+name: passing-body-seal
+tags: [regression]
+description: >-
+  A body that passes must not lose a lava closure for the whole collection (plan 2026-12-03-scenario-reds-lean-closeout-a12,
+  B2). A held strider fills the lava cell beside ore A, so A cannot be sealed and is given up. Once the server shows ore B
+  broken, the driver teleports the strider away while the bot works toward the far ore C. With no other target left the
+  collection must look at the cell again, find it free, seal it, break A, then walk on.
+
+geometry:
+  - fill: { block: stone, from: [-18, -60, -8], to: [10, -60, 8] }
+  # The lava cell east of A and the cell above it, closed on every other side, so the strider stands in an enclosed pocket.
+  - fill: { block: bedrock, from: [3, -59, -1], to: [5, -57, 1] }
+  - setblock: { block: air, at: [3, -59, -1] }
+  - setblock: { block: air, at: [3, -59, 1] }
+  - setblock: { block: air, at: [3, -58, -1] }
+  - setblock: { block: air, at: [3, -58, 1] }
+  - setblock: { block: air, at: [3, -57, -1] }
+  - setblock: { block: air, at: [3, -57, 0] }
+  - setblock: { block: air, at: [3, -57, 1] }
+  - setblock: { block: lava, at: [4, -59, 0] }
+  - setblock: { block: air, at: [4, -58, 0] }
+  # A, B and C. A is the nearest; C is 17 blocks from A.
+  - setblock: { block: iron_ore, at: [3, -59, 0] }
+  - setblock: { block: iron_ore, at: [0, -59, 5] }
+  - setblock: { block: iron_ore, at: [-14, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    # The driver reads blocks and entities and moves the body with commands.
+    op: true
+    inventory:
+      - { item: iron_pickaxe, count: 1 }
+      - { item: cobblestone, count: 4 }
+
+setup:
+  - 'summon minecraft:strider 4.5 -59 0.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:["passing_body"]}'
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/passing-body.ts
+
+params:
+  action: collect_block
+  input:
+    block_name: iron_ore
+    count: 3
+    scaffold: false
+    # Without a bound the collection explores for more ore for ever, and never reaches the end where it looks again.
+    max_distance: 24
+  # The lava cell the strider holds.
+  body: { x: 4, y: -59, z: 0 }
+  # The strider leaves once the server shows B broken, with C still to walk to and break.
+  removeWhen: { x: 0, y: -59, z: 5, state: air }
+  removeWithinTicks: 400
+  expect:
+    status: succeeded
+    blocks:
+      - { x: 3, y: -59, z: 0, state: air }
+      - { x: 0, y: -59, z: 5, state: air }
+      - { x: -14, y: -59, z: 0, state: air }
+      # The lava was sealed before A came out.
+      - { x: 4, y: -59, z: 0, state: cobblestone }
+  # A walk away from the pocket, which the body left in any end state must still manage.
+  next: { x: 6, y: -59, z: 6 }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: hasItem
+      who: Actor
+      item: raw_iron
+      count: 3

@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-bed-day-respawn
+tags:
+  - contract
+description: "Record every packet during 40 server ticks after daytime uses of a free, too-far and obstructed bed; only the free bed confirms the personal respawn."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: bed-day-respawn
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - time set 6000
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # wall: whole-trial hang detector; each observation is bounded in server ticks in the contract.
+  timeout: 60
+  goals:
+    - kind: completion
+      who: Actor

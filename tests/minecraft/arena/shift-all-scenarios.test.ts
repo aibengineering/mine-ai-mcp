@@ -20,10 +20,20 @@ const TICK: CommandContext = { where: "tick", cell: LANE.cell, renames: RENAMES 
 
 /** Files the shift refuses today, each with the reason the scenario gets a server of its own. */
 const REFUSED: ReadonlyMap<string, RegExp> = new Map([
+  ["scenarios/combat/dragon-perch-reentry.yaml", /world\.type/u],
+  // A dropped-item statistic and @a reach every lane: a server of its own.
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool.yaml", /exclusive/u],
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool-slow-server.yaml", /exclusive/u],
   // A server-tick scoreboard paces this target every twenty ticks.
   ["scenarios/combat/pacing-target.yaml", /exclusive/u],
   // Its ten-tick-per-second sibling: the same scoreboard pacing, on a server whose rate it sets itself.
   ["scenarios/combat/pacing-target-slow-server.yaml", /exclusive/u],
+  ["scenarios/bucket/raised-step-fall-rescue-20.yaml", /exclusive/u],
+  ["scenarios/bucket/raised-step-fall-rescue-10.yaml", /exclusive/u],
+  // Reads the server's view distance, which only its own trial server sends; its chunks sit beyond it.
+  ["scenarios/explore/ground-survey.yaml", /exclusive/u],
+  ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
+  ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
@@ -39,7 +49,30 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/rain-and-thunder-state.yaml", /exclusive/u],
   // A contract check that sleeps: the sleeping share and the night skip are the whole server's (a second sleeper, or a `time set` at another's trial, changes them).
   ["contract/scenarios/bed-sleep-and-wake.yaml", /exclusive/u],
+  ["contract/scenarios/bed-wake-at-dawn.yaml", /exclusive/u],
   ["contract/scenarios/bed-refused-monster-near.yaml", /exclusive/u],
+  // A contract check that sleeps and wakes with the night on: the daylight cycle and the sleeping share are the whole server's.
+  ["contract/scenarios/bed-wake-occupied.yaml", /exclusive/u],
+  // The same night, slept to the dawn wake to read where it puts the sleeper.
+  ["contract/scenarios/bed-wake-position.yaml", /exclusive/u],
+  ["contract/scenarios/bed-wake-position-pocket.yaml", /exclusive/u],
+  // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
+  ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
+  // The take-back scenes set the time, the daylight cycle and the sleeping share (two sleep through a night the server does not skip, one sleeps by day): the whole server's.
+  ["scenarios/sleep/bed-taken-back.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-kept-in-region.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-day-kept.yaml", /exclusive/u],
+  // The night scenes set the time and the daylight cycle (a lone sleeper's skip, a night the server does not skip): the whole server's.
+  ["scenarios/sleep/bed-no-safe-zone.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-night.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-late-roof.yaml", /exclusive/u],
+  // The day take-back and the walk back to a pocket bed set the time and the daylight cycle (the walk-backs also the sleeping share): the whole server's.
+  ["scenarios/sleep/bed-day-taken-back.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-walk-back.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-walk-back-underground.yaml", /exclusive/u],
+  ["scenarios/drop/item-age-unloaded.yaml", /exclusive/u],
+  ["scenarios/drop/item-age-unloaded-10.yaml", /exclusive/u],
+  ["scenarios/drop/recover-old-pile.yaml", /exclusive/u],
   // A contract check that measures server ticks from the wall clock: another lane's clone would stall the server thread under it.
   ["contract/scenarios/bow-draw-and-release.yaml", /exclusive/u],
   // A contract check that sets the server's tick rate while it runs.
@@ -49,9 +82,13 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // The hostile-night bed: midnight and the difficulty are the whole server's, and a death reader must not share a server with another lane's mob.
   ["scenarios/combat/zombie-at-night.yaml", /exclusive/u],
   ["scenarios/combat/death-is-read.yaml", /exclusive/u],
+  ["scenarios/combat/stance-survives-death.yaml", /exclusive/u],
+  ["scenarios/combat/prefer-ranged.yaml", /exclusive/u],
   // A bot killed mid-action respawns at the world spawn, which must not be another lane's cell (same bed, `killed-mid-action.ts`).
   ["scenarios/pathfinder/killed-mid-navigate.yaml", /exclusive/u],
   ["scenarios/collect/killed-mid-sand-dig.yaml", /exclusive/u],
+  // A death at the crafting table with keepInventory off: the respawn cell and the gamerule are the whole server's (r52 T4b).
+  ["scenarios/craft/craft-death-cursor.yaml", /exclusive/u],
   // A contract check whose chat assertion is exact: another lane's join and leave lines reach every player.
   ["contract/scenarios/whisper-echo.yaml", /exclusive/u],
   // The arena and its scratch copy pin more than the 256 chunks Minecraft force-loads.

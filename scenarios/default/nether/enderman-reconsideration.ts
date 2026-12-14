@@ -16,6 +16,7 @@ import { ServerPacedExpired, serverPacedSignal } from "../../../src/world/server
 
 const point = z.tuple([z.number(), z.number(), z.number()]);
 const paramsSchema = z.strictObject({
+  allow_below_margin: z.boolean().default(false),
   mode: z.enum(["bypass_near", "teleport_away", "failed_approach", "pursuit"]),
   primary: point,
   alternative: point.optional(),
@@ -34,11 +35,11 @@ const paramsSchema = z.strictObject({
 });
 
 /** Ask production to collect one pearl; the observer's proof or failure (child, failure) ends the hunt. */
-async function huntEnderPearl(context: Parameters<MineAiScenario>[0], runtime: Runtime, child: AbortController, failure: Promise<never>) {
+async function huntEnderPearl(context: Parameters<MineAiScenario>[0], runtime: Runtime, child: AbortController, failure: Promise<never>, allowBelowMargin: boolean) {
   const action = runtime.actions.find((candidate) => candidate.name === "collect_mob_drop")!;
   const hunt = runtime.run(
     action,
-    { mob_name: "enderman", drop_name: "ender_pearl", count: 1, observe_for_ms: 5_000 },
+    { mob_name: "enderman", drop_name: "ender_pearl", count: 1, observe_for_ms: 5_000, allow_below_margin: allowBelowMargin },
     AbortSignal.any([context.signal, child.signal]),
   );
   const output = await settleReconsiderationHunt(hunt, child, failure, context.bot);
@@ -171,7 +172,7 @@ export const run: MineAiScenario = async (context) => {
   // the other modes settle the hunt first and remove afterwards (an empty `any` never aborts).
   const removal = removeOnceOnAbort(params.pursuit ? child.signal : AbortSignal.any([]), () => removeEndermen(context, runtime, primary, alternative));
   try {
-    const { output, result } = await huntEnderPearl(context, runtime, child, observer.failure);
+    const { output, result } = await huntEnderPearl(context, runtime, child, observer.failure, params.allow_below_margin);
     // One Enderman has no alternative to change to: nothing may be expected of the target changes.
     const observed = alternative === undefined ? params.expectedChanges.length === 0 : changesObserved(result.hunt.targetChanges, params.expectedChanges, { primary, alternative });
     const expectedFirstHit = params.mode === "teleport_away" ? alternative : primary;

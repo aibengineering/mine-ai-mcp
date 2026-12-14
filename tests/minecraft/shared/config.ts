@@ -169,7 +169,8 @@ const NUMBER_CONSTANTS: { readonly [K in NumberKey]: readonly [suffix: string, f
 };
 
 const ENV_PREFIX = "MINE_AI_SCENARIO_";
-const DEFAULT_SOCKET = "/tmp/mine-ai-scenarios.sock";
+// Outside /tmp: a boot-time /tmp cleanup must not remove the shared bench's control names (plan 2026-11-18-scenario-reds-a3 T7).
+const DEFAULT_SOCKET = join(homedir(), ".cache/mine-ai/scenario-control/daemon.sock");
 const DEFAULT_MIRROR_DIR = join(homedir(), ".cache/mine-ai/scenario-mirror");
 const DEFAULT_TEMPLATE_DIR = join(homedir(), ".cache/mine-ai/world-templates");
 const DEFAULT_WORLD_RAM_DIR = "/dev/shm";

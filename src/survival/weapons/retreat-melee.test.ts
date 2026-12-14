@@ -11,6 +11,45 @@ import { defendWhileRetreating } from "./retreat-melee.js";
 /** A wall between the bot's eye and the magma cube, which a raycast meets. */
 const COVER_CELLS = [new Vec3(1, 64, 0), new Vec3(1, 65, 0)];
 
+for (const rate of [20, 10]) test(`a held wooden hoe strikes no faster than its own 20 ticks at ${rate} tps`, async () => {
+  const { bot, clock, server } = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
+    carried: { wooden_hoe: 1 },
+    entities: { 7: { name: "zombie", position: new Vec3(0.5, 64, 2.5) } },
+    overrides: { equip: stolen("equip"), look: stolen("look"), lookAt: stolen("lookAt"),
+      setControlState: stolen("setControlState"), clearControlStates: stolen("clearControlStates") },
+  });
+  using _timers = clock.install();
+  using _pace = serverTickPace(bot);
+  using _readiness = swingReadiness(bot);
+  await clock.advance(4_000);
+  const started = server.gameTime;
+  const hits: number[] = [];
+  const onHit = (entity: typeof bot.entity) => {
+    if (entity.id === 7) {
+      hits.push(server.gameTime - started);
+      entity.position.set(0.5, 64, 2.5);
+    }
+  };
+  bot.on("entityHurt", onHit);
+  const added = listenersAddedSince(bot);
+  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>() };
+  const defence = defendWhileRetreating(bot, context, new AbortController().signal);
+  try {
+    await clock.advance(rate === 20 ? 2_150 : 4_200);
+    assert.deepEqual(hits, rate === 20 ? [2, 22, 42] : [1, 21, 41]);
+    assert.equal(server.gameTime - started, rate === 20 ? 43 : 42);
+    assert.equal(defence.evidence().weaponsUsed[0], "wooden_hoe");
+  } finally {
+    defence[Symbol.dispose]();
+    bot.off("entityHurt", onHit);
+  }
+  await clock.advance(10_000);
+  assert.equal(added("physicsTick"), 0);
+  assert.equal(added("entityDead"), 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
 for (const rate of [20, 10]) test(`retreat swings deal full sword damage at ${rate} tps`, async () => {
   const { bot, clock, server } = createFakeBot({
     clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
@@ -40,9 +79,13 @@ for (const rate of [20, 10]) test(`retreat swings deal full sword damage at ${ra
   assert.equal(server.gameTime - started, rate === 20 ? 29 : 28);
 });
 
-for (const exit of ["abort", "death", "target death", "stopped"] as const) test(`retreat recovery stops cleanly on ${exit}`, async () => {
+for (const { exit, weapon, rate } of [
+  ...["abort", "death", "target death", "stopped"].map(exit => ({ exit, weapon: "iron_sword", rate: 10 })),
+  { exit: "stopped", weapon: "wooden_hoe", rate: 20 },
+  { exit: "stopped", weapon: "wooden_hoe", rate: 10 },
+]) test(`retreat recovery stops cleanly on ${exit} holding ${weapon} at ${rate} tps`, async () => {
   const { bot, clock, server, combat } = createFakeBot({
-    clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: 10 }, carried: { iron_sword: 1 },
+    clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate }, carried: { [weapon]: 1 },
     entities: { 7: { name: "zombie", position: new Vec3(0.5, 64, 2.5) } },
   });
   using _timers = clock.install();

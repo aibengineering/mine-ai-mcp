@@ -9,6 +9,19 @@ import { temporaryBotData } from "../../test-support/bot-data.js";
 import { recordLastDeath } from "../../bot-data/index.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { idleActivity, registry, loaded, liveBot } from "./view-status-fixtures.test.js";
+import { whileTakingBackBed } from "../sleep/own-beds.js";
+
+test("clock.takingBackBed is true while the take-back runs, absent once it settled", async (t) => {
+  const bot = liveBot();
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const during = await whileTakingBackBed(bot, async () => {
+    await Promise.resolve();
+    return observeLiveSituation(bot, data, idleActivity);
+  });
+  assert.equal(during.clock.takingBackBed, true, "true while it runs");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: during }).situation.clock.takingBackBed, true);
+  assert.equal("takingBackBed" in observeLiveSituation(bot, data, idleActivity).clock, false, "absent once it settled");
+});
 
 test("status exposes the retained death after the live position has changed", (t) => {
   const bot = liveBot();
@@ -23,6 +36,7 @@ test("status exposes the retained death after the live position has changed", (t
   assert.deepEqual(situation.lastDeath, {
     dimension: "overworld", position: { x: 4.5, y: 63, z: -9.5 },
     observedAt: "2026-09-13T09:00:00.000Z", cause: "fell from a high place",
+    worldTicksAgo: null, hostilesNow: [],
   });
   assert.match(formatViewStatusResult({ status: "succeeded", situation }), /Last death: `4.5, 63, -9.5`/);
 });
@@ -184,8 +198,8 @@ test("lists each carried food once with its hunger points and saturation from ga
   });
   const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.deepEqual(situation.inventory.foods, [
-    { name: "cooked_beef", count: 2, points: 8, saturation: 12.8 },
-    { name: "bread", count: 4, points: 5, saturation: 6 },
+    { name: "cooked_beef", count: 2, points: 8, saturation: 12.8, cooksInto: null },
+    { name: "bread", count: 4, points: 5, saturation: 6, cooksInto: null },
   ]);
   const markdown = formatViewStatusResult({ status: "succeeded", situation });
   assert.match(markdown, /- Food carried: cooked_beef x2 \(8 hunger points, 12.8 saturation each\); bread x4 \(5 hunger points, 6 saturation each\)/);

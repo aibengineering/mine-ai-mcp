@@ -190,6 +190,12 @@ test("a creative bot keeps its stack", async () => {
   assert.equal(harness.bot.heldItem!.count, 4);
 });
 
+test("component-bearing items do not use the measured plain-block Adventure refusal", async () => {
+  const harness = placer({ gameMode: "adventure", carried: { renamed_first_cobblestone: 2 } });
+  const { heard } = await place(harness, {});
+  assert.notDeepEqual(heard, ["block_change ref", "block_change dest", "ack"]);
+});
+
 test("a taken destination is only acknowledged, and Mineflayer's own 5000 ms wait runs out", async () => {
   const harness = placer({ cells: { "2,-60,0": "stone", "1,-60,0": "stone" } });
   const { bot, clock } = harness;

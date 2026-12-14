@@ -96,3 +96,23 @@ test("a substitute roof keeps the style's stair and slab cells when its shapes a
   assert.ok(plan.bill.every((entry) => !entry.item.startsWith("spruce_")));
   assert.deepEqual(plan.materials, { roof: "oak_planks" });
 });
+
+test("plain roles get full blocks even with the style's own block", () => {
+  const rustic = STYLES.get("rustic")!;
+  const own = planHouse(rustic, "small", site);
+  assert.ok(own.cells.some((cell) => cell.block === "oak_stairs") && own.cells.some((cell) => cell.axis !== undefined), "the style's own house is shaped");
+  const plan = planHouse(rustic, "small", site, {}, {}, ["foundation", "floor", "wall", "pillar", "trim", "roof"]);
+  const roof = plan.cells.filter((cell) => cell.role === "roof");
+  assert.equal(roof.length, 49);
+  assert.ok(roof.every((cell) => cell.block === "oak_planks" && cell.facing === undefined && cell.half === undefined && cell.axis === undefined));
+  assert.ok(plan.cells.filter((cell) => cell.role === "pillar" || cell.role === "trim").every((cell) => cell.block === "oak_log" && cell.axis === undefined));
+  assert.ok(plan.bill.every((entry) => entry.item !== "oak_stairs" && entry.item !== "oak_slab"));
+  assert.deepEqual(plan.bill.find((entry) => entry.item === "oak_planks")?.count, 49 + 27 + 9);
+  assert.deepEqual(plan.plainRoles, ["foundation", "floor", "wall", "pillar", "trim", "roof"]);
+  assert.deepEqual(plan.materials, {}, "the style's own blocks are no substitute");
+  assert.deepEqual(own.plainRoles, []);
+  // Only the listed role loses its shape: the roof is plain, the log frame keeps its axis.
+  const roofOnly = planHouse(rustic, "small", site, {}, {}, ["roof"]);
+  assert.ok(roofOnly.cells.filter((cell) => cell.role === "roof").every((cell) => cell.axis === undefined && cell.block === "oak_planks"));
+  assert.ok(roofOnly.cells.some((cell) => cell.role === "pillar" && cell.axis === "y"));
+});

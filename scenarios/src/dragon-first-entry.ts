@@ -2,18 +2,20 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { MAX_COLLECT_BLOCKS } from "../../src/actions/collect-block/contract.ts";
+import { isDry, isDryAir, isPassable, isSafeSupport, liveBlockReader, standsOnDryGround, type WorldView } from "../../src/navigation/index.ts";
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { serverPacedElapsed, serverPacedSignal, waitForServerPaced } from "../../src/world/server-paced.ts";
 import { SERVER_ANSWER_TICKS } from "../../src/world/world-age.ts";
-import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
+import { declareProductiveProgress, type ProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
 import { openRuntime, type Runtime } from "./runtime.ts";
 import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
-import { clearCrystals, confirmEndObjective, fightPerches, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
+import { awaitCrystalAdmission, clearCrystals, confirmEndObjective, fightPerches, requireLiveEndPlayer, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
 import { recordedLoadoutSchema, restoreRecordedLoadout } from "./recorded-loadout.ts";
 
 const paramsSchema = z.object({
@@ -24,10 +26,26 @@ const ACTION_BUDGET_TICKS = 3_600;
 const ACTION_STOPPED_MS = 180_000;
 
 /** Bound a first-entry action while preserving its caller's cancellation. */
-export async function runActionWithin(runtime: Pick<Runtime, "run">, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal) {
+export async function runActionWithin(runtime: Pick<Runtime, "run"> & { status?: () => { owner: string; activeAction: { action: string } | null } }, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal, progress?: ProductiveProgress, admit?: () => void) {
   signal.throwIfAborted();
   using budget = serverPacedSignal(bot, ACTION_BUDGET_TICKS, { stoppedMs: ACTION_STOPPED_MS });
-  return await runtime.run(action, input, AbortSignal.any([signal, budget.signal]));
+  const active = AbortSignal.any([signal, budget.signal]);
+  const stopProgress = () => { progress?.preparing(false); progress?.observing(false); };
+  if (action.name === "prepare_dragon_perch" || action.name === "attack_dragon_perch") {
+    progress?.preparing(action.name === "prepare_dragon_perch", () => {
+      const status = runtime.status?.();
+      return status?.owner === "foreground" && status.activeAction?.action === action.name;
+    });
+    progress?.observing(true);
+    active.addEventListener("abort", stopProgress, { once: true });
+  }
+  try {
+    admit?.();
+    return await runtime.run(action, input, active);
+  } finally {
+    active.removeEventListener("abort", stopProgress);
+    stopProgress();
+  }
 }
 
 /** Observe the native dragon removal before declaring the fight complete. */
@@ -90,22 +108,28 @@ interface FirstEntryCallOptions {
   readonly log: (line: string) => void;
   readonly artifacts: string;
   readonly observation: ReturnType<typeof observeFirstEntry>;
+  readonly progress: ProductiveProgress;
 }
 
 /** Wait for admission, execute under a fresh action budget, and retain the observed call/result. */
-async function callFirstEntryAction(name: string, input: unknown, options: FirstEntryCallOptions) {
+async function callFirstEntryAction(name: string, input: unknown, options: FirstEntryCallOptions, admit?: () => void) {
   const { runtime, bot, signal, log, artifacts, observation: { state, snapshot } } = options;
   signal.throwIfAborted();
   const elapsed = serverPacedElapsed(bot);
+  if (admit) await awaitCrystalAdmission(bot, signal, admit, () => runtime.status().busy);
+  else {
   const ready = await waitForServerPaced(bot, ACTION_BUDGET_TICKS, {
     until: () => !runtime.status().busy, stoppedMs: ACTION_STOPPED_MS, signal,
   });
   if (ready !== "until") throw new Error(`Runtime remained busy: ${JSON.stringify({ end: ready, ...elapsed() })}`);
+  }
+  if (name === "destroy_end_crystal") requireLiveEndPlayer(bot);
   const action = runtime.actions.find(a => a.name === name);
   if (!action) throw new Error(`Missing action ${name}`);
   const start = snapshot();
+  admit?.();
   log(`CALL ${++state.calls} ${name} ${JSON.stringify(input)}`);
-  const output = await runActionWithin(runtime, action, input, bot, signal);
+  const output = await runActionWithin(runtime, action, input, bot, signal, options.progress, admit);
   appendFileSync(path.join(artifacts, "fight-calls.jsonl"), JSON.stringify({ name, input, start, end: snapshot(), output }) + "\n");
   log(`RESULT ${name} ${output.result.status}`);
   signal.throwIfAborted();
@@ -121,6 +145,63 @@ async function refillStaircase(bot: Bot, call: EndActionCall, { name, needed }: 
     if (after <= carried) return;
     carried = after;
   }
+}
+
+/** The original column's observed bounds: its lowest cell and the cell above its highest. */
+interface StagingColumn { readonly minY: number; readonly top: number }
+
+/** Follow the original column downward through observed clearance; never build back to a mined-away floor. */
+export async function returnToStaging(
+  call: (name: string, input: { x: number; y: number; z: number; range: number; build: boolean }) => Promise<unknown>,
+  staging: { x: number; y: number; z: number },
+  bot: Bot,
+): Promise<void> {
+  // Prismarine's 1.18+ column supplies these bounds; its public typings omit them.
+  const column = bot.world.getColumnAt(new Vec3(staging.x, staging.y, staging.z)) as unknown as
+    { minY: number; worldHeight: number } | null | undefined;
+  if (!column || !Number.isSafeInteger(column.minY) || !Number.isSafeInteger(column.worldHeight) || column.worldHeight <= 0)
+    throw new Error("No loaded supported staging column");
+  const read = liveBlockReader(bot), bounds: StagingColumn = { minY: column.minY, top: column.minY + column.worldHeight };
+  const feetY = loweredFootingY(read, staging, bounds) ?? raisedFootingY(read, staging, bounds);
+  if (feetY === null) throw new Error("No loaded supported staging footing");
+  await call("navigate", { x: staging.x, y: feetY, z: staging.z, range: 1, build: true });
+}
+
+/** A footing below the original feet, found by descending through observed clearance; null when no lower footing is safe. */
+function loweredFootingY(read: WorldView["blockAt"], staging: { x: number; y: number; z: number }, column: StagingColumn): number | null {
+  const { x, z } = staging;
+  for (let floorY = Math.min(staging.y - 1, column.top - 3); floorY >= column.minY; floorY--) {
+    const floor = read(x, floorY, z);
+    if (isDry(floor) && isPassable(floor) && !isSafeSupport(floor)) continue;
+    if (floor.kind === "loaded" && isDry(floor) && isSafeSupport(floor) &&
+      floor.collisionShapes.some(box => box.maxY === 1 && box.minX === 0 && box.minZ === 0 && box.maxX === 1 && box.maxZ === 1) &&
+      standsOnDryGround(read, { x, y: floorY + 1, z })) return floorY + 1;
+    return null; // An unknown, hazardous or partial floor cannot establish a lower safe destination.
+  }
+  return null;
+}
+
+/**
+ * A footing above the original feet, when the feet cell holds a full dry cube: the cubes stacked contiguously above it
+ * are the raised column, and the first clear cell above them is the candidate, which must pass the ground test whole.
+ * A partial, unknown, hazardous or liquid cell in the stack refuses, as does a feet or head cell beyond the column.
+ */
+function raisedFootingY(read: WorldView["blockAt"], staging: { x: number; y: number; z: number }, column: StagingColumn): number | null {
+  const { x, z } = staging;
+  if (!isRaisableCube(read(x, staging.y, z))) return null;
+  const topFeetY = column.top - 2; // the head cell must lie inside the column too
+  for (let feetY = staging.y + 1; feetY <= topFeetY; feetY++) {
+    const cell = read(x, feetY, z);
+    if (isRaisableCube(cell)) continue;
+    if (!isDryAir(cell)) return null;
+    return standsOnDryGround(read, { x, y: feetY, z }) ? feetY : null;
+  }
+  return null;
+}
+
+/** A full dry cube of safe support (the observation's own `fullCube`): the only block a raised column stands on or stacks. */
+function isRaisableCube(block: ReturnType<WorldView["blockAt"]>): boolean {
+  return block.kind === "loaded" && isDry(block) && isSafeSupport(block) && block.geometry.fullCube;
 }
 
 /** A small scripted caller: mine carried scaffolding, clear towers, then prepare/attack perches. */
@@ -139,9 +220,9 @@ export const run: MineAiScenario = async (context) => {
   });
   using observation = observeFirstEntry(bot, artifacts, log, stop);
   const { state, snapshot } = observation;
-  const call = (name: string, input: unknown) => callFirstEntryAction(name, input, {
-    runtime, bot, signal, log, artifacts, observation,
-  });
+  const call: EndActionCall = (name, input, admit) => callFirstEntryAction(name, input, {
+    runtime, bot, signal, log, artifacts, observation, progress: _progress,
+  }, admit);
   const requireCall = async (name: string, input: unknown) => {
     const output = await call(name, input);
     // Partial collection is usable when the inventory really gained supplies.
@@ -161,7 +242,7 @@ export const run: MineAiScenario = async (context) => {
     await clearCrystals(bot, call, "melee", async shortfall => {
       // Return to staging before a new tower. A return after resupply could spend the blocks the retry needs.
       if (shortfall) await refillStaircase(bot, requireCall, shortfall);
-      else await requireCall("navigate", { x: staging.x, y: staging.y, z: staging.z, range: 1, build: true });
+      else await returnToStaging(requireCall, staging, bot);
     }, signal);
     state.stage = "perches";
     const dragon = await fightPerches(bot, call, signal);

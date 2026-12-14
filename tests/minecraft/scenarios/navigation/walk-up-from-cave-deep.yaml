@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+name: walk-up-from-cave-deep
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 1), day. A closed cave 30 blocks under the open ground. The Actor
+  starts in a closed cave (x -2..2, z -2..2, y -60..-58) with an iron pickaxe, under a plateau of open ground (x
+  -10..30, z -10..10) whose top is 30 blocks above the cave floor (feet y -30). navigate to the far column x 20, z 0
+  with near_y -60 (its own feet, open_floor once the field exists) must end on the plateau's open ground at feet y -30,
+  digging up through the roof. 614 of 2557 near_y legs of set 55 began in a cave. Green is expected on the code before
+  and after Task 1; red after it means open_floor needs the cave rule's own minimum depth to climb out first (plan Task
+  1, Binding 'Starts in a cave'). Asserted first (S6): the hour, the Actor's cell, the cave empty, the roof solid, the
+  plateau's top empty above it, the light of the cave (sealed: 0 and 0).
+reset:
+  - "fill -16 -60 -16 40 -26 16 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [-10, -60, -10], to: [30, -31, 10] }
+  - fill: { block: air, from: [-2, -60, -2], to: [2, -58, 2] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_pickaxe, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/walk-up-from-cave-deep.ts]
+params:
+  hour: day
+  start: [0, -60, 0]
+  air: [[0, -60, 0], [0, -58, 0], [2, -59, 2], [20, -30, 0], [20, -29, 0]]
+  solid: [[0, -57, 0], [0, -31, 0], [20, -31, 0], [20, -60, 0]]
+  light:
+    - { at: [0, -60, 0], sky: 0, block: 0 }
+    - { at: [20, -30, 0], sky: 15, block: 0 }
+  settleTicks: 200
+  legs:
+    - name: up-to-the-open-ground
+      call: { action: navigate, input: { x: 20, z: 0, near_y: -60, range: 1 } }
+      openFloor: true
+      expect:
+        endY: -30
+        endWithin: { at: [20, -30, 0], radius: 2 }
+goal:
+  kind: all
+  timeout: 480
+  goals:
+    - { kind: completion, who: Actor }

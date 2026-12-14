@@ -1,6 +1,7 @@
 // One objective on the agent's stack (Work), the step decision and run it is worked with, and the kinds of work that end an objective.
 import type { Step } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
+import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -14,11 +15,17 @@ export interface SituationState {
   readonly order: Work | null;
   /** Whether the model was told this situation's latest decision (a decision per situation, not per poll). */
   told: boolean;
+  /** Bedtime's exact life/order guard, checked with the final fresh status before skill dispatch. */
+  canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
 
 /** One objective on the stack and what was done for it. */
 export interface Work {
   readonly objective: Objective;
+  start: { readonly carried: ReadonlyMap<string, number>; readonly at: number } | null;
+  lastSnapshot: BotSnapshot | null;
+  doneSteps: number;
+  readonly doneLabels: string[];
   readonly steps: StepRecord[];
   /** What was carried after each of `steps` (name:count, sorted; null when unknown); not shown to the model, so prompts do not change. */
   readonly carried: (string | null)[];
@@ -28,7 +35,7 @@ export interface Work {
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
   step: AbortController | null;
   /** The step running now and its controller, for the monitor and the situation events (null when none runs). */
-  running: { readonly step: Step; readonly controller: AbortController } | null;
+  running: { readonly step: Step; readonly controller: AbortController; requestShelterExit?: (requested: boolean) => void; shelterBegunByDay?: boolean; shelterPhase?: boolean } | null;
   /** A situation's state, or null for an objective the character or a player took on. */
   situation: SituationState | null;
   /** The step a situation chose already, run next without a model call (its decision was made when it was raised). */
@@ -52,7 +59,8 @@ export interface Work {
   readonly toolsLost: Set<string>;
   /**
    * What its time counts for: the objective's purpose, until one of its steps builds, improves a house or farms; from
-   * then on that (run 11, 2026-10-14: houses were labelled crafting, mining or woodcutting by the goal tier).
+   * then on that, except that a caring build keeps caring (run 11, 2026-10-14: houses were labelled crafting, mining or
+   * woodcutting by the goal tier).
    */
   purpose: Activity | null;
 }
@@ -62,6 +70,8 @@ export type StepDecision = Extract<WorkDecision, { readonly kind: "step" }>;
 
 /** What a step run left, before it is recorded: its result, when it started, the runtime actions and phases it went through. */
 export interface StepRun {
+  /** Sealed collect receipts for this step; absent when no exact evidence reached the brain. */
+  readonly caves?: StepCaves;
   readonly after: BotSnapshot | null;
   readonly label: string;
   readonly result: SkillResult;
@@ -70,7 +80,7 @@ export interface StepRun {
   readonly phases: readonly ActivityPhase[];
   /** Why the no-gain watch stopped the step, or null. */
   readonly stalled: string | null;
-  /** Why the death watch ended the step (`you died during this step at x y z (cause)`), or null. */
+  /** Why the death watch ended the step (`you died during this step at x y z ("cause")`), or null. */
   readonly died: string | null;
 }
 
@@ -83,9 +93,10 @@ export function carriedOf(snapshot: BotSnapshot): string {
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
+export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
+  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

@@ -37,26 +37,6 @@ export function shieldRefusal(
   return shieldPermitted() ? null : huntMobOutcomes.shieldNotPermitted(request.mobName);
 }
 
-/**
- * The shield check one run of the hunt hands its pursuit as preflight, reporting each verdict to `record`. The
- * first call is the admission gate; each later call is a leg of a hunt under way, so a shield lost since the hunt
- * began is named as such, with the drops already carried.
- */
-export function shieldChecksOf(
-  bot: Bot,
-  request: HuntMobRequest,
-  shieldPermitted: () => boolean,
-  dropsCarried: () => number,
-  record: (refusal: string | null) => void,
-): () => string | null {
-  let calls = 0;
-  return () => {
-    const refusal = shieldRefusal(bot, request, shieldPermitted, calls++ > 0 ? { dropsCarried: dropsCarried() } : null);
-    record(refusal);
-    return refusal;
-  };
-}
-
 /** Recipe and damage facts available before approaching a hostile species. */
 function shieldFacts(bot: Bot, species: string): string {
   const shield = Object.values(bot.registry.items).find((item) => isShield(bot, item));

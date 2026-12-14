@@ -1,11 +1,14 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { actionResultSchema, type ActionOutput } from "../action.js";
+import { type ActionOutput } from "../action.js";
+import { sqlActionResultSchema } from "../sql-action.js";
 import { registryNameSchema } from "../registry-name.js";
+import { sightingPlaceSchema } from "../../world/mob-sightings.js";
+import { nameFactsSchema } from "./name-facts.js";
 
 export const VIEW_BLOCK_DROPS = "view_block_drops" as const;
 export const VIEW_BLOCK_DROPS_DESCRIPTION =
-  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). Drops come from the game's own loot tables for this version; reads nothing in the world and changes nothing.";
+  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). mobs gives where each named mob spawns, was last seen and is loaded; names tells whether each word is a block, item, mob or biome of this version, with the closest names when it is none. Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
 
 /** How many names one call looks up, per list. */
 export const MAX_DROP_NAMES = 16;
@@ -21,17 +24,36 @@ export const viewBlockDropsInputSchema = z.strictObject({
     .max(MAX_DROP_NAMES)
     .optional()
     .describe("Block registry names to list the drops of, such as gravel or wheat."),
+  mobs: z
+    .array(registryNameSchema)
+    .max(MAX_DROP_NAMES)
+    .optional()
+    .describe("Entity names to find where each spawns, when it was last seen and how many are loaded, such as sheep or hoglin."),
+  names: z
+    .array(registryNameSchema)
+    .max(MAX_DROP_NAMES)
+    .optional()
+    .describe("Any words to classify: whether each is a block, item, mob or biome of this version, with the closest names when it is none."),
 });
 
 export interface ViewBlockDropsRequest {
   readonly items: readonly string[];
   readonly blocks: readonly string[];
+  readonly mobs: readonly string[];
+  readonly names: readonly string[];
 }
 
 export function parseViewBlockDropsRequest(input: unknown): ViewBlockDropsRequest {
   const value = viewBlockDropsInputSchema.parse(input ?? {});
-  const request = { items: [...new Set(value.items ?? [])], blocks: [...new Set(value.blocks ?? [])] };
-  if (request.items.length + request.blocks.length === 0) throw new Error("Give items or blocks to look up.");
+  const request = {
+    items: [...new Set(value.items ?? [])],
+    blocks: [...new Set(value.blocks ?? [])],
+    mobs: [...new Set(value.mobs ?? [])],
+    names: [...new Set(value.names ?? [])],
+  };
+  if (request.items.length + request.blocks.length + request.mobs.length + request.names.length === 0) {
+    throw new Error("Give items or blocks (or mobs or names) to look up.");
+  }
   return request;
 }
 
@@ -58,7 +80,16 @@ const mobSourceSchema = z.strictObject({
   spawnsInDimension: z.boolean(),
   /** How many of that species are loaded now; sources with some loaded come first. */
   loaded: z.number().int().nonnegative(),
+  sightings: z.array(sightingPlaceSchema).optional().describe("Places where an animal of this kind went out of the client's sight (out of tracking range), newest first; only while none is loaded."),
+  spawnData: z.boolean(),
+  biomes: z.array(z.string()),
+  elsewhere: z.array(z.string()),
+  explored: z.strictObject({ biome: z.string(), x: z.number(), z: z.number(), distance: z.number() }).nullable(),
+  fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),
 });
+
+/** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none). */
+const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true });
 
 export const blockDropsEvidenceSchema = z.strictObject({
   version: z.string(),
@@ -66,9 +97,11 @@ export const blockDropsEvidenceSchema = z.strictObject({
   dataVersion: z.string().nullable(),
   items: z.array(z.strictObject({ item: z.string(), sources: z.array(sourceSchema), mobs: z.array(mobSourceSchema) })),
   blocks: z.array(z.strictObject({ block: z.string(), drops: z.array(dropSchema) })),
+  mobs: z.array(mobWhereaboutsSchema),
+  names: z.array(nameFactsSchema),
 });
 
-export const viewBlockDropsResultSchema = actionResultSchema({
+export const viewBlockDropsResultSchema = sqlActionResultSchema({
   drops: blockDropsEvidenceSchema,
 });
 

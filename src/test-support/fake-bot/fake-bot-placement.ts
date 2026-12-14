@@ -19,6 +19,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { type MineflayerBlock, blockClass } from "../../navigation/mineflayer/world.js";
 import { hasItemFamily, signBlockFor } from "../../world/item-families.js";
+import { itemTagsOf } from "../../world/item-tags.js";
 import type { FakeBot } from "./fake-bot.js";
 import { FACE_VECTORS } from "./fake-bot-look.js";
 import type { FakeClock } from "./fake-clock.js";
@@ -38,6 +39,8 @@ const OFF_HAND = 1;
 const ARM_HANDS = { right: 0, left: 1 } as const;
 /** A click above this share of a face's height is in its upper half. */
 const UPPER_HALF = 0.5;
+const SLABS_TAG = "slabs";
+const STAIRS_TAG = "stairs";
 
 /** What `place_block.js` takes: the half a stair or slab is clicked in, the exact cursor, whether to turn the head, the hand and the arm. */
 export interface PlacementOptions {
@@ -211,9 +214,9 @@ function placedCells(bot: FakeBot, name: string, destination: Vec3, face: Vec3, 
     const rotation = String(((Math.round(-bot.entity.yaw * 8 / Math.PI) % 16) + 16) % 16);
     return [{ cell: destination, block: blockWith(bot, block, face.y > 0 ? { rotation } : { facing }) }];
   }
-  if (name.endsWith("_slab")) return [{ cell: destination, block: blockWith(bot, name, { type: halfClicked(face, cursorY) }) }];
-  if (name.endsWith("_stairs")) return [{ cell: destination, block: blockWith(bot, name, { half: halfClicked(face, cursorY) }) }];
-  if (name.endsWith("_bed")) {
+  if (itemTagsOf(name, bot.version).includes(SLABS_TAG)) return [{ cell: destination, block: blockWith(bot, name, { type: halfClicked(face, cursorY) }) }];
+  if (itemTagsOf(name, bot.version).includes(STAIRS_TAG)) return [{ cell: destination, block: blockWith(bot, name, { half: halfClicked(face, cursorY) }) }];
+  if (hasItemFamily(bot, name, "bed")) {
     const facing = facingOfYaw(bot.entity.yaw);
     return [
       { cell: destination, block: blockWith(bot, name, { part: "foot", facing: facing.name }) },
@@ -274,6 +277,14 @@ function answerPlacement(bot: FakeBot, parts: PlacementParts, click: BlockPlaceC
     return there !== null && there.shapes.length === 0;
   });
   if (held === null || !free) return acknowledge();
+  // Ordinary carried block denial and packet order measured by refused-shaft-cap-a3, 2026-12-04.
+  const components = (Reflect.get(held, "components") ?? []) as readonly unknown[];
+  const removed = (Reflect.get(held, "removedComponents") ?? Reflect.get(held, "removeComponents") ?? []) as readonly unknown[];
+  if (bot.game.gameMode === "adventure" && placed.length === 1 && typeof placed[0]!.block === "string" && components.length === 0 && removed.length === 0) {
+    sendBlockChange(bot, world, click.location, true);
+    sendBlockChange(bot, world, destination, true);
+    return acknowledge();
+  }
   sendBlockChange(bot, world, click.location, true);
   for (const { cell, block: placedBlock } of placed) world.setCell(cell, placedBlock);
   const isSign = parts.signs.isSign(destination);

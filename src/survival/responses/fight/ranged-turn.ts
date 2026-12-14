@@ -1,4 +1,4 @@
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import type { CombatOutcome } from "../../control/combat/contract.js";
 import { type CombatLoadout } from "../../weapons/equipment.js";
 import type { CoverFight } from "./cover.js";
@@ -39,11 +39,13 @@ export async function runRangedTurn(
       await scene.execution.run("hold", () => weapons.holdFacing(1));
       return null;
     }
-    const stopped = await locomotion.approach(false, null);
+    const protectedApproach = weapons.canProtectObstructedBow();
+    const stopped = protectedApproach ? await locomotion.approachObstructedBow() : await locomotion.approach(false, null);
     if (stopped && !scene.settled()) {
       return { ...scene.result("unreachable"), observation: `Combat approach stopped: ${stopped}.` };
     }
-    await waitForPhysicsTicks(scene.bot, 1, scene.signal);
+    if (protectedApproach && await weapons.holdObstructedGuard() === "windup_limit") return scene.guardLimit();
+    if (!scene.settled()) await waitForPhysicsTicks(scene.bot, 1, scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
   }
   return null;
 }

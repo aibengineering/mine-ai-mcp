@@ -53,6 +53,25 @@ const playerMessageEventInputSchema = z.strictObject({
   payload: playerMessagePayloadSchema,
 });
 
+/** A hostile species near a place: how many, and the nearest one's distance in blocks (one decimal). */
+export const hostileGroupSchema = z.strictObject({
+  name: z.string().min(1),
+  count: z.number().int().positive(),
+  nearest: z.number().nonnegative(),
+});
+export type HostileGroup = z.infer<typeof hostileGroupSchema>;
+
+/**
+ * Where a death happened (spec `2026-12-11-l5-death-trips` D1): the cave rule's surface, whether the feet are in a cave,
+ * and the hostile mobs within the pile's scan radius at the death. A null `surfaceY` is an unloaded or unread column.
+ */
+export const deathPlaceSchema = z.strictObject({
+  inCave: z.boolean().nullable(),
+  surfaceY: z.number().nullable(),
+  hostiles: z.array(hostileGroupSchema),
+});
+export type DeathPlaceFacts = z.infer<typeof deathPlaceSchema>;
+
 /**
  * The state a death happened in (P4-01 spec D3), read when the server's cause packet arrives: the real server clears the
  * inventory before the `death` event (`knowledge/facts/live-testing.md` "Gear at death"). Optional on the payload so
@@ -73,6 +92,7 @@ const playerDeathContextSchema = z.strictObject({
   }),
   carriesWeapon: z.boolean(),
   bestMelee: z.string().nullable(),
+  carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
   enclosed: z.boolean(),
   /** A known bed, else the last wake, else world spawn; `distance` is null across dimensions. */
   respawn: z
@@ -85,10 +105,12 @@ const playerDeathContextSchema = z.strictObject({
       distance: z.number().nullable(),
     })
     .nullable(),
+  /** The death place (`deathPlaceSchema`); absent when the read failed or the death predates it. */
+  place: deathPlaceSchema.optional(),
 });
 export type PlayerDeathContext = z.infer<typeof playerDeathContextSchema>;
 
-const playerDeathPayloadSchema = z.strictObject({
+export const playerDeathPayloadSchema = z.strictObject({
   dimension: z.string().min(1),
   position: z.strictObject({
     x: z.number(),
@@ -97,6 +119,7 @@ const playerDeathPayloadSchema = z.strictObject({
   }),
   /** The server's own account of what killed the bot, as the chat line reads; null when none arrived. */
   cause: z.string().nullable(),
+  worldAge: z.number().int().nonnegative().optional(),
   context: playerDeathContextSchema.optional(),
 });
 
@@ -105,6 +128,32 @@ const playerDeathEventInputSchema = z.strictObject({
   observedAt: z.string().min(1),
   summary: z.string().min(1),
   payload: playerDeathPayloadSchema,
+});
+
+/**
+ * A recovery visit at a death's site (`death-loss.ts`, spec D2): `empty` when the loaded site held nothing, `collected`
+ * when every observed item was picked up. Bookkeeping: `readNotificationSummary` never counts it as news.
+ */
+export const deathPileCheckedPayloadSchema = z.strictObject({
+  deathObservedAt: z.string().min(1),
+  outcome: z.enum(["empty", "collected"]),
+});
+
+const deathPileCheckedEventInputSchema = z.strictObject({
+  type: z.literal("death_pile_checked"),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: deathPileCheckedPayloadSchema,
+});
+
+const caveTransitionEventInputSchema = z.strictObject({
+  type: z.enum(["cave_entered", "cave_left"]),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: z.strictObject({
+    position: z.strictObject({ x: z.number(), y: z.number(), z: z.number() }),
+    dimension: z.string().min(1),
+  }),
 });
 
 const playerDimensionChangePayloadSchema = z.strictObject({
@@ -290,6 +339,8 @@ export const botEventInputSchema = z.discriminatedUnion("type", [
   strongholdLocatedEventInputSchema,
   playerMessageEventInputSchema,
   playerDeathEventInputSchema,
+  deathPileCheckedEventInputSchema,
+  caveTransitionEventInputSchema,
   playerDimensionChangeEventInputSchema,
 ]);
 export type BotEventInput = z.output<typeof botEventInputSchema>;
@@ -353,11 +404,14 @@ export const botEventSchema = z.discriminatedUnion("type", [
   fireReflexEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerMessageEventSchema,
   playerDeathEventSchema,
+  deathPileCheckedEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
+  caveTransitionEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerDimensionChangeEventSchema,
   hostileEncounterEventSchema,
   hungerReflexEventSchema,
   breathReflexEventSchema,
 ]);
+
 export type BotEvent = z.output<typeof botEventSchema>;
 
 export const notificationSummarySchema = z.strictObject({
@@ -415,6 +469,7 @@ export function readNotificationSummary(data: SqlBotData, botId: string): Notifi
            event_type <> 'player_message'
            OR json_extract(payload_json, '$.direction') = 'incoming'
          )
+         AND event_type <> 'death_pile_checked'
      )
      SELECT event_id, event_type, summary, count(*) OVER () AS unread_count
      FROM unread

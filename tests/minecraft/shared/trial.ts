@@ -211,7 +211,8 @@ export async function executeTrial(deps: TrialDeps, job: TrialJob): Promise<Tria
   marks.settled();
   const phases = marks.phases();
   job.log(phasesLine(phases));
-  return { ...end, mutexWaitMs: phases.mutexWaitMs, phases, arranged: marks.wasArranged(), settledAt: marks.settledAt() };
+  return { ...end, ...(end.result.cleanupFailure ? { lane: "quarantined" as const, serverSick: true, restored: false } : {}),
+    mutexWaitMs: phases.mutexWaitMs, phases, arranged: marks.wasArranged(), settledAt: marks.settledAt() };
 }
 
 async function runTrialJob(deps: TrialDeps, job: TrialJob, marks: TrialMarks): Promise<Omit<TrialEnd, "mutexWaitMs" | "phases" | "arranged">> {

@@ -34,8 +34,8 @@ test("a followed player lost from sight ends with the online explanation", async
   assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are" });
 });
 
-test("the follow line shows no minutes literal and names the field", () => {
-  assert.equal(skillUsage("follow_player", styleOrDefault(undefined)), '{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long');
+test("the follow line names the minutes field and the 5-minute default it uses without it", () => {
+  assert.equal(skillUsage("follow_player", styleOrDefault(undefined)), '{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long (5 without it)');
 });
 
 test("a follow asked for by a player ends after ten minutes without a word from them", async () => {

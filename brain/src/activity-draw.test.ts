@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Step } from "./actions.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { ACTIVITIES, activityOf, SKILL_ACTIVITIES, type Activity, type ActivityFacts } from "./activities.ts";
-import { activityChances, availableActivities, drawTwo, type FeelingMultipliers } from "./activity-draw.ts";
+import { activityChances, availableActivities, DRAWABLE_ACTIVITIES, drawTwo, type FeelingMultipliers } from "./activity-draw.ts";
 import type { Preferences } from "./persona.ts";
 import type { BotSnapshot, NearbyMob } from "./runtime-client.ts";
 
@@ -21,6 +21,10 @@ const PREFERENCES: Preferences = { loves: "building", likes: "farming", dislikes
 
 const share = (chances: readonly { activity: Activity; chance: number }[], activity: Activity) => chances.find((entry) => entry.activity === activity)!.chance;
 const noTime = () => 0;
+
+test("drawable activities exclude exactly the four never drawn, in activity order", () => {
+  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering"].includes(activity)));
+});
 
 /** A small deterministic random source (mulberry32), so a draw is the same for a seed. */
 function seeded(seed: number): () => number {
@@ -49,6 +53,26 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);
 });
 
+test("caring needs both a need and a capable skill", () => {
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot(), 0).includes("caring"));
+  assert.ok(availableActivities(SKILL_NAMES, snapshot(), 1).includes("caring"));
+  assert.ok(availableActivities(SKILL_NAMES, snapshot(), 2).includes("caring"));
+  assert.deepEqual(availableActivities(["build"], snapshot(), 1), ["building"]);
+  for (const skill of ["eat", "equip"] as const) assert.deepEqual(availableActivities([skill], snapshot(), 1), ["caring"]);
+  for (const activity of ["sheltering", "travelling"] as const) assert.ok(!availableActivities(SKILL_NAMES, snapshot(), 1).includes(activity));
+  const available = availableActivities(["eat", "explore"], snapshot(), 1);
+  assert.ok(available.includes("caring"));
+  const loved: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "woodcutting" };
+  const hated: Preferences = { ...loved, loves: "building", hates: "caring" };
+  for (const [preferences, minutes, expected] of [[loved, 0, 2 / 3], [hated, 0, 0.3 / 1.3], [loved, 30, 0.5]] as const) {
+    assert.equal(share(activityChances(available, preferences, MULTIPLIERS, (activity) => activity === "caring" ? minutes : 0), "caring"), expected);
+  }
+});
+
+for (const skill of ["sleep", "dig_shelter"] as const) test(`${skill} alone does not offer caring`, () => {
+  assert.deepEqual(availableActivities([skill], snapshot(), 1), []);
+});
+
 test("a persona's skills decide: build alone is building, collect_block the four gatherings, craft_item crafting and cooking, get_items all of those", () => {
   assert.deepEqual(availableActivities(["build"], snapshot()), ["building"]);
   assert.deepEqual(new Set(availableActivities(["collect_block"], snapshot())), new Set(["woodcutting", "mining", "digging", "foraging"]));
@@ -59,6 +83,13 @@ test("a persona's skills decide: build alone is building, collect_block the four
 });
 
 test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the skill is listed for", () => {
+  for (const skills of [[], ...SKILL_NAMES.map((skill) => [skill]), SKILL_NAMES]) {
+    for (const mobs of [[], [cow], [zombie], [cow, zombie]]) {
+      for (const needs of [0, 1]) {
+        assert.ok(availableActivities(skills, snapshot(mobs), needs).every((activity) => DRAWABLE_ACTIVITIES.includes(activity)));
+      }
+    }
+  }
   assert.deepEqual(Object.keys(SKILL_ACTIVITIES).sort(), [...SKILL_NAMES].sort());
   for (const activities of Object.values(SKILL_ACTIVITIES)) for (const activity of activities) assert.ok(ACTIVITIES.includes(activity));
   const facts: ActivityFacts = { tags: { oak_log: ["logs"], stone: ["mineable/pickaxe"], dirt: ["mineable/shovel"], short_grass: [] }, hostile: new Set(["zombie"]), foods: new Set(["bread"]) };
@@ -106,6 +137,8 @@ test("chances follow the multipliers: a neutral activity always weighs more than
 });
 
 test("15 minutes of the last hour spent for an activity leaves it 0.75 of its chance; 60 minutes leaves none", () => {
+  const available = availableActivities(SKILL_NAMES, snapshot(), 1);
+  assert.deepEqual(activityChances(available, undefined, MULTIPLIERS, (activity) => activity === "sheltering" ? 40 : 0), activityChances(available, undefined, MULTIPLIERS, noTime));
   const two: readonly Activity[] = ["mining", "building"];
   const none = activityChances(two, undefined, MULTIPLIERS, noTime);
   assert.ok(Math.abs(share(none, "mining") - 0.5) < 1e-9);

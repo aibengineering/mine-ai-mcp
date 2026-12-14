@@ -15,9 +15,30 @@ import { siteBreakRequest } from "../../actions/build-structure/build-structure.
 import { parseBuildStructureRequest } from "../../actions/build-structure/contract.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { rememberSealedPit } from "../../world/sealed-pits.js";
+import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
+import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
+import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 
 /** Air around the origin: no liquid beside any cell these tests break. */
 const world = flatWorld();
+
+test("the hurting admission reads current health, combat danger line and body attributes together", async () => {
+  const { bot } = createFakeBot({ health: 20 });
+  const policy = new SurvivalPolicyState(bot);
+  const movements = createMovements(bot);
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } });
+  for (const health of [8, 7, 9]) {
+    bot.health = health;
+    assert.equal(movements.hurtingDropNow?.().budget, health > 8 ? 1 : null);
+  }
+  bot.health = 18;
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { combat: { critical_health: 6 } }, lifetime: { kind: "session" }, reason: "use my current danger line" });
+  const attributes = bot.entity as typeof bot.entity & { attributes: Record<string, { value: number; modifiers: [] }> };
+  attributes.attributes = { "generic.safe_fall_distance": { value: 5, modifiers: [] }, "generic.fall_damage_multiplier": { value: 2, modifiers: [] } };
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 18, criticalHealth: 6, budget: 12, rule: { safe: 5, multiplier: 2 } });
+  assert.equal(movements.hurtingDrop, undefined, "production never arms a first search");
+});
 
 function loadedBlock(stateId: number): LoadedBlock {
   return loadedObservation(stateId, [], {
@@ -117,6 +138,12 @@ test("the scaffold is whatever the inventory holds when it is read, and names th
   assert.equal(policy.allowPlacing, true);
 });
 
+test("scaffolding skips falling red sand for the next policy block", () => {
+  const bot = botCarrying({ red_sand: 8, dirt: 8 });
+  setNavigationPolicyProvider(bot, () => ({ ...DEFAULT_NAVIGATION_POLICY, scaffold_blocks: ["red_sand", "dirt"] }));
+  assert.equal(createMovements(bot).scaffold?.itemType, bot.registry.itemsByName.dirt!.id);
+});
+
 test("prices a walking route's terrain damage well above a tie-break", () => {
   // Baritone's `blockBreakAdditionalPenalty` is two, about half a block of
   // sprinting, which only settles ties between equally fast routes. A bot told
@@ -134,6 +161,19 @@ test("prices a walking route's terrain damage well above a tie-break", () => {
   if (breaking.kind !== "penalized") return;
   assert.equal(breaking.cost, TERRAIN_BREAK_PENALTY);
   assert.ok(breaking.cost > HORIZONTAL_TICKS_PER_BLOCK * 4);
+});
+
+test("scaffold protection follows set admissions while arrays remain snapshots", () => {
+  const bot = botCarrying({ netherrack: 32 });
+  const names = new Set<string>();
+  const array: string[] = [];
+  const live = createMovements(bot, { protectedScaffoldNames: names });
+  const snapshot = createMovements(bot, { protectedScaffoldNames: array });
+  assert.notEqual(live.scaffold, null);
+  names.add("netherrack");
+  array.push("netherrack");
+  assert.equal(live.scaffold, null);
+  assert.notEqual(snapshot.scaffold, null);
 });
 
 /**
@@ -387,6 +427,22 @@ test("only a bot asked for the fallback may scaffold with a block outside the su
   assert.equal(createMovements(bot, { scaffoldFallback: true }).scaffold?.itemType, bot.registry.itemsByName.stone!.id);
   const withCobble = versioned([{ name: "stone", count: 80 }, { name: "cobblestone", count: 2 }]);
   assert.equal(createMovements(withCobble, { scaffoldFallback: true }).scaffold?.itemType, withCobble.registry.itemsByName.cobblestone!.id);
+});
+
+test("a break no carried tool can harvest is refused with a typed cause on both pricing halves, naming its block", () => {
+  const bot = botCarrying();
+  const policy = createMovements(bot, { requireHarvestTool: true });
+  const stone = loadedBlock(bot.registry.blocksByName.stone.defaultState);
+  const stoneId = bot.registry.blocksByName.stone.id;
+  const unharvestable = { kind: "prohibited", cause: "unharvestable", blockType: stoneId, reason: "no carried tool can harvest this block" };
+  assert.deepEqual(policy.priceBreak(stone, 2, 40, 3, world).decision, unharvestable);
+  assert.deepEqual(policy.evaluateBreak(stone, { x: 2, y: 40, z: 3 }, world).decision, unharvestable);
+
+  // With a pickaxe the same block is harvestable: a terrain-priced break, with no refusal cause.
+  const equipped = createMovements(botCarrying({ wooden_pickaxe: 1 }), { requireHarvestTool: true });
+  const priced = equipped.priceBreak(stone, 2, 40, 3, world).decision;
+  assert.equal(priced.kind, "penalized");
+  assert.equal("cause" in priced, false);
 });
 
 test("a cobweb is a block to break at the best carried tool's time, no longer a wall", () => {

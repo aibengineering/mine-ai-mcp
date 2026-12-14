@@ -1,0 +1,38 @@
+name: end-footing-launch-bucket
+description: >-
+  A native cow-attributed damage command gives a weaker impulse than run 6's
+  dragon packet over T10's seventeen-block drop. With synthetic engagement and
+  the real combat controller idle, observe descent, water recovery and a fresh End call.
+tags: [reliability]
+minecraft: { version: "1.21.4" }
+world:
+  type: default
+  dimension: the_end
+  seed: "8675309"
+  difficulty: normal
+  gamerules: { doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+setup:
+  - "kill @e[type=ender_dragon]"
+  - "kill @e[type=enderman]"
+  - "fill 15 63 -38 42 100 -20 air"
+  - "fill 15 62 -38 42 62 -20 end_stone"
+  - "setblock 33 79 -29 glass"
+  - "setblock 35 79 -29 glass"
+players:
+  - name: FootingBot
+    op: true
+    pos: [33.566478544346154, 80, -28.500644025497127]
+    inventory: [{ item: water_bucket, count: 1 }]
+entities:
+  - type: cow
+    pos: [35.5, 80, -28.500644025497127]
+    nbt: "{NoAI:1b,PersistenceRequired:1b,Tags:[\"footing_launcher\"]}"
+client:
+  command: bun
+  args: ["../../src/client-host.ts", "../../src/footing-launch-bucket.ts"]
+goal:
+  kind: all
+  timeout: 45
+  goals:
+    - { kind: hasItem, who: FootingBot, item: water_bucket, count: 1 }
+    - { kind: completion, who: FootingBot }

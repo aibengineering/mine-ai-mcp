@@ -30,6 +30,9 @@ const MAX_CHAT_LENGTH = 256;
 /** A whisper is one `/tell <name> ` command: the longest header leaves this much (src/actions/send-message/contract.ts). */
 const MAX_WHISPER_LENGTH = 233;
 
+/** The foreground tools that only write or drop memory notes: they move nothing. */
+export const MEMORY_TOOLS: ReadonlySet<ForegroundTool> = new Set<ForegroundTool>(["note_save", "note_delete"]);
+
 export interface ActOutcome {
   readonly status: ActionStatus | "refused";
   readonly error: string | null;
@@ -77,6 +80,8 @@ export class Body {
    * ended (null: the run threw; the death watch reads a `cancelled` one).
    */
   onAction: ((tool: ForegroundTool, input: Readonly<Record<string, unknown>>, ms: number, outcome: ActOutcome | null) => void) | null = null;
+  /** Asked before each submit of an action, a resubmit included; true: the action is not sent. */
+  beforeSubmit: ((tool: ForegroundTool) => Promise<boolean>) | null = null;
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly typing: TypingPace = HUMAN_TYPING, private readonly pace: StopPace = { recancelMs: RECANCEL_MS, giveUpMs: STOP_GIVE_UP_MS }) {}
 
@@ -122,8 +127,8 @@ export class Body {
   }
 
   private async run(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, options: ActOptions): Promise<ActOutcome> {
-    if (options.signal?.aborted) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
     let state = await this.submit(tool, input, rationale, options.signal);
+    if (state === null) return { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
     let cancelled = false;
     let preempted = false;
     let cancelledAt = 0;
@@ -189,11 +194,16 @@ export class Body {
    *   holds the slot: this brain owns the bot, so it settles that action and resubmits;
    * - a survival reflex holds the body (`ACTION_BUSY` without an action id; observed live on 2026-09-30 with
    *   `body owner: hostile_reflex`): the reflex is protecting the bot, so wait for it, up to {@link REFLEX_WAIT_MS}.
+   *
+   * Null: nothing more is sent, because `signal` aborted or {@link Body.beforeSubmit} said no. Both are looked at
+   * before every submit: a wait is long enough for a stop or a death (live 2026-12-11).
    */
-  private async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, signal: AbortSignal | undefined): Promise<ForegroundState> {
+  private async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, signal: AbortSignal | undefined): Promise<ForegroundState | null> {
     const deadline = monotonicNow() + REFLEX_WAIT_MS;
     let settledBlocker = false;
     for (;;) {
+      // The signal is read again after the hook: it may abort while the hook runs.
+      if (signal?.aborted || (this.beforeSubmit !== null && await this.beforeSubmit(tool)) || signal?.aborted) return null;
       const state = await this.runtime.submit(tool, input, rationale, WAIT_SLICE_MS);
       if (state.state !== "refused") return state;
       const blocking = state.unretrievedActionId ?? state.activeActionId;

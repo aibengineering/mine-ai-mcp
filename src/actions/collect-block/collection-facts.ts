@@ -1,10 +1,12 @@
 /** Collect-specific interpretations over Mineflayer's versioned facts. */
-import { blockDropsData, likeliestOrdinaryDrop, sourcesOf } from "../../world/block-drops.js";
+import { blockDropsData, likeliestOrdinaryDrop, ordinaryDrops, sourcesOf } from "../../world/block-drops.js";
 import { tagNamesOf, tagsOf } from "../../world/block-tags.js";
 import { enchantmentsOf } from "../../world/enchantments.js";
 import { similarNames } from "../../world/similar-names.js";
 import { recipesFor } from "../../world/smelting.js";
 import type { Bot } from "mineflayer";
+import prismarineBlock from "prismarine-block";
+import { selectHarvestTool } from "../../navigation/index.js";
 import { outcomes } from "./contract.js";
 
 /** What a selector reads: the block names and the version's shipped tags. */
@@ -72,12 +74,12 @@ function registryDropId(drop: unknown): number | null {
 }
 
 /**
- * Choose the inventory item Collect should observe after the equipped tool breaks this block. The version's own loot
+ * Choose the inventory item Collect should observe after this tool (the held item by default) breaks the block. The version's own loot
  * tables answer first (`src/world/block-drops.ts`): minecraft-data's for 1.21.4 is the 1.20 file, whose old names and
  * missing shears conditions once needed a hand-written list here. Versions without shipped drops fall back to it.
  */
-export function expectedDropName(bot: Bot, blockName: string): string {
-  const silkTouch = enchantmentsOf(bot, bot.heldItem).some((enchantment) => enchantment.name === "silk_touch");
+export function expectedDropName(bot: Bot, blockName: string, tool = bot.heldItem): string {
+  const silkTouch = enchantmentsOf(bot, tool).some((enchantment) => enchantment.name === "silk_touch");
   const version = bot.version;
   const shipped = blockDropsData(version)?.blocks[blockName];
   if (shipped !== undefined) {
@@ -94,6 +96,25 @@ export function expectedDropName(bot: Bot, blockName: string): string {
   const firstDrop = bot.registry.blocksByName[blockName]?.drops?.[0];
   const itemId = registryDropId(firstDrop);
   return (itemId === null ? null : bot.registry.items[itemId]?.name) ?? blockName;
+}
+
+/** Refuse an ordinary drop when every policy-selected carried tool instead gives its source block through silk touch. */
+export function silkTouchDropStop(bot: Bot, selector: string, names: readonly string[], drop: string): string | null {
+  if (names.length === 0 || names.includes(drop)) return null;
+  const Block = prismarineBlock(bot.registry);
+  const silkOnly = names.every((name) => {
+    const block = Block.fromStateId(bot.registry.blocksByName[name]!.defaultState, 0);
+    const tool = selectHarvestTool(bot, block);
+    return enchantmentsOf(bot, tool).some((enchantment) => enchantment.name === "silk_touch") &&
+      expectedDropName(bot, name, tool) === name;
+  });
+  return silkOnly ? outcomes.unknownDrop(selector, drop, [...new Set(names)].sort(), true) : null;
+}
+
+/** Loaded block kinds whose ordinary loot includes one of these items; silk-only loot cannot add a source. */
+export function blocksDropping(bot: Bot, items: ReadonlySet<string>): readonly string[] {
+  if (items.size === 0) return [];
+  return Object.keys(bot.registry.blocksByName).filter((name) => ordinaryDrops(name, bot.version).some((drop) => items.has(drop.item)));
 }
 
 export function inventoryCounts(bot: Bot): Record<string, number> {

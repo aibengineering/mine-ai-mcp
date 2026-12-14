@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
-import { parseViewBlocksRequest } from "./contract.js";
+import { parseViewBlocksRequest, viewBlocksReportSchema } from "./contract.js";
 import { formatViewBlocksResult, viewBlocks } from "./view-blocks.js";
 
 const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
@@ -117,7 +117,7 @@ test("kinds give each named block's game data, harvest tools cheapest tier first
   const result = viewBlocks(fakeBot({}), request);
   assert.equal(result.status, "succeeded");
   const kinds = result.blocks.kinds!;
-  assert.deepEqual({ ...kinds.dirt!, tags: undefined }, { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, tags: undefined });
+  assert.deepEqual({ ...kinds.dirt!, tags: undefined }, { tool: "shovel", solid: true, full_cube: true, falls: false, harvest: null, hardness: 0.5, fluid: false, emit_light: 0, tags: undefined });
   assert.ok(kinds.dirt!.tags.includes("mineable/shovel"));
   assert.ok(kinds.stone!.tags.includes("mineable/pickaxe"));
   assert.equal(kinds.stone!.tool, "pickaxe");
@@ -224,13 +224,16 @@ test("find says a block under water or roofed over so; an open one, and the wate
   assert.match(formatViewBlocksResult(find("water")), /- water at 3, 65, 0, 3\.2 blocks away \(source\); above air/);
 });
 
-test("kinds say whether a block is a full cube, from the runtime's own geometry", () => {
-  const request = parseViewBlocksRequest({ kinds: ["dirt", "cobblestone", "oak_stairs", "oak_slab", "glass_pane", "oak_door"] });
+test("kinds say whether a block is a full cube and whether it falls unsupported, from the runtime's own geometry and traits: sand and gravel fall, dirt and stone do not", () => {
+  const request = parseViewBlocksRequest({ kinds: ["dirt", "cobblestone", "oak_stairs", "oak_slab", "glass_pane", "oak_door", "sand", "gravel", "stone"] });
   const bot = fakeBot({});
   const kinds = viewBlocks(bot, request).blocks.kinds!;
   assert.equal(kinds.dirt!.full_cube, true);
   assert.equal(kinds.cobblestone!.full_cube, true);
   for (const name of ["oak_stairs", "oak_slab", "glass_pane", "oak_door"]) assert.equal(kinds[name]!.full_cube, false, name);
+  assert.equal(kinds.sand!.falls, true);
+  assert.equal(kinds.gravel!.falls, true);
+  assert.equal(kinds.stone!.falls, false);
   const text = formatViewBlocksResult(viewBlocks(bot, request));
   assert.match(text, /- dirt: solid, full cube,/u);
   assert.match(text, /- oak_stairs: solid, not a full cube,/u);
@@ -253,8 +256,24 @@ test("box kinds give hardness, fluid, tags and known from game data", () => {
   assert.ok(kinds.oak_leaves!.tags.includes("leaves"));
   // seagrass: the runtime's own reading (navigation's holdsWater, a water plant) says it holds water.
   assert.equal(kinds.seagrass!.fluid, true);
-  assert.deepEqual(kinds.unloaded, { tool: null, solid: false, full_cube: false, harvest: null, hardness: null, fluid: false, tags: [], known: false });
+  assert.deepEqual(kinds.unloaded, { tool: null, solid: false, full_cube: false, falls: false, harvest: null, hardness: null, fluid: false, emit_light: 0, tags: [], known: false });
   assert.equal(kinds.air!.known, true, "air is a block the registry knows");
+});
+
+test("kinds give the light a block emits, from game data: a torch 14, stone 0, and the strict reply schema accepts it", () => {
+  const bot = fakeBot({ [key(14, 64, 2)]: { name: "torch" } });
+  const request = parseViewBlocksRequest({ kinds: ["torch", "stone"], box: { x: 14, y: 64, z: 2, half_width: 1, half_height: 0 } });
+  const report = viewBlocks(bot, request).blocks;
+  assert.deepEqual([report.kinds!.torch!.emit_light, report.kinds!.stone!.emit_light], [14, 0]);
+  assert.equal(report.box!.kinds.torch!.emit_light, 14);
+  assert.equal(viewBlocksReportSchema.safeParse(report).success, true);
+});
+
+test("the strict reply schema takes emit_light 0 and 15, and refuses 16 and -1", () => {
+  const report = viewBlocks(fakeBot({}), parseViewBlocksRequest({ kinds: ["stone"] })).blocks;
+  const withLight = (emit_light: number) => ({ ...report, kinds: { stone: { ...report.kinds!.stone!, emit_light } } });
+  assert.deepEqual([0, 15].map((n) => viewBlocksReportSchema.safeParse(withLight(n)).success), [true, true]);
+  assert.deepEqual([16, -1].map((n) => viewBlocksReportSchema.safeParse(withLight(n)).success), [false, false]);
 });
 
 test("a kinds read gives the registry hardness, and a fluid is told apart by `fluid`", () => {

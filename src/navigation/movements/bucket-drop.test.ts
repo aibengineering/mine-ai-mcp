@@ -12,4 +12,12 @@ test("only water-dependent drops receive the bucket movement kind", () => {
   assert.deepEqual(offered(3,0),[]);
   assert.deepEqual(offered(3,80),["bucket_drop"]);
   assert.deepEqual(offered(8,80),["drop"]);
+  const armed = createMovementCatalogue().generate(planningStart({ x: 0, y: 47, z: 0 }), {
+    world, player: WELL_FED, policy: createMovementPolicy({ maximumDrop: 3, maximumBucketDrop: 80,
+      allowDigging: false, allowPlacing: false, hurtingDrop: { budget: 12, rule: { safe: 3, multiplier: 1 } } }),
+  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray()
+    .find((movement) => movement.to.x === 1 && movement.to.y === 41 && movement.to.z === 0);
+  assert.equal(armed?.step.kind, "bucket_drop");
+  assert.equal(armed?.step.hurtingDrop, undefined);
+  assert.equal(armed?.step.cost.hazardPenalty, 46);
 });

@@ -1,0 +1,50 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-evade-stepped-3z-melee-off
+tags: [reliability]
+description: >-
+  Measurement, not a gate (plan 2026-12-11-l5-hurt-no-food-a4, report 2026-12-12-l5-evade-timeout-analysis section 6):
+  3 zombies chase a bare-handed actor on a roofed stone tunnel 3 blocks wide that climbs one block every 4 blocks, 11 blocks in all, retreat melee off.
+  The driver records the first evade (end, basis, ticks, gain per mob, swings, path) and passes when it happened.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/evade-measure.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -60 -64 80 -40 64 air"
+setup:
+  - "difficulty normal"
+  - "fill -13 -60 -4 63 -44 4 stone"
+  - "fill -12 -60 -1 5 -58 1 air"
+  - "fill 6 -59 -1 9 -57 1 air"
+  - "fill 10 -58 -1 13 -56 1 air"
+  - "fill 14 -57 -1 17 -55 1 air"
+  - "fill 18 -56 -1 21 -54 1 air"
+  - "fill 22 -55 -1 25 -53 1 air"
+  - "fill 26 -54 -1 29 -52 1 air"
+  - "fill 30 -53 -1 33 -51 1 air"
+  - "fill 34 -52 -1 37 -50 1 air"
+  - "fill 38 -51 -1 41 -49 1 air"
+  - "fill 42 -50 -1 45 -48 1 air"
+  - "fill 46 -49 -1 49 -47 1 air"
+  - "fill 50 -49 -1 62 -47 1 air"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 7, op: true, inventory: [] }
+params:
+  mob: zombie
+  place: stepped
+  melee: false
+  health: 7
+  target: [55, -49, 0]
+  spawns: [[-2.5, -60, 0.5], [-3.5, -60, -0.5], [-3.5, -60, 1.5]]
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

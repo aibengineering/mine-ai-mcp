@@ -9,6 +9,7 @@ import { positionThreat } from "../perception/combat/observations.js";
 import { projectileThreatensBody } from "../perception/combat/shield-projectiles.js";
 import { observeExposedAvoidanceContact } from "../perception/combat/threats.js";
 import type { HostileThreat } from "../policy/combat/response.js";
+import { hasSelfExplosion, mobCombatData } from "../../world/combat-data.js";
 import { positionExposed } from "../positioning/combat/exposure.js";
 import type { EvadeClock } from "./evade-clock.js";
 import { RETREAT_PROJECTILE_ALLOWANCE } from "../weapons/projectile-guard.js";
@@ -145,7 +146,10 @@ export class EvadeObservation {
         // World ticks, not client ticks: a 10 tps server spreads 40 client ticks over 20 of its own. The age is the cached one
         // (0-19 ticks behind the server at any rate), so the window is 40-59 server ticks.
         shotInWindow: shotAge !== null && typeof bot.time.age === "number" && bot.time.age - shotAge <= EVADE_CLOSING_WINDOW_TICKS,
-        policy: { ...context.policy, evade_safe_range: this.safeRange } });
+        policy: { ...context.policy, evade_safe_range: this.safeRange },
+        // A species that explodes by itself, by its game data, hurts only by reaching the bot: its distance verdict is a melee one.
+        ...(hasSelfExplosion(entry.threat.name, bot.version)
+          ? { contact: { followRange: mobCombatData(entry.threat.name, bot.version)?.followRange ?? null } } : {}) });
       return { ...verdict, firstDistance: entry.firstDistance, firstSeen: entry.firstSeen, gained: distance - entry.firstDistance };
     });
   }

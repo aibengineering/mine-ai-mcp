@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-carried-bed
+tags: [regression, exclusive]
+description: A carried bed is offered at bedtime, used for sleep, and followed by ordinary work.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, bedtime/driver.ts, --without-runtime]
+params:
+  mode: carried
+  # The night's bed is kept by a region the Actor may build in (the scene's own protect, bedtime/driver.ts): a bed in
+  # the open is refused and a pocket bed is taken back at the morning, which the scene would read as a missing bed.
+  protect: { corner_a: { x: -3, y: -61, z: -3 }, corner_b: { x: 3, y: -57, z: 3 }, label: bedtime-camp }
+setup:
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 12541
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+      - { item: dirt, count: 4 }
+goal:
+  kind: all
+  timeout: 180
+  # Longest still span 242 ticks (3 runs at 20 tps, 3 at 10 tps): 2 x 242 rounded up to 20.
+  stillTicks: 500
+  goals:
+    - { kind: completion, who: Actor }

@@ -38,7 +38,12 @@ for (const situation of ["after progress", "with no progress yet", "across water
     const detail = result.status === "failed" ? result.detail : "";
     if (situation === "after progress") assert.match(detail, /carried now: /u);
     if (situation === "across water") assert.match(detail, /across the water/u);
-    if (situation === "in wet chunks") assert.match(detail, /chunks that are mostly water/u);
+    if (situation === "in wet chunks") {
+      assert.match(detail, /mostly water \(1 place, nearest around 700 8\)/u);
+      assert.match(detail, /get_items does not go there/u);
+      assert.doesNotMatch(detail, /go_to/u);
+      assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate"), []);
+    }
     assert.ok(detail.includes("spruce_log is for 42 spruce_stairs, 7 spruce_slab"), detail);
     assert.match(detail, /use another material/u);
   });

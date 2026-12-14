@@ -1,68 +1,35 @@
 /**
- * One navigation run: the loop that turns a goal into a settled outcome.
- *
- *   observe -> resolve the goal -> plan -> execute -> observe again
- *
- * Each pass takes one fresh look at the bot and the world, resolves the goal
- * against it, gets a route (or reuses the one searched while walking the
- * last segment), walks it, and then decides from what the executor reports
- * whether to go round again, hand the arrival to the process, or settle.
- *
- * Three nouns carry the loop:
- * - An *observation* is one reading of the bot and the world: position,
- *   stance, scaffold count, entities, and the world and resource revisions.
- *   It comes from the bot port, `NavigationBot`, the one place the engine looks.
- * - A *resolved goal* is the request's goal frozen against one observation.
- *   A goal is a question that can move (an entity goal follows its entity),
- *   so it is never judged directly; `Goal.resolve(observation)` yields a
- *   revision, a heuristic, and a satisfaction test that hold for that
- *   observation only.
- * - A *node* is where the bot stands in planning terms: feet, scaffold count,
- *   and the identity of the overlay of predicted edits, empty for the live
- *   world. Goals and plans are judged against nodes, never raw positions.
- *
- * Three kinds of value flow through the loop:
- * - `PlanningResult`: a plan to walk, a reason to search again, or a final
- *   outcome. `ExecutionResult` is the same without the plan.
- * - Identities. A search is identified by goal revision, feet, world and
- *   resource revisions, and the movement-failure count; a movement failure by
- *   the step and the cell it failed from. Meeting the same identity twice is
- *   how the run knows it is going in circles and reports `no_progress`
- *   instead of trying forever.
- * - Counters, which become the `NavigationEvidence` every outcome carries.
- *
- * The run owns the world subscription. Every change is classified by the
- * mutation ledger against the dependencies of the route being walked, and an
- * invalidating change stops the executor so the next pass replans. The run
- * also owns cleanup: a scoped resource stack releases controls, the world
- * listener, and the continuation search before `execute` measures what was
- * left behind rather than asserting zero.
+ * Resolve a goal against observed footing, plan or reuse a route, execute it,
+ * and repeat from the observed result. Search and failed-edge identities
+ * let the run distinguish a useful retry from a repeated question.
+ * The world subscription invalidates only the committed route's dependencies.
+ * Cleanup releases controls, the subscription and plan-ahead work before
+ * evidence measures the resources left behind.
  */
-import type { MutationClassification } from "../execution/mutations.js";
+import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
 import { executeWorldEffect } from "../execution/world-effect.js";
 import { pinReleaseTicks } from "../execution/confirmation-deadline.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
-import { RouteExecutor, type RouteContext, type StepDecision } from "../execution/route-executor.js";
-import type { PlanningNode, ResolvedGoal } from "../goals/goal.js";
+import { RouteExecutor, type StepDecision } from "../execution/route-executor.js";
+import type { PlanningNode } from "../goals/goal.js";
 import { priceExcavation } from "../movements/excavation.js";
-import type { MovementCatalogue } from "../movements/catalogue.js";
+
 import {
   airMatcher,
-  type MovementKind,
   type PlannedStep,
   type PredictedWorldEffect,
   type RoutePlan,
   stateMatcher,
 } from "../movements/movement.js";
-import { ESCAPE_RELAXED_RULES, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
-import type { FailedEdges } from "./failed-edges.js";
+import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
+
 import type { MovementPolicy, PolicyDecision, ScaffoldSelection } from "../movements/policy.js";
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
-import type { RouteAdmission } from "../route-admission.js";
-import type { StepField, StepFieldProvider } from "../step-field.js";
-import { forRun, type RunTelemetry, type TelemetrySink } from "../telemetry/index.js";
+import { startsDiving } from "../search/start-water.js";
+import type { DarkStepPrice, StepField } from "../step-field.js";
+import { forRun, type RunTelemetry } from "../telemetry/index.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { overheadPinningCell } from "../world/overhead-pin.js";
 import { isSurfaceBobbing } from "./surface-bobbing.js";
@@ -91,35 +58,21 @@ import type {
   NavigationStatus,
   SearchReason,
 } from "./outcome.js";
-import type { NavigationCalculationFailure } from "./process-events.js";
-import { markPhase } from "../../diagnostics/freeze-watch.js";
+import type { NavigationCalculationFailure, NavigationSearchSettled } from "./process-events.js";
+import {
+  type ActiveGoal,
+  type SearchAnswer,
+  type SearchCalculation,
+  type SearchInterruption,
+  type SearchObservation,
+} from "./search-answers.js";
+import { censusingPolicy, UnharvestableCensus } from "./unharvestable-census.js";
+import { inSection, markPhase } from "../../diagnostics/freeze-watch.js";
+import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
+import { describeError } from "./describe-error.js";
+import { createTurnYield } from "../../utils/turn-yield.js";
+export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 
-/** The evidence fields the run counts as it goes: mutable here, copied into every outcome. */
-interface Counters {
-  searches: number;
-  searchSlices: number;
-  plans: number;
-  continuations: number;
-  replans: number;
-  movementAttempts: Partial<Record<MovementKind, number>>;
-  breaks: number;
-  placements: number;
-  activations: number;
-  expectedMutations: number;
-  conflictingMutations: number;
-  invalidatingChanges: number;
-  irrelevantChanges: number;
-}
-
-/** Which counter each world-change classification lands in. */
-const CHANGE_COUNTER = {
-  expected: "expectedMutations",
-  conflicting: "conflictingMutations",
-  invalidating: "invalidatingChanges",
-  irrelevant: "irrelevantChanges",
-} as const satisfies Record<MutationClassification, keyof Counters>;
-
-type ActiveGoal = Extract<ResolvedGoal, { kind: "active" }>;
 type PlanningResult =
   | {
       readonly kind: "plan";
@@ -163,86 +116,13 @@ interface PendingContinuation {
 }
 /** What walking a plan reports: the same as planning, minus a plan. */
 type ExecutionResult = Exclude<PlanningResult, { readonly kind: "plan" }>;
-/** A search that calculated a plan or exhausted its options. */
-type SearchCalculation =
-  | { readonly kind: "plan"; readonly plan: RoutePlan; readonly plannedGoal: ActiveGoal; readonly latestGoal: ActiveGoal }
-  | {
-      readonly kind: "calculation_failed";
-      readonly failure: NavigationCalculationFailure;
-      readonly observation: NavigationObservation;
-    };
-type SearchInterruption =
-  | { readonly kind: "stale" }
-  | { readonly kind: "start_changed" }
-  | { readonly kind: "arrived"; readonly node: PlanningNode; readonly observation: NavigationObservation }
-  | { readonly kind: "goal_invalid"; readonly failure: NavigationFailure }
-  | { readonly kind: "planning_stalled"; readonly failure: NavigationFailure }
-  | { readonly kind: "stopped" };
-/** What one search said when it stopped, before the run decides what that means. */
-type SearchAnswer =
-  | (SearchCalculation & { readonly identity: string })
-  | SearchInterruption
-  | { readonly kind: "repeated"; readonly identity: string }
-  | { readonly kind: "refused"; readonly observation: string; readonly goalRevision: string };
-
-type SearchObservation =
-  | Extract<SearchAnswer, { readonly kind: "start_changed" | "goal_invalid" | "arrived" }>
-  | { readonly kind: "continue"; readonly observation: NavigationObservation; readonly latestGoal: ActiveGoal };
-
 /** Ticks to wait for the world to show the ceiling gone once the break has completed. */
 const PIN_RELEASE_TICKS = 40;
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
 const PIN_RELEASE_LIMIT = 3;
 
-/** Preserve both failures when a resource throws while unwinding another error. */
 const FAILED_EDGE_STEP: PolicyDecision = { kind: "prohibited", reason: "this move failed twice at this place a short while ago" };
 const ALLOWED_MOVEMENT: PolicyDecision = { kind: "allowed" };
-
-function describeError(cause: unknown): string {
-  if (cause instanceof SuppressedError) {
-    return `${describeError(cause.suppressed)}; cleanup failed: ${describeError(cause.error)}`;
-  }
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-/**
- * What is true for the whole of one run: the facts every layer below shares.
- *
- * Built once by the navigator and never changed. Facts only; the callbacks
- * between layers stay explicit arguments, because who talks to whom is what a
- * reader needs to see.
- */
-export interface RunContext extends RouteContext {
-  readonly catalogue: MovementCatalogue;
-  readonly telemetry: TelemetrySink;
-  /**
-   * Where each search gets its step field, or null when this run wants none.
-   *
-   * Asked once per search rather than once per run: a run keeps two searches
-   * alive while it walks - the segment being executed and the plan-ahead
-   * search for the next one - and each is priced against the world it was
-   * started in. Resolved by the navigator, so the run never learns who
-   * supplies the field or whether the caller opted out.
-   */
-  readonly stepField: StepFieldProvider | null;
-  /** The caller's route veto, read afresh for each admission check; absent or null when no obligation holds. */
-  readonly routeAdmission?: () => RouteAdmission | null;
-  /** What this bot's earlier runs failed on, priced as refused by every search here. */
-  readonly failedEdges?: FailedEdges;
-  /** Whether the run was abandoned and its view of the bot withdrawn; its deferred cleanup then leaves shared state alone. */
-  readonly isRevoked?: () => boolean;
-  /** The monotonic clock (ms) the run's no-progress windows read; `performance.now` when absent, moved by tests. */
-  readonly now?: () => number;
-}
-
-export interface NavigationRunDependencies {
-  readonly context: RunContext;
-  readonly request: NavigationRequest;
-  /** Publish the run's live status, and null once it has settled. */
-  readonly status: (status: NavigationStatus | null) => void;
-  /** Called once, after the run has settled and cleaned up after itself. */
-  readonly release: () => void;
-}
 
 export class NavigationRun {
   readonly context: RunContext;
@@ -299,6 +179,9 @@ export class NavigationRun {
    * taken here, where the scaffold count is read, and held for the search.
    */
   #policy: MovementPolicy;
+  #hurtingDropArmed = false;
+  readonly #hurtingSegments = new Set<string>();
+  readonly #hurtingDrops: { readonly blocks: number; readonly damage: number }[] = [];
   /** Whether the bot's own protected regions were opened to this run after a search found no route. */
   #ownRegionsOpened = false;
   /** The style rules set aside for this run only so that the bot can leave a pocket; the request's own policy is never changed. */
@@ -533,7 +416,9 @@ export class NavigationRun {
   async #navigate(): Promise<NavigationOutcome> {
     let searchReason: SearchReason = "initial";
     if (this.request.escape) this.#relaxStyleRules();
-    for (;;) {
+    const turn = createTurnYield("navigation-run navigate");
+    for (let again = false; ; again = true) {
+      if (again) await turn(); // not before the first look: the run takes its position hold as it starts
       if (this.context.signal.aborted) return this.#stopped();
       // Observe: one fresh look at the world, and the goal frozen against it.
       const observation = this.context.bot.observe();
@@ -577,7 +462,7 @@ export class NavigationRun {
       // not holding up movement can afford to take longer. A partial segment is
       // the case that always has a next search coming and a known state to start
       // it from, so that is the one worth running early.
-      this.#pending = planning.plan.complete
+      this.#pending = planning.plan.complete || planning.plan.steps.some(step => step.hurtingDrop)
         ? null
         : this.#startContinuation(planning.latestGoal, planning.plan);
       // Execute: walk one immutable plan. What the executor reports decides
@@ -689,10 +574,9 @@ export class NavigationRun {
     field: StepField | null,
     ahead: PlanAhead | null,
   ): Promise<SearchAnswer> {
-    // Plan-ahead shares time with movement, which already owns the controls.
-    // A stationary search must resist currents and knockback from its starting cell.
+    // Guarded search leaves the caller's heading and inputs alone.
     if (ahead) return this.#search(goal, node, reason, signal, field, ahead);
-    const release = this.context.bot.holdPosition(this.context.world);
+    const release = this.request.supportedWalkGuard ? undefined : this.context.bot.holdPosition(this.context.world);
     try {
       return await this.#search(goal, node, reason, signal, field, null);
     } finally {
@@ -701,7 +585,7 @@ export class NavigationRun {
         // be free to establish the landing itself (P4-29 a10, 2026-11-17).
         if (this.context.bot.observe().stance === "airborne") await awaitLanding(this.context.bot, this.#terminated.signal);
       } finally {
-        release();
+        release?.();
       }
     }
   }
@@ -725,32 +609,42 @@ export class NavigationRun {
       goal = prelude.latestGoal;
       root = prelude.observation;
     }
-    const identity = this.#searchIdentity(goal, node, root, field, ahead);
+    const dark = this.#darkPrice(node, goal.heuristic(node));
+    const identity = this.#searchIdentity(goal, node, root, field, dark, ahead);
     if (this.#searchIdentities.has(identity)) return { kind: "repeated", identity };
     this.#searchIdentities.add(identity);
-    const { search, searchId } = this.#beginSearch(goal, node, reason, field, ahead, root);
-    const answer = await this.#advanceSearch(search, searchId, goal, node, searchStart, signal, ahead);
+    const started = this.#beginSearch(goal, node, reason, field, dark, ahead, root);
+    const answer = await this.#advanceSearch(started, goal, node, searchStart, signal, ahead);
     if (answer.kind === "plan" || answer.kind === "calculation_failed") return { ...answer, identity };
     if (answer.kind === "stopped" || answer.kind === "start_changed" || answer.kind === "stale")
       this.#searchIdentities.delete(identity);
     return answer;
   }
   /** Key the resolved goal and root the search uses, including support changes within one feet cell. */
-  #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, ahead: PlanAhead | null): string {
+  #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|escape:${this.#relaxedRules.length}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+  }
+  /**
+   * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
+   * that opted out, an escape (speed first: it walks at the old prices), a dive (`startsDiving`, bounded by its air: the old prices) and a policy with
+   * no light to read. A route being walked when dusk comes keeps its plan; the next search, a continuation or a replan, reads the new hour.
+   */
+  #darkPrice(node: PlanningNode, estimateTicks: number): DarkStepPrice | null {
+    if (this.request.darkCost === false || this.request.escape || startsDiving(this.context.world, this.#policy, node.feet)) return null;
+    return this.#policy.darkStepPrice?.(node.feet, estimateTicks) ?? null;
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */
   async #advanceSearch(
-    search: IncrementalSearch,
-    searchId: string,
+    started: { readonly search: IncrementalSearch; readonly searchId: string; readonly census: UnharvestableCensus },
     goal: ActiveGoal,
     node: PlanningNode,
     searchStart: NavigationObservation,
     signal: AbortSignal,
     ahead: PlanAhead | null,
   ): Promise<SearchCalculation | SearchInterruption> {
+    const { search, searchId, census } = started;
     for (let yieldBeforeSlice = ahead !== null; ; yieldBeforeSlice = true) {
       // The inline prelude already gave physics and cancellation a turn before
       // the first slice. Plan-ahead and later slices still yield here.
@@ -764,7 +658,7 @@ export class NavigationRun {
         search.cancel();
         return { kind: "planning_stalled", failure: stall };
       }
-      const update = search.advance();
+      const update = inSection("navigation search slice", () => search.advance());
       if (update.kind !== "progress") this.#events.emit(searchFinishedEvent(searchId, goal.revision, update));
       this.#counters.searchSlices += 1;
       this.#events.emit({
@@ -785,6 +679,8 @@ export class NavigationRun {
       const { observation } = judged;
       if (update.kind === "progress") continue;
       if (update.kind === "stale") return { kind: "stale" };
+      // The calculation is terminal now and its classification final: charged once, here, never when a speculative result is consumed.
+      this.#noteSearchSettled(searchId, update.kind === "complete" ? "complete" : update.kind === "segment_ready" ? "partial" : "failed", census);
       if (update.kind === "no_path" || update.kind === "limit") {
         const after = this.#lastMovementFailure ? { after: this.#lastMovementFailure } : {};
         return {
@@ -822,10 +718,11 @@ export class NavigationRun {
     const refusal = this.context.routeAdmission?.()?.refuteEndpoints?.({ start: node.feet, endpoints }, world) ?? null;
     return refusal === null ? judged : { kind: "refused", observation: refusal, goalRevision: judged.latestGoal.revision };
   }
-  /** Allocate and announce the actual search once the run has cleared its prelude. */
-  #beginSearch(goal: ActiveGoal, node: PlanningNode, reason: SearchReason, field: StepField | null,
+  /** Allocate and announce a search past its prelude. Its id (telemetry and `onSearchSettled`) counts over the whole run, restarts included. */
+  #beginSearch(goal: ActiveGoal, node: PlanningNode, reason: SearchReason, field: StepField | null, dark: DarkStepPrice | null,
     ahead: PlanAhead | null, root: NavigationObservation) {
     const searchId = `${this.context.runId}:search:${++this.#counters.searches}`;
+    const census = new UnharvestableCensus();
     if (reason === "segment_continuation" || reason === "arrival_continuation" || reason === "alternate_arrival")
       this.#counters.continuations += 1;
     else if (reason !== "initial") this.#counters.replans += 1;
@@ -840,16 +737,25 @@ export class NavigationRun {
       context: {
         world: this.context.world,
         catalogue: this.context.catalogue,
-        policy: this.#policy,
+        policy: censusingPolicy(this.#policy, census),
         player: root.player,
         protectedFeet: this.#visitedFeet,
         stepField: field,
+        darkPrice: dark,
       },
       // The larger budget belongs to a search that shares its time with movement.
       limits: ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits,
     });
     this.status({ kind: "planning", runId: this.context.runId, goalRevision: goal.revision, searchId });
-    return { search, searchId };
+    return { search, searchId, census };
+  }
+  /** Tell the caller a search's terminal calculation, once. Synchronous: no wait, and nothing it returns is read. */
+  #noteSearchSettled(searchId: string, kind: NavigationSearchSettled["kind"], census: UnharvestableCensus): void {
+    this.request.onSearchSettled?.({ searchId, kind, unharvestable: census.counts() });
+  }
+  /** Tell the caller a break the server confirmed, once. Every confirmed break goes through here: route steps and the pinned body's ceiling. */
+  #noteBreakConfirmed(cell: BlockPosition): void {
+    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z });
   }
   /**
    * Look at the body and the goal once after a search slice: the start the search assumed may have been knocked away,
@@ -904,23 +810,7 @@ export class NavigationRun {
       steps: plan.steps.length,
       plan: { start: plan.start, end: plan.end, steps: plan.steps, complete: plan.complete },
     });
-    const executor = new RouteExecutor({
-      context: this.context,
-      passages: this.#passages,
-      allowDoors: this.#policy.allowDoors,
-      plan,
-      stepStarted: (step) => this.#onStepStarted(plan, step),
-      phase: (step, phase) => this.#onStepPhase(goal, plan, step, phase),
-      effectConfirmed: (operation) => {
-        if (operation.kind === "break") this.#counters.breaks += 1;
-        else if (operation.kind === "place") {
-          this.#counters.placements += 1;
-          this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
-        }
-        else this.#counters.activations += 1;
-      },
-      stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
-    });
+    const executor = this.#createRouteExecutor(goal, plan);
     this.#routeExecutor = executor;
     const result = await executor.execute().finally(() => {
       if (this.#routeExecutor === executor) this.#routeExecutor = undefined;
@@ -928,6 +818,8 @@ export class NavigationRun {
     switch (result.kind) {
       case "cancelled":
         return { kind: "outcome", outcome: this.#stopped() };
+      case "refused":
+        return this.#refused(plan.goalRevision, plan.id, result.observation);
       case "invalidated":
         return { kind: "retry", reason: "world_changed" };
       case "goal_revised":
@@ -965,6 +857,31 @@ export class NavigationRun {
       case "exhausted":
         return { kind: "retry", reason: result.reason };
     }
+  }
+  /** Bind this committed route's callbacks to the run that owns its effects and receipts. */
+  #createRouteExecutor(goal: ActiveGoal, plan: RoutePlan): RouteExecutor {
+    return new RouteExecutor({
+      context: this.context,
+      passages: this.#passages,
+      allowDoors: this.#policy.allowDoors,
+      hurtingDropNow: this.request.policy.hurtingDropNow,
+      hurtingDropLanded: receipt => this.#noteHurtingLanding(receipt),
+      ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
+      plan,
+      stepStarted: (step) => this.#onStepStarted(plan, step),
+      phase: (step, phase) => this.#onStepPhase(goal, plan, step, phase),
+      effectConfirmed: (operation) => {
+        if (operation.kind === "break") {
+          this.#counters.breaks += 1;
+          this.#noteBreakConfirmed(operation.position);
+        } else if (operation.kind === "place") {
+          this.#counters.placements += 1;
+          this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
+        }
+        else this.#counters.activations += 1;
+      },
+      stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
+    });
   }
   #onStepStarted(plan: RoutePlan, step: PlannedStep): void {
     this.#counters.movementAttempts[step.kind] = (this.#counters.movementAttempts[step.kind] ?? 0) + 1;
@@ -1078,6 +995,7 @@ export class NavigationRun {
     if (result.kind !== "confirmed")
       return held(result.kind === "effect_failed" ? result.observation : `whose break was ${result.kind}`);
     this.#counters.breaks += 1;
+    this.#noteBreakConfirmed(cell);
     const released = await this.#awaitRelease();
     if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
     if (!released) return held("which did not release the body");
@@ -1145,9 +1063,7 @@ export class NavigationRun {
       this.#relaxStyleRules();
       return { kind: "retry", reason: "calculation_failure" };
     }
-    if (!this.request.onCalculationFailure) {
-      return { kind: "outcome", outcome: this.#failed(failure) };
-    }
+    if (!this.request.onCalculationFailure) return this.#retryHurtingDrop(failure, observation);
     const result = await this.request.onCalculationFailure({
       failure,
       observation,
@@ -1159,18 +1075,46 @@ export class NavigationRun {
       ? { kind: "retry", reason: "calculation_failure" }
       : { kind: "outcome", outcome: { kind: "completed", evidence: this.#evidence() } };
   }
+  /** Arm once from an unchanged physical segment, after ordinary policy and process alternatives have ended. */
+  #retryHurtingDrop(failure: NavigationCalculationFailure, observation: NavigationObservation): PlanningResult {
+    if (failure.kind !== "no_path") return { kind: "outcome", outcome: this.#failed(failure) };
+    const snapshot = this.request.policy.hurtingDropNow?.();
+    if (this.#hurtingDropArmed && snapshot) return { kind: "outcome", outcome: this.#failed({ ...failure,
+      ...(failure.search.refusedDrop && { refusedDrop: failure.search.refusedDrop }),
+      health: snapshot.health, criticalHealth: snapshot.criticalHealth }) };
+    const key = `${blockKey(navigationFeet(observation.position, true))}|${observation.worldRevision}|${observation.resourceRevision}`;
+    if (this.request.escape && snapshot?.budget != null && !this.#hurtingSegments.has(key) && (typeof this.request.hurtingDropRetry === "function" ? this.request.hurtingDropRetry() : this.request.hurtingDropRetry !== false)) {
+      this.#hurtingSegments.add(key);
+      this.#hurtingDropArmed = true;
+      return { kind: "retry", reason: "calculation_failure" };
+    }
+    return { kind: "outcome", outcome: this.#failed(failure) };
+  }
+  /** A confirmed landing spends this segment's admission; every later search reads the new body. */
+  #noteHurtingLanding(receipt: { readonly blocks: number; readonly damage: number }): void {
+    this.#hurtingDrops.push(receipt);
+    this.#relaxedRulesUsed.noteExecutedHurtingDrop();
+    this.#hurtingDropArmed = false;
+  }
   /** The request's policy as one search reads it, with the escape's relaxations applied on top. */
   #snapshotPolicy(policy: MovementPolicy): MovementPolicy {
     const failedEdges = this.context.failedEdges;
     const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
+    const guarded = this.request.supportedWalkGuard !== undefined;
+    const hurting = this.#hurtingDropArmed ? policy.hurtingDropNow?.() : undefined;
     return Object.freeze({
       ...base,
-      ...(failedEdges && { decideMovement: (kind, from, to) => failedEdges.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT) }),
+      hurtingDrop: hurting?.budget != null ? { budget: hurting.budget, rule: hurting.rule } : null,
+      ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
+      ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
+        if (guarded && kind !== "walk") return { kind: "prohibited", reason: "The guarded route requires a supported walk." };
+        return failedEdges?.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT);
+      } }),
     });
   }
   /** Set the escape's rules aside for the rest of this run, saying so. */
   #relaxStyleRules(): void {
-    this.#relaxedRules = ESCAPE_RELAXED_RULES;
+    this.#relaxedRules = ESCAPE_RELAXED_RULES.filter((rule) => rule !== RELAXED_FALL_DAMAGE);
     this.#events.emit({ kind: "escape_relaxed", relaxed: this.#relaxedRules });
   }
   #stopped(): NavigationOutcome {
@@ -1188,6 +1132,7 @@ export class NavigationRun {
       final: this.context.bot.observe(),
       goalRevision: this.#goalRevision,
       escapeRelaxed: this.#relaxedRulesUsed.rules,
+      ...(this.#hurtingDrops.length > 0 && { hurtingDrops: [...this.#hurtingDrops] }),
       ...this.#counters,
       movementAttempts: { ...this.#counters.movementAttempts },
       // Provisional: `execute` measures this again once cleanup has run.

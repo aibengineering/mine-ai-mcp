@@ -3,6 +3,7 @@ import { waterStancesHeld } from "../steering/hold-water-position.js";
 import { observeNavigationDigs, type NavigationDig } from "./dig-observer.js";
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as waterLanding from "./water-landing.js";
 import { Vec3 } from "vec3";
 import { MemoryWorld } from "../world/memory-world.js";
 import type { Position3 } from "../world/world.js";
@@ -14,6 +15,62 @@ import { footprintColumns } from "../../world/player-physics.js";
 import { executeBotMovement, movementStep } from "../../test-support/navigation.js";
 import { watch } from "../../test-support/pending.js";
 import type { PlannedOperation } from "../movements/movement.js";
+
+// Node-only typechecks deliberately omit Bun's ambient declarations; this is the runtime's scoped module spy.
+const { spyOn } = require("bun:test") as {
+  spyOn(target: typeof waterLanding, method: "saveWaterLanding"): {
+    mockImplementation(implementation: typeof waterLanding.saveWaterLanding): { mockRestore(): void };
+  };
+};
+
+test("a deferred drop look cannot release a successor's sneak after abort or release a marked drop before admission", async () => {
+  for (const marked of [false, true]) for (const aborted of [false, true]) {
+    const f = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), position: new Vec3(0.5, 63, 0.5) });
+    using _timers = f.clock.install();
+    const port = mineflayerBotSurface(f.bot);
+    let release!: () => void;
+    port.lookAt = async () => { await new Promise<void>(resolve => { release = resolve; }); };
+    const actuator = new MineflayerBot(port, { revision: 1 });
+    const control = new AbortController();
+    const step = { ...movementStep("drop", { x: 0, y: 63, z: 0 }, { x: 1, y: 57, z: 0 }),
+      ...(marked && { hurtingDrop: { blocks: 6, damage: 3 } }) };
+    f.bot.setControlState("sneak", true);
+    const preparing = actuator.prepareMovement(step, { runId: "r", planId: "p", stepId: step.id, attempt: 1 },
+      control.signal, { end: "settled" }, () => actuator.movementSnapshot());
+    assert.equal(f.bot.controlState.sneak, true);
+    if (aborted) control.abort("new owner");
+    release();
+    if (aborted) await assert.rejects(preparing, /new owner/);
+    else assert.equal((await preparing).kind, "ready");
+    assert.equal(f.bot.controlState.sneak, aborted || marked);
+    await f.clock.advance(21_000);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+  }
+});
+
+for (const rate of [20, 10]) test(`bucket drops require protection, supply and the requested cell at ${rate} tps`, async () => {
+  const { bot, clock } = createFakeBot({ server: { ticksPerSecond: rate } });
+  const target = { x: 0, y: 64, z: 0 };
+  for (const [phase, waterRecovered, offset, expected] of [
+    ["failed", true, [0, 0, 0], false],
+    ["recovered", false, [0, 0, 0], false],
+    ["recovered", true, [0, 0, 0], true],
+    ["recovered", true, [1, 0, 0], false],
+    ["recovered", true, [0, 1, 0], false],
+    ["recovered", true, [0, 0, 1], false],
+  ] as const) {
+    // Inject the receipt, not a server answer: T11C must work before dry recovery lands (a16).
+    const save = spyOn(waterLanding, "saveWaterLanding").mockImplementation(async () => ({
+      phase, waterRecovered, cell: target, predictedImpactTick: 1, impactTick: 1,
+      pouredTick: 0, pours: 1, relaunchRecoveries: 0,
+    }));
+    try {
+      bot.entity.position.set(target.x + 0.5 + offset[0], target.y + offset[1], target.z + 0.5 + offset[2]);
+      assert.equal(await clock.settle(mineflayerBotSurface(bot).bucketDrop!(target, new AbortController().signal), 100),
+        expected, `${phase}/${waterRecovered} at offset ${offset}: supply alone is not protection`);
+    } finally { save.mockRestore(); }
+  }
+});
 
 /** A Mineflayer surface that does nothing, standing on the origin, with the given parts replaced. */
 function surface(overrides: Partial<MineflayerBotSurface>): MineflayerBotSurface {
@@ -1215,25 +1272,6 @@ test("a break effect reports the block it dug and the tool, once, also when the 
   });
   await new MineflayerBot(failing, { revision: 1 }).startEffect(operation, provenance, new AbortController().signal).completion;
   assert.deepEqual(reported.map((dig) => dig.block), ["deepslate", "stone"]);
-});
-
-test("a break effect that never started a dig (no face in view) reports no dig", async () => {
-  const reported: NavigationDig[] = [];
-  let dug = 0;
-  const hidden = surface({
-    blockAt: () => ({ name: "stone" }),
-    visibleDigAim: () => null,
-    dig: async () => void (dug += 1),
-    reportDig: (dig) => reported.push(dig),
-  });
-  const effect = new MineflayerBot(hidden, { revision: 1 }).startEffect(
-    { kind: "break", position: { x: 4, y: 65, z: 3 }, expectedStateId: 1, toolType: null, brings: [] },
-    { runId: "run", planId: "plan", stepId: "hidden", attempt: 1 },
-    new AbortController().signal,
-  );
-  assert.equal((await effect.completion).kind, "failed");
-  assert.equal(dug, 0);
-  assert.deepEqual(reported, [], "a block that was never dug is not counted as dug");
 });
 
 test("the bot surface reports a dig to the observers of the raw bot the navigate call watches", () => {

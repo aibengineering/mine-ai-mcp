@@ -6,7 +6,7 @@ import type { FamilyIndex, ItemFamily } from "../../world/item-families.js";
 
 export const EQUIP = "equip" as const;
 export const EQUIP_DESCRIPTION =
-  "Equip carried items: wear armor in its slot, hold a tool or weapon, or put a shield in the off-hand. Use source_slot from view_status to choose a particular copy by its durability or other properties. Without source_slot, keep an already-equipped matching name or choose the first carried match. Each item's destination is inferred from what the item is (armor piece, shield, elytra...) unless given. Reports every equipment slot afterwards. Does not craft, fetch, or move.";
+  "Equip carried items: wear armor in its slot, hold a tool or weapon, or put a shield in the off-hand. Give items or best: true. best: true wears the best carried armour in each slot, puts the best shield in the off-hand and holds the best melee weapon, ranked from the game's measured values (armour points, toughness, damage per second); a slot already holding its best is left alone. Use source_slot from view_status to choose a particular copy by its durability or other properties. Without source_slot, keep an already-equipped matching name or choose the first carried match. Each item's destination is inferred from what the item is (armor piece, shield, elytra...) unless given. Reports every equipment slot afterwards. Does not craft, fetch, or move.";
 
 export const EQUIPMENT_DESTINATIONS = ["hand", "off-hand", "head", "torso", "legs", "feet"] as const;
 export type EquipmentDestination = (typeof EQUIPMENT_DESTINATIONS)[number];
@@ -29,7 +29,11 @@ export const equipInputSchema = z.strictObject({
     )
     .min(1)
     .max(6)
+    .optional()
     .describe("Items to equip, in order. A full set of armor plus a weapon and shield is six."),
+  best: z.boolean().optional().describe("True to wear the best carried armour and shield, then hold the best melee weapon."),
+}).refine((value) => value.items !== undefined ? value.best === undefined : value.best === true, {
+  message: "Give items or best: true, not both.",
 });
 
 export interface EquipRequestItem {
@@ -38,12 +42,10 @@ export interface EquipRequestItem {
   readonly sourceSlot?: number;
 }
 
-export interface EquipRequest {
-  readonly items: readonly EquipRequestItem[];
-}
+export type EquipRequest = { readonly items: readonly EquipRequestItem[] } | { readonly best: true };
 
 /** The slot each worn family fills (the families of `data/item-families.json`); any other item is held. An item in two of them takes the first listed. */
-const SLOT_OF_FAMILY: ReadonlyArray<readonly [ItemFamily, EquipmentDestination]> = [
+export const SLOT_OF_FAMILY: ReadonlyArray<readonly [ItemFamily, EquipmentDestination]> = [
   ["helmet", "head"], ["head_gear", "head"],
   ["chestplate", "torso"], ["torso_gear", "torso"],
   ["leggings", "legs"], ["boots", "feet"],
@@ -58,8 +60,9 @@ export function inferEquipmentDestination(itemName: string, families: FamilyInde
 
 export function parseEquipRequest(input: unknown, families: FamilyIndex): EquipRequest {
   const value = equipInputSchema.parse(input ?? {});
+  if (value.best === true) return { best: true };
   return {
-    items: value.items.map((item) => ({
+    items: value.items!.map((item) => ({
       itemName: item.item_name,
       destination: item.destination ?? inferEquipmentDestination(item.item_name, families),
       ...(item.source_slot !== undefined && { sourceSlot: item.source_slot }),

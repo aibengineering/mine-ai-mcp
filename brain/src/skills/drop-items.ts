@@ -1,11 +1,11 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
+import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
-import { bestTool, junkHint, junkStacks, KEPT_KINDS, kindOf } from "../inventory-room.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { bestTool, CHEST_REACH, heldKinds, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-
-/** The player inventory's main slots (hotbar included). */
-const INVENTORY_SLOTS = 36;
 
 /**
  * Frees a slot for a craft or a smelt from the carried items neither its own work nor the objective needs (the same
@@ -42,7 +42,7 @@ function reallyDropped(result: Readonly<Record<string, unknown>> | undefined): {
  * The last tool of a class, the last bed and the last boat stay in the inventory: one is kept, the best carried (`bestTool`)
  * (live 2026-10-10 run 8: Ayla dropped her stone pickaxe, axe, shovel, boat and bed; Yuki her axe while crafting one).
  */
-function keepLastOfKind(entries: readonly { item: string; count?: number }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number }[]; kept: string[] } {
+export function keepLastOfKind(entries: readonly { item: string; count?: number }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number }[]; kept: string[] } {
   const carried = (item: string) => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
   const result = entries.map((entry) => ({ ...entry }));
   const kept: string[] = [];
@@ -60,27 +60,48 @@ function keepLastOfKind(entries: readonly { item: string; count?: number }[], in
   return { entries: result.filter((entry) => entry.count !== 0), kept };
 }
 
-/** How far a remembered own chest may be for a drop to walk to it instead of burying. */
-const CHEST_REACH = 32;
-
 /**
  * Deposits what a drop gives up into the nearest own chest (one she placed, or one in her own protected region) in the
  * dimension she is in, within {@link CHEST_REACH} blocks, that has a slot free or was never opened (`use_container`: it
- * walks there itself). Null when there is none or the deposit did not succeed: the items are then buried as ever (run 15
- * N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19 #8: a village chest, the Nether).
+ * walks there itself). Only the kinds the chests in that read do not hold a full stack of ({@link heldKinds}, summed over all
+ * of them, a full chest too) are taken: the rest comes back as `rest`, for the burial (owner 2026-12-12: a home must not fill
+ * with cobblestone). `"stopped"` on an abort; null when there is no chest, nothing to store or the deposit did not succeed:
+ * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
+ * #8: a village chest, the Nether).
  */
-async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<SkillResult | null> {
+async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<{ head: string; room: string; rest: { item: string; count?: number }[] } | "stopped" | null> {
   if (context.self === undefined) return null;
-  const chest = (await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => [])).find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
+  const chests = await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => []);
+  const chest = chests.find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
   if (chest === undefined) return null;
+  const held = heldKinds(chests);
   const carried = (item: string) => before.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-  const items = entries.map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carried(entry.item), carried(entry.item)) })).filter((entry) => entry.count > 0);
+  const items = entries.filter((entry) => !held.has(entry.item)).map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carried(entry.item), carried(entry.item)) })).filter((entry) => entry.count > 0);
   if (items.length === 0) return null;
   const outcome = await context.body.act("use_container", { operation: "deposit", x: chest.x, y: chest.y, z: chest.z, items }, why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
+  if (context.signal.aborted) return "stopped";
   if (outcome.status !== "succeeded") return null;
   const free = Math.max(0, INVENTORY_SLOTS - (await context.runtime.status()).inventory.length);
-  return { status: "done", detail: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} in your chest at ${chest.x} ${chest.y} ${chest.z}; ${free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`}` };
+  return {
+    head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} in your chest at ${chest.x} ${chest.y} ${chest.z}`,
+    room: free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`,
+    rest: entries.filter((entry) => held.has(entry.item) && carried(entry.item) > 0),
+  };
+}
+
+/**
+ * What the refusal of a drop says about storing: the home's distance from the bot and whether a chest in its box (or a carried
+ * container) can take items. The chests are read at the home's door, not near the bot (`storeInChest` reads near the bot). Null
+ * with no home, no name to read chests under, the home in another dimension, or a read of the chests that failed.
+ */
+async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Promise<StoreHint | null> {
+  const home = context.home?.() ?? null;
+  if (home === null || context.self === undefined || !sameDimension(before.dimension, home.dimension)) return null;
+  // A read that fails says nothing of the chests: today's text, as the step runner's (no read yet is no hint there too).
+  const chests = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => null);
+  if (chests === null) return null;
+  const { room, held, chests: inside } = homeChestRoom(home, chests);
+  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held, ...(context.noFreeCellKept?.(chests) === true && { noFreeCell: { chests: inside } }) });
 }
 
 /**
@@ -104,9 +125,19 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
     return false;
   });
   // What may go instead is said with the refusal, or the same drop came back (run 11: up to 7 times in a row).
-  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${needed.size === 0 ? "" : `; ${junkHint(before, needed)}`}` };
+  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${needed.size === 0 ? "" : `; ${junkHint(before, needed, await storeHintAtHome(context, before))}`}` };
   const stored = await storeInChest(context, entries, before, why);
-  if (stored !== null) return stored;
+  if (stored === "stopped") return { status: "stopped" };
+  if (stored === null) return bury(context, entries, kept, why);
+  // A kind a chest already holds a full stack of is buried (the deposit above took the others): one detail for both.
+  if (stored.rest.length === 0) return { status: "done", detail: `${stored.head}; ${stored.room}` };
+  const buried = await bury(context, stored.rest, kept, why);
+  if (buried.status === "stopped") return buried;
+  return { status: "done", detail: buried.status === "done" ? `${stored.head}; ${buried.detail}` : `${stored.head}; could not bury ${stored.rest.map((entry) => entry.item).join(", ")}: ${buried.detail}` };
+}
+
+/** Buries `entries` as drop_item's own burial (or puts them on the ground where no pit is possible); `kept` is what the step spared, said with the result. */
+async function bury(context: SkillContext, entries: readonly { item: string; count?: number }[], kept: readonly string[], why: string): Promise<SkillResult> {
   const items = entries.map((entry) => ({ item_name: entry.item, ...(entry.count !== undefined && { count: entry.count }) }));
   const act = (input: Record<string, unknown>) => context.body.act("drop_item", { items, allow_equipped: true, ...input }, why, { signal: context.signal });
   // Buried, not tossed at her feet: a toss lands within a block or two, and she picked most of it up again

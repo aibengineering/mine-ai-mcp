@@ -1,5 +1,5 @@
 import { Vec3 } from "vec3";
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { placeSolidBlockInto } from "../../../world/placement.js";
 import { blastBarrierScope } from "../../control/combat/scopes/blast-barrier.js";
 import { blastBarrierMaterial } from "../../positioning/combat/blast-barrier.js";
@@ -32,7 +32,7 @@ export class BlastDefence {
   async brace(): Promise<null> {
     await this.scene.execution.run("guard", async () => {
       await this.protect();
-      await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal);
+      await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
     });
     return null;
   }

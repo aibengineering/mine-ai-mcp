@@ -3,15 +3,65 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Item } from "prismarine-item";
 import { MemoryWorld } from "../../../navigation/world/memory-world.js";
-import { type FakeClock, createFakeBot, flush } from "../../../test-support/fake-bot/index.js";
+import { type FakeClock, createFakeBot, createFakeClock, listenersAddedSince, flush } from "../../../test-support/fake-bot/index.js";
 import { EndermanFight } from "./enderman.js";
 import type { FightScene } from "./scene.js";
 import type { FightMovement } from "./movement.js";
 import { FightWeapons } from "./weapons.js";
 import { selectMeleeLoadout } from "../../weapons/equipment.js";
 import { familyIndexOf } from "../../../world/item-families.js";
+import { gearDataFor } from "../../../world/gear-rank.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { Budgets } from "../../state/budgets.js";
+import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
+import { serverTickPace } from "../../../world/server-tick-pace.js";
+import { swingReadiness } from "../../weapons/swing-readiness.js";
+
+for (const rate of [20, 10]) test(`a diamond axe's full swings are 20 server ticks apart at ${rate} tps`, async () => {
+  const { bot, clock, server } = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
+    carried: { diamond_axe: 1 },
+    entities: { 7: { name: "zombie", position: new Vec3(0.5, 64, 2.5) } },
+  });
+  using _timers = clock.install();
+  using _pace = serverTickPace(bot);
+  using _readiness = swingReadiness(bot);
+  await clock.advance(4_000);
+  const scene = {
+    bot, target: bot.entities[7]!, policy: DEFAULT_SURVIVAL_POLICY,
+    signal: new AbortController().signal, movement: "pursue", position: { plan: null },
+    perception: { read: () => [], resolvedIds: new Set(), attackerIds: new Set() },
+    dead: new Set(), attacks: 0, stylesUsed: new Set(), weaponsUsed: new Set(),
+    settled: () => false,
+  } as unknown as FightScene;
+  const added = listenersAddedSince(bot);
+  const interruptions = { recoverFooting: async () => {}, returnToCover: () => false };
+  const weapons = new FightWeapons(scene, interruptions);
+  const loadout = weapons.currentLoadout();
+  assert.equal(loadout.kind, "melee");
+  if (loadout.kind !== "melee") throw new Error("the axe must select melee");
+  const started = server.gameTime;
+  assert.equal(weapons.strike(scene.target, loadout), true);
+  await clock.advance(19 * 1_000 / rate);
+  assert.equal(server.gameTime - started, 19);
+  assert.equal(weapons.strike(scene.target, loadout), false);
+  await clock.advance(1_000 / rate);
+  assert.equal(server.gameTime - started, 20);
+  scene.target.position.set(0.5, 64, 2.5);
+  assert.equal(weapons.strike(scene.target, loadout), true);
+  await clock.advance(100);
+  const healthKey = bot.registry.entitiesByName.zombie!.metadataKeys!.indexOf("health");
+  assert.equal(scene.target.metadata[healthKey], 2, "two full axe hits cost 9 health each");
+  const next = new FightWeapons(scene, interruptions);
+  assert.equal(next.strike(scene.target, loadout), false, "the next engagement retains the connection's recovery");
+  scene.target.position.set(0.5, 64, 2.5);
+  await clock.advance(20 * 1_000 / rate - 100);
+  assert.equal(next.strike(scene.target, loadout), true);
+  await clock.advance(10_000);
+  assert.equal(scene.target.isValid, false, "the next engagement finishes the target");
+  assert.equal(added("physicsTick"), 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
 
 /** Run `action` while the clock turns one physics tick at a time, until it settles; its outcome is returned as it came. */
 async function drive<T>(clock: FakeClock, action: Promise<T>): Promise<T> {
@@ -107,7 +157,7 @@ test("a shielded lure lands ready shared strikes before returning home without w
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() }, reportDecision: () => {},
   } as unknown as FightScene;
   const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });
-  const loadout = selectMeleeLoadout(familyIndexOf(bot), bot.inventory.items());
+  const loadout = selectMeleeLoadout(familyIndexOf(bot), bot.inventory.items(), gearDataFor(bot.version));
   await bot.equip(loadout.weapon!, "hand");
   Reflect.set(weapons, "currentLoadout", () => loadout);
   // The lure starts with a readied guard, as its admission normally establishes.

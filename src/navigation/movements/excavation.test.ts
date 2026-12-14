@@ -10,6 +10,8 @@ import { obstaclesOf, worldViewRaycaster } from "../world/line-of-sight.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition, Position3 } from "../world/world.js";
 import { createMovementPolicy } from "./policy.js";
+import { blockClass, observeMineflayerBlock } from "../mineflayer/world.js";
+import { createFakeBot } from "../../test-support/fake-bot/index.js";
 
 function excavationWorld() {
   const world = flatWorld();
@@ -44,6 +46,13 @@ test("stationary mining does not wake a suspended gravel floor beneath its stanc
   world.load({ x: 1, y: 61, z: 0 }, { stateId: 0 });
   assert.match(refusal(prepare(world, target, { standing: { x: 0.85, y: 63, z: 0.5 } })), /no observed stable support/);
   assert.equal(prepare(world, target, { standing: { x: 0.7, y: 63, z: 0.5 } }).kind, "prepared");
+  const { bot } = createFakeBot();
+  const redSand = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.red_sand!.defaultState, 0));
+  world.load({ x: 0, y: 62, z: 0 }, redSand);
+  world.load({ x: 0, y: 61, z: 0 }, { stateId: 0 });
+  assert.match(refusal(prepare(world, target)), /no observed stable support/);
+  world.load({ x: 0, y: 61, z: 0 }, { stateId: 1 });
+  assert.equal(prepare(world, target).kind, "prepared");
 });
 
 /** Prepare the excavation of one cell, at the shipped prices unless the fixture names others. */
@@ -104,8 +113,11 @@ test("a passable diggable target contributes a real priced break", () => {
 test("collection and traversal charge each dig of the same falling column exactly once", () => {
   const world = excavationWorld();
   const target = { x: 1, y: 63, z: 0 };
+  const { bot } = createFakeBot();
+  const redSand = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.red_sand!.defaultState, 0));
   world.load(target, { stateId: 1 });
-  for (const y of [64, 65]) world.load({ x: 1, y, z: 0 }, { stateId: 2, traits: { falling: true } });
+  for (const y of [64, 65]) world.load({ x: 1, y, z: 0 }, redSand);
+  assert.deepEqual(prepared(prepare(world, target)).digs.map((dig) => dig.position.y), [65, 64, 63]);
   const policy = createMovementPolicy({
     allowSprinting: false,
     evaluateBreak: () => ({

@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-cancel-during-reflex
+tags: [regression]
+description: >-
+  The request is cancelled while the hostile reflex holds the body. The claim settles on its own, the request never resumes and
+  crafts nothing, and a later craft_item makes four stairs.
+world:
+  difficulty: normal
+  time: midnight # a zombie with no helmet burns in daylight
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 12 }
+      - { item: iron_sword, count: 1 }
+    op: true # the contact is summoned by command
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: cancel-during-reflex }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 4 }
+    - { kind: survive, who: Actor, seconds: 1 }

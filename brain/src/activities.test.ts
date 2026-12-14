@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
-import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, type ActionTime, type ActivityFacts } from "./activities.ts";
+import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, OWN_PURPOSE, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
 
 // Fixture tags, so the rule is tested rather than the names: a log is whatever the game files under `logs`.
 const facts: ActivityFacts = {
@@ -45,9 +45,24 @@ test("each skill has its activity, hunting by the mob's category, errands none",
     { skill: "give_item", player: "Tom", item: "bread", count: 1 },
     { skill: "drop_item", item: "dirt" },
     { skill: "protect_area", radius: 8, label: "farm" },
-    { skill: "eat", food: "bread" },
-    { skill: "dig_shelter" },
+    { skill: "release_area", area: 1 },
+    { skill: "combat_stance", stance: "balanced" },
+    { skill: "recover_items" },
   ] satisfies Step[]) assert.equal(activityOf(step, [], facts), null, step.skill);
+  assert.deepEqual(SKILL_ACTIVITIES.combat_stance, []);  assert.deepEqual(activityTimes({ skill: "combat_stance", stance: "balanced" }, [], facts, 0, 3_000), []);
+});
+
+test("eating and equipping count as caring; sleep and sheltering count separately", () => {
+  for (const step of [{ skill: "eat", food: "bread" }, { skill: "equip", item: "bread" }, { skill: "light_zone", zone: "interior" }] satisfies Step[]) {
+    assert.equal(activityOf(step, [], facts), "caring", step.skill);
+  }
+  const eat: Step = { skill: "eat", food: "bread" };
+  assert.deepEqual(activityTimes(eat, [], facts, 0, 3000), [{ activity: "caring", ms: 3000 }]);
+  assert.deepEqual(activityTimes(eat, [timed("navigate", {}, 1000)], facts, 0, 3000), [{ activity: "caring", ms: 2000 }, { activity: "travelling", ms: 1000 }]);
+  for (const step of [{ skill: "sleep" }, { skill: "dig_shelter" }, { skill: "dig_shelter", minutes: 5 }] satisfies Step[]) {
+    assert.equal(activityOf(step, [], facts), "sheltering", step.skill);
+  }
+  assert.deepEqual(activityTimes({ skill: "dig_shelter" }, [timed("navigate", {}, 1000)], facts, 0, 3000), [{ activity: "sheltering", ms: 2000 }, { activity: "travelling", ms: 1000 }]);
 });
 
 test("get_items is the activity it spent most time on, walking aside", () => {
@@ -67,6 +82,11 @@ test("get_items is the activity it spent most time on, walking aside", () => {
 });
 
 test("activities read as words in the prompts", () => {
+  assert.equal(parseActivity("sheltering"), "sheltering");
+  assert.deepEqual(OWN_PURPOSE, new Set(["caring", "sheltering"]));
+  assert.equal(parseActivity("caring"), "caring");
+  assert.equal(parseActivity("Caring"), "caring");
+  assert.equal(describeActivity("caring"), "caring");
   assert.equal(describeActivity("mob_combat"), "fighting monsters");
   assert.equal(describeActivity("pvp"), "fighting players");
   assert.equal(describeActivity("farming"), "farming");

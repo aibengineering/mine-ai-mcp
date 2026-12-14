@@ -49,6 +49,8 @@ export interface HousePlan {
   readonly materials: Materials;
   /** The remembered stairs and slabs of substituted roles; absent in legacy notes, which use full blocks. */
   readonly shapes: Variants;
+  /** The roles built as plain full blocks with no shape, even with the style's own block (a house from a list of blocks); empty for any other. */
+  readonly plainRoles: readonly BlockRole[];
   readonly cells: readonly WorldCell[];
   readonly bill: readonly MaterialCount[];
   readonly batches: readonly (readonly WorldCell[])[];
@@ -73,14 +75,16 @@ export type Materials = Partial<Record<BlockRole, string>>;
  * cobblestone pillars asked an axis cobblestone has, so the audit never saw them right). A role named with the style's
  * own block is the style's.
  */
-export function planHouse(style: Style, size: HouseSize, site: Site, materials: Materials = {}, shapes: Variants = {}): HousePlan {
+export function planHouse(style: Style, size: HouseSize, site: Site, materials: Materials = {}, shapes: Variants = {}, plainRoles: readonly BlockRole[] = []): HousePlan {
   const other = Object.fromEntries(Object.entries(materials).filter(([role, block]) => style.palette[role as BlockRole] !== block)) as Materials;
-  const remembered = Object.fromEntries(Object.entries(shapes).filter(([role, variants]) => other[role as BlockRole] !== undefined && Object.keys(variants).length > 0));
-  const variants = { ...Object.fromEntries(Object.entries(style.variants ?? {}).filter(([role]) => other[role as BlockRole] === undefined)), ...remembered };
+  // A plain role is full blocks with no stairs, slab or axis, even with the style's own block.
+  const shapeless = (role: BlockRole) => other[role] !== undefined || plainRoles.includes(role);
+  const remembered = Object.fromEntries(Object.entries(shapes).filter(([role, variants]) => other[role as BlockRole] !== undefined && !plainRoles.includes(role as BlockRole) && Object.keys(variants).length > 0));
+  const variants = { ...Object.fromEntries(Object.entries(style.variants ?? {}).filter(([role]) => !shapeless(role as BlockRole))), ...remembered };
   const blueprint = house({ ...HOUSE_SIZES[size], ...style.house });
   const cells = placeBlueprint(blueprint, { ...style.palette, ...other }, site.door, site.facing, variants)
-    .map((cell) => cell.axis === undefined || other[cell.role as BlockRole] === undefined ? cell : (({ axis: _axis, ...rest }) => rest)(cell));
-  return { style, size, site, materials: other, shapes: remembered, cells, bill: billOfMaterials(cells), batches: buildBatches(cells), sign: placeSign(blueprint, site.door, site.facing), roofTop: roofTop(cells) };
+    .map((cell) => cell.axis === undefined || !shapeless(cell.role as BlockRole) ? cell : (({ axis: _axis, ...rest }) => rest)(cell));
+  return { style, size, site, materials: other, shapes: remembered, plainRoles, cells, bill: billOfMaterials(cells), batches: buildBatches(cells), sign: placeSign(blueprint, site.door, site.facing), roofTop: roofTop(cells) };
 }
 
 /** The spot above the highest roof block nearest the middle of the top row (the ridge centre of a gable roof). */

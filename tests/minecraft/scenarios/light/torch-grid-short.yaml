@@ -1,0 +1,62 @@
+template: ../../templates/flat-single-action.yaml
+name: torch-grid-short
+tags: [acceptance]
+description: >-
+  Plan 2026-12-11-l6-light-at-home, Task 2: the torch grid of torch-grid, but the actor carries three torches for five
+  cells. The build cannot finish: it reports failed (a partial build is not a status of build_structure), names the
+  missing torches as short of 2 torch, and places the three it can.
+  Asserted: status failed, the message short of 2 torch, and at least 3 of the 5 cells reading torch (any of the ten
+  triples of cells; the actor carries 3 torches, so at least 3 is exactly 3, whichever route the build takes).
+  Setup that fails: a torch count other than 3 changes the message or leaves fewer than 3 cells torch (red by
+  errorContains or by the goal).
+  Not asserted: which three cells land, that the torch stack is empty (no goal states a zero count), that the
+  failed result lists the two unplaced cells.
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [16, -61, 8] }
+  - fill: { block: air, from: [-8, -60, -8], to: [16, -60, 8] }
+  # Closed room: inner 3 by 3 at x -1..1, z -1..1; walls two high; doorway at x 0 on the south wall (z 2).
+  - fill: { block: stone, from: [-2, -60, -2], to: [2, -59, -2] }
+  - fill: { block: stone, from: [-2, -60, 2], to: [2, -59, 2] }
+  - fill: { block: stone, from: [-2, -60, -1], to: [-2, -59, 1] }
+  - fill: { block: stone, from: [2, -60, -1], to: [2, -59, 1] }
+  - fill: { block: air, from: [0, -60, 2], to: [0, -59, 2] }
+  - fill: { block: short_grass, from: [13, -60, 0], to: [13, -60, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: torch, count: 3 }
+
+params:
+  action: build_structure
+  expect: { status: failed, errorContains: "short of 2 torch" }
+  input:
+    blocks:
+      - { x: -1, y: -60, z: -1, block_name: torch }
+      - { x: 7, y: -60, z: -6, block_name: torch }
+      - { x: 13, y: -60, z: -6, block_name: torch }
+      - { x: 7, y: -60, z: 0, block_name: torch }
+      - { x: 13, y: -60, z: 0, block_name: torch }
+    remove_wrong_blocks: false
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    # The actor carries exactly 3 torches, so 3 cells reading torch means all 3 were placed (the DSL has no count goal,
+    # hence any of the ten triples of the five cells).
+    - kind: any
+      goals:
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [7, -60, -6], [13, -60, -6]] }
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [7, -60, -6], [7, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [7, -60, -6], [13, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [13, -60, -6], [7, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [13, -60, -6], [13, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[-1, -60, -1], [7, -60, 0], [13, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[7, -60, -6], [13, -60, -6], [7, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[7, -60, -6], [13, -60, -6], [13, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[7, -60, -6], [7, -60, 0], [13, -60, 0]] }
+      - { kind: blocksAt, block: torch, positions: [[13, -60, -6], [7, -60, 0], [13, -60, 0]] }

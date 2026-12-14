@@ -15,6 +15,7 @@ import { declareProductiveProgress } from "../../../tests/minecraft/drivers/prod
 const position = z.tuple([z.number().int(), z.number().int(), z.number().int()]);
 const damageEventSchema = z.object({ entityId: z.number(), sourceCauseId: z.number(), sourceDirectId: z.number() });
 const paramsSchema = z.strictObject({
+  allow_below_margin: z.boolean().default(false),
   approach: position,
   collection: z.strictObject({ drops: z.number().int().positive(), minimumDropsPerMinute: z.number().positive() }).optional(),
 });
@@ -135,7 +136,7 @@ async function travelExpedition(options: { context: MineAiScenarioContext; param
   const requested = params.collection?.drops ?? 1;
   state.collecting = true;
   const hunting = outward.result.status === "succeeded"
-    ? await call("collect_mob_drop", { mob_name: "enderman", drop_name: "ender_pearl", count: requested }) : null;
+    ? await call("collect_mob_drop", { mob_name: "enderman", drop_name: "ender_pearl", count: requested, allow_below_margin: params.allow_below_margin }) : null;
   if (wave.error) throw wave.error;
   state.collecting = false;
   const returning = await call("navigate", { x: home.x, y: home.y, z: home.z, range: 1 });

@@ -12,27 +12,39 @@ export interface Weighed<T> {
   readonly kept: readonly T[];
   readonly passedOver: readonly T[];
   readonly unread: number;
+  /** Blocks the caller's admission refused: no target of this scan. */
+  readonly refused: readonly T[];
 }
 
-/** Rank available targets while leaving the route its near-equal choices. */
+/**
+ * Rank available targets while leaving the route its near-equal choices. A caller's admission refuses by distance
+ * before any cost is read; with nothing scored, every admitted block is kept.
+ */
 export function weighTargets<T extends { readonly position: BlockPosition }>(
   blocks: readonly T[], feet: Vec3, cost: (position: BlockPosition) => number | null,
+  admits?: (position: BlockPosition, distance: number) => boolean,
 ): Weighed<T> {
   const weighed: { target: T; score: number }[] = [];
+  const admitted: T[] = [];
+  const refused: T[] = [];
   let unread = 0;
   for (const target of blocks) {
+    const { x, y, z } = target.position;
+    const distance = feet.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5));
+    if (admits && !admits(target.position, distance)) { refused.push(target); continue; }
+    admitted.push(target);
     const extra = cost(target.position);
     if (extra === null) { unread += 1; continue; }
-    const { x, y, z } = target.position;
-    weighed.push({ target, score: feet.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) + extra });
+    weighed.push({ target, score: distance + extra });
   }
-  if (weighed.length === 0) return { kept: blocks, passedOver: [], unread };
+  if (weighed.length === 0) return { kept: admitted, passedOver: [], unread, refused };
   weighed.sort((left, right) => left.score - right.score);
   const cutoff = weighed[0]!.score + WEIGHED_SLACK;
   return {
     kept: weighed.filter(({ score }) => score <= cutoff).map(({ target }) => target),
     passedOver: weighed.filter(({ score }) => score > cutoff).map(({ target }) => target),
     unread,
+    refused,
   };
 }
 
@@ -40,15 +52,15 @@ export function weighTargets<T extends { readonly position: BlockPosition }>(
 export function scanTargets(
   blocks: readonly MineBlockTarget[], drops: readonly MineDropTarget[], feet: Vec3,
   targetCost: MineRequest["targetCost"], limit: number,
-): Pick<MineScan, "targets" | "candidates" | "passedOver"> {
+): Pick<MineScan, "targets" | "candidates" | "passedOver" | "refused"> {
   const distance = (target: MineTarget) => feet.distanceSquared(new Vec3(target.position.x, target.position.y, target.position.z));
   if (targetCost) {
-    const weighed = weighTargets(blocks, feet, (position) => targetCost.cost(position));
+    const weighed = weighTargets(blocks, feet, (position) => targetCost.cost(position), targetCost.admits?.bind(targetCost));
     return { targets: [...drops.slice().sort((a, b) => distance(a) - distance(b)), ...weighed.kept].slice(0, limit),
-      candidates: blocks, passedOver: weighed.passedOver };
+      candidates: blocks, passedOver: weighed.passedOver, refused: weighed.refused };
   }
   return { targets: [...drops, ...blocks].sort((a, b) => distance(a) - distance(b)).slice(0, limit),
-    candidates: blocks, passedOver: [] };
+    candidates: blocks, passedOver: [], refused: [] };
 }
 
 export interface PassedOverNearest extends BlockPosition { readonly distance: number }

@@ -1,0 +1,67 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-cost-night
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 2: the price of a dark cell and the search's start coefficient), night
+  (time set midnight). Open ground, no roof. A stone ridge (x 5..35, z -8..-2, ten high) splits the way from the Actor
+  (x 0) to the goal (x 40): the south way is the straight 40 cells, with no light but a few cells near each end; the
+  north way round the ridge is about a fifth longer and runs beside seven torches (x 2..38, z -10), block light above 0
+  on every cell. At night every cell with no block light is dark, whatever its sky light. Before the price the south way
+  is cheaper, after it the north way (the lit one): red before, green after. The ridge is ten high so that no torch's
+  light reaches the south way over it. Asserted first (S6): the hour, the cells, 20 or more dark cells on the south line
+  and block light above 0 on the north way's cells.
+reset:
+  - "fill -16 -60 -16 50 -40 16 air"
+setup:
+  - "difficulty peaceful"
+  - "time set midnight"
+geometry:
+  - fill: { block: stone, from: [5, -60, -8], to: [35, -51, -2] }
+  - fill: { block: torch, from: [2, -60, -10], to: [2, -60, -10] }
+  - fill: { block: torch, from: [8, -60, -10], to: [8, -60, -10] }
+  - fill: { block: torch, from: [14, -60, -10], to: [14, -60, -10] }
+  - fill: { block: torch, from: [20, -60, -10], to: [20, -60, -10] }
+  - fill: { block: torch, from: [26, -60, -10], to: [26, -60, -10] }
+  - fill: { block: torch, from: [32, -60, -10], to: [32, -60, -10] }
+  - fill: { block: torch, from: [38, -60, -10], to: [38, -60, -10] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dark-cost-night.ts]
+params:
+  hour: night
+  start: [0, -60, 0]
+  air: [[0, -60, 0], [20, -60, 0], [20, -60, -9], [40, -60, 0]]
+  solid: [[20, -60, -5], [20, -51, -5], [5, -60, -8], [35, -60, -2], [40, -61, 0]]
+  light:
+    - { at: [20, -60, 0], block: 0 }
+    - { at: [3, -60, -6], blockMin: 1 }
+    - { at: [12, -60, -9], blockMin: 1 }
+    - { at: [20, -60, -9], blockMin: 1 }
+    - { at: [28, -60, -9], blockMin: 1 }
+    - { at: [37, -60, -6], blockMin: 1 }
+  darkRun: { from: [0, -60, 0], to: [40, -60, 0], atLeast: 20, rule: night }
+  ways:
+    unlit:
+      - { from: [10, -60, -1], to: [30, -59, 200] }
+    lit:
+      - { from: [10, -60, -200], to: [30, -59, -9] }
+  # The model's cheapest walk (ticks: 4 a block, times 1.41 on a diagonal, 4 more for a cell with no block light at night): the straight south way is 160 before the price and 271 after it
+  # (28 of its 40 cells are dark); the north way beside the torches is 213 (33 % longer than the south way before the price) in both.
+  costs:
+    lit-after-price:
+      before: { unlit: 160, lit: 213 }
+      after: { unlit: 271, lit: 213 }
+  settleTicks: 200
+  legs:
+    - name: lit-after-price
+      call: { action: navigate, input: { x: 40, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: lit, wayBefore: unlit, endWithin: { at: [40, -60, 0], radius: 2 } }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

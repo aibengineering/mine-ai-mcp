@@ -1,7 +1,10 @@
 import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
+import { readCriticalHealth } from "../../survival/state/combat-policy.js";
+import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
 import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
+import { createDarkStepPrice } from "./dark-step-price.js";
 /**
  * The production movement policy: what the bot may dig, place, or step on,
  * and what each costs, answered with Mineflayer's own knowledge of blocks,
@@ -16,10 +19,11 @@ import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import type { Bot } from "mineflayer";
 import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
-import { enchantmentsOf } from "../../world/enchantments.js";
+import { selectHarvestTool, toolSelection } from "./harvest-tool.js";
+export { selectHarvestTool };
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { BreakEvaluation, MovementPolicy, OwnRegionEscape, PolicyDecision, ToolSelection } from "../movements/policy.js";
-import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, type ScaffoldSelection } from "../movements/policy.js";
+import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, unharvestableRefusal, type ScaffoldSelection } from "../movements/policy.js";
 import { MAXIMUM_BUCKET_DROP, TRAIT_DAMAGING, TRAIT_LAVA } from "../world/block-geometry.js";
 export { MAXIMUM_BUCKET_DROP } from "../world/block-geometry.js";
 import { feetAtSea, isDeepOpenWater, waterAtOf, type WaterAt } from "../world/deep-water.js";
@@ -40,18 +44,21 @@ export function scaffoldBlockNames(bot: Bot): readonly string[] {
   return readNavigationPolicy(bot).scaffold_blocks;
 }
 
+/** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
+function placesStandingCube(bot: Bot, name: string): boolean {
+  const block = bot.registry.blocksByName[name];
+  if (!block) return false;
+  const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
+  return geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null;
+}
+
 /** First carried block admitted by the policy's explicit preference order. */
 export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set()) {
   const carried = bot.inventory.items();
   for (const name of scaffoldBlockNames(bot)) {
     if (protectedNames.has(name)) continue;
     const item = carried.find((candidate) => candidate.name === name);
-    if (!item) continue;
-    const block = bot.registry.blocksByName[name];
-    if (!block) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      return item;
+    if (item && placesStandingCube(bot, name)) return item;
   }
   return null;
 }
@@ -61,6 +68,17 @@ export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<stri
  * valuable (a metal or gem block), a log, a wool or a workstation is in none of them.
  */
 const FALLBACK_SCAFFOLD_TAGS = ["base_stone_overworld", "base_stone_nether", "dirt", "planks", "stone_bricks", "terracotta"] as const;
+
+/** Whether the item is common building stock a route may bridge with when no preferred scaffold is carried. */
+export function isFallbackScaffoldBlock(bot: Bot, name: string): boolean {
+  return tagsOf(name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag)) &&
+    placesStandingCube(bot, name);
+}
+
+/** Whether a route could bridge with the item, as a preferred scaffold or as fallback stock. */
+export function isRouteBuildingItem(bot: Bot, name: string): boolean {
+  return isFallbackScaffoldBlock(bot, name) || (scaffoldBlockNames(bot).includes(name) && placesStandingCube(bot, name));
+}
 
 /**
  * The carried block a route may bridge with when the bot has none of the survival
@@ -73,12 +91,7 @@ export function fallbackScaffoldItem(bot: Bot, protectedNames: ReadonlySet<strin
   let best: InventoryItem | null = null;
   for (const item of bot.inventory.items()) {
     if (protectedNames.has(item.name) || (best !== null && best.count >= item.count)) continue;
-    const block = bot.registry.blocksByName[item.name];
-    if (!block) continue;
-    if (!tagsOf(item.name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag))) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      best = item;
+    if (isFallbackScaffoldBlock(bot, item.name)) best = item;
   }
   return best;
 }
@@ -99,7 +112,6 @@ const ROUTE_PROTECTED_CROPS = [
 ] as const;
 const AVOID_BLOCKS = ["fire", "soul_fire", "lava", "bubble_column"] as const;
 
-type WorldBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type InventoryItem = ReturnType<Bot["inventory"]["items"]>[number];
 
 /** Packed cell keys read through `has` only; a `ReadonlySet<number>` is one. */
@@ -109,7 +121,7 @@ export interface CellKeys {
 
 export interface MineflayerMovementPolicyOptions {
   readonly protectedBlockNames?: readonly string[];
-  readonly protectedScaffoldNames?: readonly string[];
+  readonly protectedScaffoldNames?: readonly string[] | ReadonlySet<string>;
   readonly scaffolding?: boolean;
   /** Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`). */
   readonly scaffoldFallback?: boolean;
@@ -204,37 +216,6 @@ function liquidsOpenedInto(world: WorldView, x: number, y: number, z: number): O
 function opensOnlyIntoFlowingWater(world: WorldView, x: number, y: number, z: number): boolean {
   const opened = liquidsOpenedInto(world, x, y, z);
   return opened.length > 0 && opened.every((liquid) => liquid === "flowing");
-}
-
-function dryGroundedDigTime(bot: Bot, block: WorldBlock, item: InventoryItem | null): number {
-  return block.digTime(
-    item?.type ?? null,
-    bot.game.gameMode === "creative",
-    false,
-    false,
-    enchantmentsOf(bot, item),
-    Object.values(bot.entity.effects ?? {}),
-  );
-}
-
-/** Select the carried item that Mineflayer says breaks this block fastest. */
-export function selectHarvestTool(bot: Bot, block: WorldBlock): InventoryItem | null {
-  let best: InventoryItem | null = null;
-  let fastest = dryGroundedDigTime(bot, block, null);
-  for (const item of bot.inventory.items()) {
-    const milliseconds = dryGroundedDigTime(bot, block, item);
-    if (milliseconds >= fastest) continue;
-    fastest = milliseconds;
-    best = item;
-  }
-  return best;
-}
-
-function toolSelection(bot: Bot, block: WorldBlock, tool: InventoryItem | null): ToolSelection {
-  return {
-    itemType: tool?.type ?? null,
-    expectedTicks: Math.max(1, dryGroundedDigTime(bot, block, tool) / 50),
-  };
 }
 
 /** What breaking one block state costs with the current inventory, independent of where it sits. */
@@ -390,11 +371,8 @@ function scaffoldSelection(bot: Bot, protectedNames: ReadonlySet<string>, enable
 export const TERRAIN_BREAK_PENALTY = 25;
 
 /**
- * The fall a route takes unassisted, in blocks: three costs no health.
- *
- * Anything longer is a bucket drop, and `MAXIMUM_BUCKET_DROP` is how far one
- * of those may go. Both are quoted to the model by `view_status`, so a bot
- * with no water bucket is told why its routes stop descending at three.
+ * The ordinary unassisted fall limit, quoted by view_status. Escapes may retry
+ * a longer dry fall only after free routes fail and the live health budget admits it.
  */
 export const DEFAULT_MAXIMUM_DROP = 3;
 
@@ -440,7 +418,7 @@ export function createMineflayerMovementPolicy(
     for (let stateId = block.minStateId; stateId <= block.maxStateId; stateId += 1) avoidedStates[stateId] = 1;
   }
   const scaffolding = options.scaffolding ?? true;
-  const protectedScaffolds = new Set(options.protectedScaffoldNames ?? []);
+  const protectedScaffolds = options.protectedScaffoldNames instanceof Set ? options.protectedScaffoldNames : new Set(options.protectedScaffoldNames ?? []);
   const planner = breakPlanner(bot);
   // The refusals name no cell, so each is one shared evaluation.
   const unavailable = (reason: string): BreakEvaluation => ({
@@ -449,7 +427,6 @@ export function createMineflayerMovementPolicy(
   });
   const unloaded = unavailable("movement policy cannot break an unloaded block");
   const prohibited = unavailable("movement policy prohibits breaking this block");
-  const unharvestable = unavailable("no carried tool can harvest this block");
   const terrainBreak: PolicyDecision = {
     kind: "penalized",
     reason: "prefer a route that preserves terrain",
@@ -479,7 +456,7 @@ export function createMineflayerMovementPolicy(
     ) {
       return breakByState.remember(observation, prohibited);
     }
-    if (options.requireHarvestTool && !plan.harvestable) return breakByState.remember(observation, unharvestable);
+    if (options.requireHarvestTool && !plan.harvestable) return breakByState.remember(observation, unharvestableRefusal(plan.blockType));
     // A web is no terrain to preserve: breaking it is the only way through, priced by the best carried tool's time.
     if (observation.traits.entangling) return breakByState.remember(observation, { decision: ALLOWED_STEP, tool: plan.tool });
     return breakByState.remember(observation, { decision: terrainBreak, tool: plan.tool });
@@ -560,7 +537,7 @@ export function createMineflayerMovementPolicy(
       if (refusedAtCell(observation, position)) return prohibited;
       const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
       if (refused !== null) return { decision: refused, tool: verdict.tool };
-      if (verdict === unharvestable) return verdict;
+      if (verdict.decision.kind === "prohibited" && verdict.decision.cause === "unharvestable") return verdict;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return { decision: UNDER_WATER, tool: verdict.tool };
       // Last, and with the tool it would have used: a caller that owns the
       // target break needs to know this refusal is the flood rule rather than
@@ -588,18 +565,13 @@ export function createMineflayerMovementPolicy(
       return ALLOWED_STEP;
     },
   });
-  // Chosen when read, not when the policy is made. A run reads it once per
-  // search, so one route places one block; a route that spends a whole stack
-  // then replans onto the next carried stack. Chosen once, a bridge across a
-  // lava sea ended on the last netherrack with sixteen cobblestone unused.
-  //
-  // The straight-down dig is the model's choice, like the bucket drop: a bot
-  // that digs its own shaft can fall into a cave it cannot climb out of, so
-  // the policy may leave it only the staircase. Read live for the same reason
-  // as the others: every route of this bot, whoever built its policy, obeys
-  // the setting as it stands when the planner asks.
+  // Read scaffold stock per search, so spending one stack replans onto the next.
+  // Freezing it once stranded a lava bridge on the last netherrack with sixteen
+  // cobblestone unused. The model's digging and bucket choices likewise stay live:
+  // routes obey the policy as it stands when asked.
   return Object.freeze({
     ...policy,
+    hurtingDropNow: () => hurtingDropSnapshot(bot), darkStepPrice: createDarkStepPrice(bot),
     ...(ownRegionEscape !== undefined && { ownRegionEscape }),
     opensOnlyIntoFlowingWater: (x: number, y: number, z: number, world: WorldView) => opensOnlyIntoFlowingWater(world, x, y, z),
     get allowDownward() {
@@ -612,4 +584,10 @@ export function createMineflayerMovementPolicy(
       return scaffoldSelection(bot, protectedScaffolds, scaffolding, options.scaffoldFallback ?? false);
     },
   });
+}
+/** Read health, danger line and fall attributes together at search or takeoff. */
+function hurtingDropSnapshot(bot: Bot) {
+  const health = bot.health;
+  const criticalHealth = readCriticalHealth(bot);
+  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot) };
 }

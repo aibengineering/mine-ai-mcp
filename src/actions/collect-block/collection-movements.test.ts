@@ -125,7 +125,12 @@ test("requires a harvestable route block and disables scaffolding when requested
   assert.deepEqual(
     policy.evaluateBreak(observation(bot.registry.blocksByName.stone.defaultState), { x: 2, y: 64, z: 0 }, world)
       .decision,
-    { kind: "prohibited", reason: "no carried tool can harvest this block" },
+    {
+      kind: "prohibited",
+      reason: "no carried tool can harvest this block",
+      cause: "unharvestable",
+      blockType: bot.registry.blocksByName.stone.id,
+    },
   );
 });
 
@@ -177,4 +182,21 @@ test("only the requested interactive block state may be broken, and only at a na
   });
   assert.equal(exact.evaluateBreak(chest, { x: 4, y: 64, z: 0 }, world).decision.kind, "penalized");
   assert.equal(exact.evaluateBreak(chest, position, world).decision.kind, "prohibited");
+});
+
+test("additional interactive targets are requested only at eligible cells and still respect an exact target", () => {
+  const bot = collectionBot(true);
+  const chest = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.chest.defaultState, 0));
+  const cell = { x: 2, y: 64, z: 0 };
+  let eligible = true;
+  const additional = (stateId: number, position: { x: number; y: number; z: number }) =>
+    eligible && stateId === chest.stateId && position.x === cell.x && position.y === cell.y && position.z === cell.z;
+  const policy = collectionPolicy(bot, { isAdditionalRequestedBreak: additional });
+  assert.equal(policy.evaluateBreak(chest, cell, world).decision.kind, "penalized");
+  assert.equal(policy.evaluateBreak(chest, { ...cell, x: 3 }, world).decision.kind, "prohibited");
+  eligible = false;
+  assert.equal(policy.evaluateBreak(chest, cell, world).decision.kind, "prohibited");
+  eligible = true;
+  const exact = collectionPolicy(bot, { exactTarget: new Vec3(4, 64, 0), isAdditionalRequestedBreak: additional });
+  assert.equal(exact.evaluateBreak(chest, cell, world).decision.kind, "prohibited");
 });

@@ -1,7 +1,7 @@
 import type { CombatOutcome } from "../../control/combat/contract.js";
 import { isHostile } from "../../perception/combat/threats.js";
 import { MELEE_RANGE, permittedRangedLoadout } from "../../weapons/equipment.js";
-import { combatItemsForTarget, hasMeleeKnockbackRoom, meleeDistance } from "../../weapons/melee.js";
+import { hasMeleeKnockbackRoom, meleeDistance } from "../../weapons/melee.js";
 import type { CoverFight } from "./cover.js";
 import type { CombatTactic } from "../../policy/combat/tactics.js";
 import type { EndermanFight } from "./enderman.js";
@@ -11,6 +11,7 @@ import type { FightWeapons } from "./weapons.js";
 
 import { needsMeleeStance, prepareMeleeStance, runMeleeTurn } from "./melee-turn.js";
 import { runRangedTurn } from "./ranged-turn.js";
+import { fightItems } from "./items.js";
 /** Observe settlement, maintain protection, answer contact, then execute one attack turn. */
 export async function runFightTurn(
   scene: FightScene,
@@ -62,7 +63,7 @@ export async function runFightTurn(
   roof.refresh();
   if (
     !scene.policy.combat.melee &&
-    !permittedRangedLoadout(scene.bot, combatItemsForTarget(scene.bot, scene.target), scene.policy.combat)
+    !permittedRangedLoadout(scene.bot, fightItems(scene.bot, scene.target, scene.policy.combat), scene.policy.combat)
   ) {
     if (scene.policy.combat.shield && weapons.currentLoadout().shield) {
       await weapons.raiseGuard();

@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: long-detour-to-open-target
+tags: [regression]
+description: >-
+  A collector without a pickaxe must walk around a forty-block stone wall
+  to collect exposed gravel. A route-progress guard must allow the detour.
+reset:
+  - "kill @e[type=minecraft:item]"
+  - "fill -16 -60 -26 22 -45 26 air"
+geometry:
+  - fill: { block: stone, from: [5, -60, -20], to: [6, -53, 19] }
+  - setblock: { block: gravel, at: [11, -60, 0] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+params:
+  action: collect_block
+  input: { block_name: gravel, count: 1, max_distance: 64, scaffold: false }
+  expect: { status: succeeded }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

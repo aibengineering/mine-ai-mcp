@@ -4,6 +4,7 @@ export type {
   CombatDecision,
   CombatEngagement,
   CombatOutcome,
+  CombatPursuitControl,
   CombatStyle,
 } from "./control/combat/contract.js";
 export * from "./control/combat/controller.js";

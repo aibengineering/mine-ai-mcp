@@ -8,7 +8,7 @@ import { BREAK_OPENS_INTO_LIQUID, createMovementPolicy, type MovementPolicy } fr
 import { createMovements } from "../runtime.js";
 import type { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition } from "../world/world.js";
-import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RelaxedRulesUsed, isShutInByEscapableRefusals } from "./escape-policy.js";
+import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
 import type { NavigationCalculationFailure } from "./process-events.js";
 
 const FEET = { x: 0, y: 63, z: 0 } as const;
@@ -48,47 +48,38 @@ function rulesUsedBy(steps: readonly PlannedStep[], policy: MovementPolicy, worl
   return used.rules;
 }
 
-test("a dig down the bot's own rule forbids is the dig_straight_down rule set aside, and nothing else", () => {
-  assert.deepEqual(rulesUsedBy([step("downward", BELOW, [BELOW])], ownPolicy({ digDown: false })), [RELAXED_DIG_STRAIGHT_DOWN]);
-});
-
-test("a dig down the bot's own rule allowed anyway set nothing aside", () => {
-  assert.deepEqual(rulesUsedBy([step("downward", BELOW, [BELOW])], ownPolicy({ digDown: true })), []);
-});
-
-test("a dig down through a block that stands free in open air set nothing aside: the rule never covered it", () => {
+/** Rows of single-step routes: the rule each sets aside (none unless the bot's own policy forbids what the step does). */
+function sideOpenWorld(): MemoryWorld {
   const world = flatWorld();
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) world.load({ x: dx, y: 62, z: dz }, { stateId: 0 });
-  assert.deepEqual(rulesUsedBy([step("downward", BELOW, [BELOW])], ownPolicy({ digDown: false }), world), []);
+  return world;
+}
+
+test("a single step sets aside only the rule its own policy forbids: dig down, flowing water, or nothing", () => {
+  const cases: readonly { readonly name: string; readonly steps: readonly PlannedStep[]; readonly policy: MovementPolicy; readonly rules: readonly string[]; readonly world?: MemoryWorld }[] = [
+    { name: "dig down the bot's own rule forbids: dig_straight_down, and nothing else", steps: [step("downward", BELOW, [BELOW])], policy: ownPolicy({ digDown: false }), rules: [RELAXED_DIG_STRAIGHT_DOWN] },
+    { name: "dig down the bot's own rule allowed anyway", steps: [step("downward", BELOW, [BELOW])], policy: ownPolicy({ digDown: true }), rules: [] },
+    { name: "dig down through a block standing free in open air: the rule never covered it", steps: [step("downward", BELOW, [BELOW])], policy: ownPolicy({ digDown: false }), world: sideOpenWorld(), rules: [] },
+    { name: "a downward step that breaks nothing (a fall)", steps: [step("downward", BELOW, [])], policy: ownPolicy({ digDown: false }), rules: [] },
+    { name: "a side dig letting in flowing water only: dig_next_to_flowing_water, with no word of digging down", steps: [step("walk", BESIDE, [BESIDE])], policy: ownPolicy({ digDown: true, floods: "flowing" }), rules: [RELAXED_FLOWING_WATER] },
+    { name: "a side dig letting in a water source or lava was never let through", steps: [step("walk", BESIDE, [BESIDE])], policy: ownPolicy({ digDown: true, floods: "source" }), rules: [] },
+    { name: "a side dig the bot's policy allows anyway", steps: [step("walk", BESIDE, [BESIDE])], policy: ownPolicy({ digDown: true }), rules: [] },
+    { name: "a route that walks only, whatever the escape was allowed", steps: [step("walk", BESIDE, [])], policy: ownPolicy({ digDown: false, floods: "flowing" }), rules: [] },
+  ];
+  for (const { name, steps, policy, rules, world } of cases) assert.deepEqual(rulesUsedBy(steps, policy, world), rules, name);
 });
 
-test("a downward step that breaks nothing (a fall) set nothing aside", () => {
-  assert.deepEqual(rulesUsedBy([step("downward", BELOW, [])], ownPolicy({ digDown: false })), []);
-});
-
-test("a side dig that lets in flowing water only is the dig_next_to_flowing_water exception, with no word of digging down", () => {
-  assert.deepEqual(rulesUsedBy([step("walk", BESIDE, [BESIDE])], ownPolicy({ digDown: true, floods: "flowing" })), [RELAXED_FLOWING_WATER]);
-});
-
-test("a side dig that lets in a water source or lava was never let through: it set nothing aside", () => {
-  assert.deepEqual(rulesUsedBy([step("walk", BESIDE, [BESIDE])], ownPolicy({ digDown: true, floods: "source" })), []);
-});
-
-test("a side dig the bot's policy allows anyway set nothing aside", () => {
-  assert.deepEqual(rulesUsedBy([step("walk", BESIDE, [BESIDE])], ownPolicy({ digDown: true })), []);
-});
-
-test("a route that digs down and beside flowing water used both, listed in the rules' own order across routes", () => {
+test("a route that digs down, beside flowing water and falls used all three, listed in the rules' own order across routes", () => {
   const policy = ownPolicy({ digDown: false, floods: "flowing" });
   const used = new RelaxedRulesUsed();
   used.note([step("walk", BESIDE, [BESIDE])], policy, flatWorld());
   assert.deepEqual(used.rules, [RELAXED_FLOWING_WATER]);
+  used.note([step("drop", { x: 1, y: 57, z: 0 }, [])], policy, flatWorld());
+  assert.deepEqual(used.rules, [RELAXED_FLOWING_WATER], "committing a drop does not say it executed");
+  used.noteExecutedHurtingDrop();
+  used.noteExecutedHurtingDrop();
   used.note([step("downward", BELOW, [BELOW])], policy, flatWorld());
-  assert.deepEqual(used.rules, [RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER]);
-});
-
-test("a route that walks only used nothing, whatever the escape was allowed", () => {
-  assert.deepEqual(rulesUsedBy([step("walk", BESIDE, [])], ownPolicy({ digDown: false, floods: "flowing" })), []);
+  assert.deepEqual(used.rules, [RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE]);
 });
 
 // ── Spreading lava around the start (plan p4-06b T7, spec D5) ───────────────────────────────────────────────────
@@ -117,6 +108,13 @@ test("a start shut in only by digging off is no escape case", () => {
     closest: { position: { x: 0, y: -55, z: -1 }, heuristic: 1, routeCost: 10, basis: "best_heuristic_search_node" as const } };
   const policy = createMovementPolicy({ allowDigging: false, allowDownward: false });
   assert.equal(isShutInByEscapableRefusals(failure, failureAScene(), policy, FAILURE_A_START), false);
+});
+
+test("an escape leg walks at the old prices: the relaxed policy carries no dark price (plan 2026-12-11-l5-death-trips-a2 Task 2)", () => {
+  const { bot } = createFakeBot();
+  const own = createMovements(bot);
+  assert.equal(typeof own.darkStepPrice, "function", "the bot's own policy prices the dark");
+  assert.equal(relaxedForEscape(own).darkStepPrice, undefined);
 });
 
 test("no lava near the start: nothing to relax, so no escape search is started", () => {

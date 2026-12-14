@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { type FakeHarness, createFakeBot } from "../../test-support/fake-bot/index.js";
+import classes from "../../world/data/block-classes/1.21.4.json" with { type: "json" };
 
 const { bot: registryBot } = createFakeBot();
 const registry = registryBot.registry;
@@ -36,6 +37,13 @@ const realBlock = (name: string, properties?: Record<string, string | number | b
   properties === undefined
     ? Block.fromStateId(registry.blocksByName[name]!.defaultState!, 0)
     : Block.fromProperties(registry.blocksByName[name]!.id, properties as Record<string, string | number>, 0);
+
+test("default-state falling traits match the measured class, including blocks that break", () => {
+  const falling = Object.keys(registry.blocksByName).filter((name) => observeMineflayerBlock(realBlock(name)).traits.falling).sort();
+  assert.deepEqual(falling, classes.falling);
+  for (const name of ["red_sand", "suspicious_sand"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.falling, true, name);
+  for (const name of ["dirt", "white_concrete"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.falling, false, name);
+});
 
 test("both growing and terminal Nether vine blocks are climbable", () => {
   for (const name of ["weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant"]) {
@@ -150,4 +158,44 @@ test("a kelp block is water the body swims in; air and a cell not loaded are not
   assert.equal(isSwimWater(realBlock("kelp")), true);
   assert.equal(isSwimWater(realBlock("air")), false);
   assert.equal(isSwimWater(null), false);
+});
+
+/** The interactive names the list `INTERACTIVE` in `world.ts` holds; the other interactive blocks come from the game's tags. */
+const LISTED_INTERACTIVE = new Set([
+  "chest", "trapped_chest", "ender_chest", "barrel", "furnace", "blast_furnace", "smoker", "crafting_table",
+  "enchanting_table", "anvil", "brewing_stand", "beacon", "hopper", "dropper", "dispenser", "lectern", "loom",
+  "grindstone", "smithing_table", "cartography_table", "stonecutter", "note_note", "jukebox", "respawn_anchor", "bell",
+]);
+
+test("the interactive blocks outside the listed names are the bed, sign, button, shulker box, door and fence gate tags' blocks", () => {
+  const interactiveByTag = Object.keys(registry.blocksByName).filter(
+    (name) => !LISTED_INTERACTIVE.has(name) && observeMineflayerBlock(realBlock(name)).traits.interactive,
+  );
+  assert.equal(interactiveByTag.length, 127);
+});
+
+test("beds, signs, buttons, shulker boxes, doors and fence gates are interactive; iron doors are neither openable nor interactive", () => {
+  for (const name of ["red_bed", "oak_wall_hanging_sign", "stone_button", "shulker_box", "oak_door", "copper_door", "oak_fence_gate"]) {
+    const traits = observeMineflayerBlock(realBlock(name)).traits;
+    assert.equal(traits.interactive, true, name);
+  }
+  for (const name of ["oak_door", "copper_door", "oak_fence_gate"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.openable, true, name);
+  const iron = observeMineflayerBlock(realBlock("iron_door")).traits;
+  assert.equal(iron.openable, false);
+  assert.equal(iron.interactive, false);
+});
+
+test("a bottom slab and a stair cannot be taken off from; a top or double slab and a full block can", () => {
+  for (const [name, properties] of [
+    ["oak_slab", { type: "bottom" }],
+    ["petrified_oak_slab", { type: "bottom" }],
+    ["smooth_stone_slab", { type: "bottom" }],
+    ["oak_stairs", undefined],
+  ] as const) {
+    assert.equal(observeMineflayerBlock(realBlock(name, properties)).traits.parkourTakeoff, "prohibited", name);
+  }
+  for (const properties of [{ type: "top" }, { type: "double" }] as const) {
+    assert.equal(observeMineflayerBlock(realBlock("oak_slab", properties)).traits.parkourTakeoff, "normal", properties.type);
+  }
+  assert.equal(observeMineflayerBlock(realBlock("stone")).traits.parkourTakeoff, "normal");
 });

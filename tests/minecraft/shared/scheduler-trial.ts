@@ -102,8 +102,10 @@ export async function runAdmittedTrial(env: TrialEnvironment, trial: PlacedTrial
     outcome: end.result.outcome, placement: entry.placement.kind, submissionCancelled: submission.abort.signal.aborted,
     startFailed: caught instanceof ServerStartFailed ? detail : null,
     diedBeforeSettle: diedAt !== undefined && (end.settledAt === undefined || diedAt <= end.settledAt) ? String(managed.died.reason) : null,
-    transportFailure: end.result.transportFailure ?? null, hitWallBound: end.hitWallBound, late: end.late === true,
-    harnessError: end.threw ?? (caught instanceof ServerStartFailed || caught instanceof FreshBodyRefused || caught instanceof ShiftRefused ? null : detail),
+    transportFailure: end.result.transportFailure ?? null, clientTransportFailure: end.result.clientTransportFailure ?? null,
+    hitWallBound: end.hitWallBound, late: end.late === true,
+    // A cleanup fault the trial now keeps on its result was a thrown bench error before: it stays one, never product detail.
+    harnessError: end.threw ?? end.result.cleanupFailure ?? (caught instanceof ServerStartFailed || caught instanceof FreshBodyRefused || caught instanceof ShiftRefused ? null : detail),
     phases: end.phases ? phasesLine(end.phases) : null, detail: end.result.error ?? end.result.goal.detail,
   });
   const blamed = blameDeadServer(managed, submission, end);
@@ -178,6 +180,11 @@ function countAndEmit(env: TrialEnvironment, trial: PlacedTrial, end: TrialEnd, 
   const infraTwice = classified.class === "infra" && infraCause?.selfMade && classified.selfMade;
   if (infraTwice) {
     classified = { class: "product", cause: `infra twice (${infraCause.cause}; ${classified.cause})` };
+  }
+  // A retained cleanup fault on a second infra end with no transport of its own keeps the first attempt's cause in front: cleanup detail never replaces it.
+  const secondIsTransport = end.result.clientTransportFailure != null || end.result.transportFailure != null;
+  if (classified.class === "infra" && infraCause && !infraTwice && !secondIsTransport && end.result.cleanupFailure != null) {
+    classified = { ...classified, cause: `${infraCause.cause}; then ${classified.cause}` };
   }
   const retried = classified.class === "pass" ? infraCause?.cause : undefined;
   const { result } = end;

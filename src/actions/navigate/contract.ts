@@ -22,7 +22,13 @@ export const navigateInputSchema = z
       .int()
       .optional()
       .describe(
-        "With y omitted: when the column has several standable heights (trees over the ground, caves under it), go to the one nearest this height, usually the bot's own feet, instead of refusing the target.",
+        "With y omitted: when the column has several standable heights (trees over the ground, caves under it), go to the one nearest this height, usually the bot's own feet, instead of refusing the target (with open_floor, among the open floors only).",
+      ),
+    open_floor: z
+      .boolean()
+      .default(false)
+      .describe(
+        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y. A column under the sea walks to the nearest land that has an open floor. Arrival also needs a cell that is not inside a cave, the destination itself excepted. Inside a protected region, a walk with range 1 to a column whose cell at near_y is a filled block under a room (a chest, a bed) ends beside that block on its floor, never in a doorway.",
       ),
     range: z
       .number()
@@ -56,6 +62,8 @@ export interface NavigateRequest {
   readonly z: number;
   /** With `y` null: the floor nearest this height is taken when the column has several. */
   readonly nearY?: number | null;
+  /** With `y` null and `nearY`: a cave floor of an ambiguous column is set aside (overworld only), see {@link navigateInputSchema}. */
+  readonly openFloor: boolean;
   readonly range: number;
   readonly scaffold: boolean;
   readonly dig: boolean;
@@ -70,6 +78,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     y: value.y ?? null,
     z: value.z,
     nearY: value.near_y ?? null,
+    openFloor: value.open_floor,
     range: value.range,
     scaffold: value.scaffold,
     dig: value.dig,
@@ -149,7 +158,15 @@ export const navigationEvidenceSchema = z.strictObject({
   escapeRelaxed: z
     .array(z.string())
     .optional()
-    .describe("The rules this route set aside once to leave a pocket and actually used: dig_straight_down for a dig down, dig_next_to_flowing_water for a dig that let in flowing water; absent when none."),
+    .describe("The rules this route set aside once to escape and actually used: dig_straight_down for a dig down, dig_next_to_flowing_water for a dig that let in flowing water, fall_damage for a confirmed hurting landing; absent when none."),
+  hurtingDrops: z
+    .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
+    .optional()
+    .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+  toolsLost: z
+    .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
+    .optional()
+    .describe("Every selected tool tier lost on the way; navigation continues with what is carried. Each remaining item is the best of its class carried when this request settles, or null when none remains; absent when no tier was lost."),
   landLeg: z
     .strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() })
     .optional()
@@ -168,7 +185,6 @@ export type NavigateOutput = ActionOutput<typeof NAVIGATE, NavigateResult>;
 export const NAVIGATION_SLOW_CODE = "[NAVIGATION_SLOW]";
 
 export const navigateOutcomes = {
-  toolTierLost: (reason: string) => reason,
   stopped: (reason: string) => `[NAVIGATION_STOPPED] Pathfinder stopped: ${reason}.`,
   targetOnWater: (target: { x: number; z: number }, radius: number) =>
     `[NAVIGATION_TARGET_WATER] The ground at ${target.x}, ${target.z} is water, and no dry ground the bot can stand on lies within ${radius} blocks of it; a ground target on a lake sends the bot to the lake bed.`,

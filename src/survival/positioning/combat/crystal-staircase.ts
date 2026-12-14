@@ -8,10 +8,15 @@ import { GEOMETRY_FULL_CUBE, navigationFeet } from "../../../navigation/world/bl
 import { isAir } from "../../../world/block-classification.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import { readDragonCloudHazards, type DragonCloud } from "../../../world/dragon-hazards.js";
-import { placeBlock } from "../../../world/index.js";
+import { placeBlock, type RefusalCause } from "../../../world/index.js";
 import type { SurvivalPolicy } from "../../policy/contract.js";
 
 type WorkBox = { readonly min: Vec3; readonly max: Vec3 };
+
+export interface CrystalStaircaseRefusal {
+  readonly reason: string;
+  readonly blockingCloudIds?: readonly number[];
+}
 
 export interface CrystalStaircase {
   readonly cells: readonly BuildCell[];
@@ -283,13 +288,13 @@ export function staircaseShortfall(bot: Bot, plan: CrystalStaircase): string | n
  * cell first steps out of it, digging within the box as the policy permits; the work legs dig nothing. */
 export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRuntime,
   policy: Readonly<SurvivalPolicy>, plan: CrystalStaircase, signal: AbortSignal,
-  startEnclosed?: () => boolean): Promise<string | null> {
+  startEnclosed?: () => boolean): Promise<CrystalStaircaseRefusal | null> {
   const needsBlocks = plan.cells.some(cell => cell.blockName !== "air" &&
     bot.blockAt(new Vec3(cell.position.x, cell.position.y, cell.position.z))?.name !== cell.blockName);
   if (needsBlocks && (!policy.combat.terrain.place || !policy.navigation.scaffold_blocks.includes("end_stone")))
-    return "[CRYSTAL_STAIRCASE_CONSTRAINED] Building this reusable staircase requires end_stone placement permitted by the survival policy.";
+    return { reason: "[CRYSTAL_STAIRCASE_CONSTRAINED] Building this reusable staircase requires end_stone placement permitted by the survival policy." };
   const shortfall = staircaseShortfall(bot, plan);
-  if (shortfall) return shortfall;
+  if (shortfall) return { reason: shortfall };
   const towerKeys = new Set(plan.tower.map(keyOf));
   const planKeys = new Set(plan.cells.filter(cell => !isAir({ name: cell.blockName })).map(({ position }) => keyOf(position)));
   const digs: BuildRequest["movements"] = live => createMovements(bot, {
@@ -309,17 +314,17 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     if (!insideBox(plan.box, feetOf(bot))) {
-      const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal });
+      const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal, darkCost: false });
       signal.throwIfAborted();
       if (foot.status === "stopped")
-        return `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.`;
+        return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.` };
     } else if (policy.combat.terrain.dig && startEnclosed?.()) {
       const cell = feetOf(bot);
-      const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal,
+      const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal, darkCost: false,
         movements: crystalWorkRoutePolicy(bot, plan, keptWith(planKeys, towerKeys), { allowDigging: true }) });
       signal.throwIfAborted();
       if (out.status === "stopped")
-        return `[CRYSTAL_STAIRCASE_INCOMPLETE] The way out of the closed cell at ${JSON.stringify(cell)} failed: ${out.reason} Open a side of the cell or choose another approach.`;
+        return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way out of the closed cell at ${JSON.stringify(cell)} failed: ${out.reason} Open a side of the cell or choose another approach.` };
     }
     const placedBefore = progress.placed;
     const result = await build(bot, request, false, progress);
@@ -336,13 +341,14 @@ function canSeeClearance(bot: Bot, target: BlockPosition, standing: BlockPositio
     target, DIG_REACH, observeMineflayerBlock(block).collisionShapes) !== null;
 }
 
-/** Builder exit legs keep their policy. Work goals also refuse a replan starting after a knock outside the box. */
+/** Builder exit legs keep their policy. Work goals also refuse a replan starting after a knock outside the box. Walked at the old prices: no dark cost. */
 function navigateForWork(bot: Bot, navigation: NavigationRuntime, box: WorkBox, options: Parameters<BuildRequest["route"]>[0]) {
-  if (!options.onArrival) return navigation.navigate(options);
+  if (!options.onArrival) return navigation.navigate({ ...options, darkCost: false });
   if (!insideBox(box, feetOf(bot))) return Promise.resolve({ status: "stopped", reason: OUTSIDE_WORK_BOX, elapsedMs: 0 } as const);
   const goal = options.goal;
   return navigation.navigate({
     ...options,
+    darkCost: false,
     goal: { resolve: observed => insideBox(box, navigationFeet(observed.position, observed.stance === "supported")) ? goal.resolve(observed)
       : { kind: "invalid", observation: OUTSIDE_WORK_BOX } },
   });
@@ -368,20 +374,31 @@ function workRouteObservation(bot: Bot, plan: CrystalStaircase): string {
   return JSON.stringify([[feet.x, feet.y, feet.z], clouds, states]);
 }
 
-/** Tell the caller which observed refusal is holding up the repair. */
-function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): string {
+/** Tell the caller which observed refusal is holding up the repair: a body in a cell before a refused route. */
+function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): CrystalStaircaseRefusal {
   const left = result.cells.filter(cell => cell.state.kind !== "correct");
-  const refused = left.find(cell => cell.state.kind === "refused" && cell.state.cause === "route");
+  const refusedFor = (cause: RefusalCause) => left.find(cell => cell.state.kind === "refused" && cell.state.cause === cause);
+  const held = refusedFor("entity");
+  const unreached = held ? undefined : refusedFor("route");
+  const refused = held ?? unreached;
   const first = refused ?? left[0];
   // Name the first wrong cell's own reason: "refused" alone sent a live run's
   // caller back to retry blind.
   const why = first
     ? `${first.state.kind} at ${JSON.stringify(first.cell.position)}${"reason" in first.state && first.state.reason ? `: ${first.state.reason}` : ""}`
     : "build stopped";
-  const next = refused ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
+  const next = held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
+    : unreached ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
     : "Retry this crystal to repair and reuse the same staircase.";
   // Name the clouds meeting the box, so a caller can tell a cloud from terrain in a refused route.
-  const clouds = refused ? cloudsMeetingBox(bot, plan).map(({ id, x, y, z, radius }) =>
-    `Dragon breath #${id} at ${[x, y, z].map(value => value.toFixed(1)).join(", ")} (radius ${radius.toFixed(1)}) meets the staircase's work box. `).join("") : "";
-  return staircaseShortfall(bot, plan) ?? `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${refused ? why : result.reason ?? why}. ${clouds}${next}`;
+  const blockers = unreached ? cloudsMeetingBox(bot, plan) : [];
+  const clouds = blockers.map(({ id, x, y, z, radius }) =>
+    `Dragon breath #${id} at ${[x, y, z].map(value => value.toFixed(1)).join(", ")} (radius ${radius.toFixed(1)}) meets the staircase's work box. `).join("");
+  const shortfall = staircaseShortfall(bot, plan);
+  const detail = refused ? why : result.reason ?? why;
+  const period = detail.endsWith(".") ? "" : ".";
+  return shortfall ? { reason: shortfall } : {
+    reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${detail}${period} ${clouds}${next}`,
+    ...(blockers.length ? { blockingCloudIds: blockers.map(cloud => cloud.id) } : {}),
+  };
 }

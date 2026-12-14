@@ -13,6 +13,7 @@ export function attachFootingReflex(
   recovery: Pick<FootingRecovery, "needed" | "recover"> & Partial<Pick<FootingRecovery, "bucketNeeded" | "snapshot">>,
   releaseNavigation: (reason: string) => void,
   protection?: { maintain(): Promise<void>; release(): void },
+  hostileOwnsFooting?: () => boolean,
 ): AsyncDisposable {
   const failureReason = () => {
     const snapshot = recovery.snapshot?.();
@@ -29,6 +30,7 @@ export function attachFootingReflex(
         unsafeImpulse: recovery.snapshot ? recovery.snapshot()?.phase === "pending" : true,
         combatActive: combat.activeEngagement() !== null,
         bucketNeeded: recovery.bucketNeeded ?? false,
+        hostileOwnsFooting: hostileOwnsFooting?.() ?? false,
       };
       return { kind: "observed", danger: facts, evidence: facts };
     },

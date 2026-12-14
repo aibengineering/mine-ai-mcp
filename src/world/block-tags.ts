@@ -26,3 +26,20 @@ export function tagsOf(block: string, version: string): readonly string[] {
 export function tagNamesOf(version: string): readonly string[] {
   return Object.keys(nearestShipped(version, SHIPPED)?.tags ?? {}).sort();
 }
+
+/** Each tag's blocks across every shipped version, built on first use of that tag. */
+const blocksByTag = new Map<string, ReadonlySet<string>>();
+
+/**
+ * Whether `block` is in `tag` of any shipped version. Used where the version is not known (`observeMineflayerBlock` has
+ * none): a block a version's tags lack but a newer one lists is in the union, as the name suffix it replaces would
+ * have matched it (spec D2 of 2026-11-28-block-classes-from-game-data).
+ */
+export function inAnyVersionTag(block: string, tag: string): boolean {
+  let blocks = blocksByTag.get(tag);
+  if (blocks === undefined) {
+    blocks = new Set(SHIPPED.flatMap((data) => data.tags[tag] ?? []));
+    blocksByTag.set(tag, blocks);
+  }
+  return blocks.has(block);
+}

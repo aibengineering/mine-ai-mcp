@@ -27,6 +27,8 @@ export interface ReverseGraph {
   readonly importers: ReadonlyMap<string, ReadonlySet<string>>;
   /** Target file -> files importing it at runtime or for its types only, re-exports included (for the typecheck). */
   readonly typeImporters: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Target file -> test files naming it in a string path (an `--eval` probe, a spawned driver); no type edge. */
+  readonly stringImporters: ReadonlyMap<string, ReadonlySet<string>>;
   /** Files whose every statement is a re-export: they cost no level (the `actions/<x>/index.ts` barrels). */
   readonly reexportOnly: ReadonlySet<string>;
   /** Files the transpiler could not scan (mid-edit syntax error): their imports are not followed. */
@@ -50,6 +52,8 @@ export interface TestsReached {
   readonly depthOneOverCap: boolean;
   /** Tests reached outside the suite's test paths: `bun run test` never runs them, so `check` does not either. */
   readonly outsideSuite: readonly string[];
+  /** Tests in `tests` reached only through a string path, no import (the rest of `tests` loads the change by import). */
+  readonly stringOnly: number;
 }
 
 /** Reads the aliases out of a parsed `package.json` (`imports` wildcards, `name` + `exports`). */
@@ -137,6 +141,24 @@ function addEdges(
   }
 }
 
+/**
+ * A repository file a test names in a string (`await import("./tests/x.ts")` in an `--eval` probe, a spawned driver),
+ * as a `.ts`/`.tsx` path in quotes or backticks. Two readings count: relative to the test file, and repository-root
+ * relative. Only files in `known`, never a test file, never the test itself.
+ */
+export function stringPathTargets(file: string, source: string, known: ReadonlySet<string>): string[] {
+  const targets = new Set<string>();
+  for (const match of source.matchAll(STRING_PATH)) {
+    const named = match[1]!;
+    for (const candidate of [posix.join(posix.dirname(file), named), posix.normalize(named)]) {
+      if (known.has(candidate) && candidate !== file && !isTestFile(candidate)) targets.add(candidate);
+    }
+  }
+  return [...targets].sort();
+}
+
+const STRING_PATH = /["'`]((?:\.{1,2}\/)?[\w@.\/-]+\.tsx?)["'`]/gu;
+
 /** Import kinds that load a file at runtime; Bun's scanner already leaves type-only imports out. */
 const RUNTIME_IMPORT_KINDS = new Set(["import-statement", "dynamic-import", "require-call"]);
 
@@ -162,10 +184,15 @@ export function buildReverseGraph(
 ): ReverseGraph {
   const importers = new Map<string, Set<string>>();
   const typeImporters = new Map<string, Set<string>>();
+  const stringImporters = new Map<string, Set<string>>();
   const reexportOnly = new Set<string>();
   const unparsed: string[] = [];
   for (const [file, source] of sources) {
     addEdges(typeImporters, file, staticSpecifiers(source), options);
+    if (isTestFile(file)) {
+      // Before the transpiler: a test it cannot parse keeps its string paths.
+      for (const target of stringPathTargets(file, source, options.known)) addFileEdge(stringImporters, target, file);
+    }
     let specifiers: string[];
     try {
       specifiers = runtimeSpecifiers(file, source);
@@ -178,7 +205,13 @@ export function buildReverseGraph(
     // A runtime load is a type dependency too (a `require` or dynamic import the line scan does not see).
     addEdges(typeImporters, file, specifiers, options);
   }
-  return { importers, typeImporters, reexportOnly, unparsed };
+  return { importers, typeImporters, stringImporters, reexportOnly, unparsed };
+}
+
+function addFileEdge(edges: Map<string, Set<string>>, target: string, file: string): void {
+  let set = edges.get(target);
+  if (set === undefined) edges.set(target, (set = new Set()));
+  set.add(file);
 }
 
 /** A test file by the repository's naming (`x.test.ts`, as the sibling rule of `check.ts`). */
@@ -225,17 +258,49 @@ export function testsReachedBy(
   graph: ReverseGraph,
   options: { readonly depth: number; readonly cap: number; readonly testRoots: readonly string[] },
 ): TestsReached {
-  const all: ReachedTest[] = [];
-  const outsideSuite: string[] = [];
-  for (const [file, place] of importerLevels(starts, graph, options.depth)) {
-    if (!isTestFile(file)) continue;
-    if (options.testRoots.some((root) => file.startsWith(root))) all.push({ file, ...place });
-    else outsideSuite.push(file);
+  const outsideSuite = new Set<string>();
+  const imported = suiteTests(importerLevels(starts, graph, options.depth), options.testRoots, outsideSuite);
+  const importedFiles = new Set(imported.map((entry) => entry.file));
+  // String paths add tests only: the import selection above is what it was, and string-only tests never evict it.
+  const stringOnlyCandidates = suiteTests(importerLevels(starts, withStringEdges(graph), options.depth), options.testRoots, outsideSuite)
+    .filter((entry) => !importedFiles.has(entry.file));
+  const kept = imported.length <= options.cap ? [...imported] : imported.filter((entry) => entry.depth <= 1);
+  let dropped = imported.length - kept.length;
+  let stringOnly = 0;
+  for (const entry of stringOnlyCandidates) {
+    if (entry.depth <= 1 || kept.length < options.cap) {
+      kept.push(entry);
+      stringOnly++;
+    } else dropped++;
   }
-  all.sort((a, b) => a.depth - b.depth || a.file.localeCompare(b.file));
-  const near = all.filter((entry) => entry.depth <= 1);
-  if (all.length <= options.cap) return { tests: all, dropped: 0, depthOneOverCap: false, outsideSuite: outsideSuite.sort() };
-  return { tests: near, dropped: all.length - near.length, depthOneOverCap: near.length > options.cap, outsideSuite: outsideSuite.sort() };
+  const everyTest = [...imported, ...stringOnlyCandidates];
+  const depthOneOverCap = everyTest.length > options.cap && everyTest.filter((entry) => entry.depth <= 1).length > options.cap;
+  kept.sort((a, b) => a.depth - b.depth || a.file.localeCompare(b.file));
+  return { tests: kept, dropped, depthOneOverCap, outsideSuite: [...outsideSuite].sort(), stringOnly };
+}
+
+/** The test files of `levels` inside the suite's `testRoots`, nearest first; the others go to `outsideSuite`. */
+function suiteTests(
+  levels: ReadonlyMap<string, { depth: number; from: string }>,
+  testRoots: readonly string[],
+  outsideSuite: Set<string>,
+): ReachedTest[] {
+  const tests: ReachedTest[] = [];
+  for (const [file, place] of levels) {
+    if (!isTestFile(file)) continue;
+    if (testRoots.some((root) => file.startsWith(root))) tests.push({ file, ...place });
+    else outsideSuite.add(file);
+  }
+  return tests.sort((a, b) => a.depth - b.depth || a.file.localeCompare(b.file));
+}
+
+/** The graph with each string-path test counted as an importer of its target (for the walk only). */
+function withStringEdges(graph: ReverseGraph): ReverseGraph {
+  const importers = new Map(graph.importers);
+  for (const [target, tests] of graph.stringImporters) {
+    importers.set(target, new Set([...(importers.get(target) ?? []), ...tests]));
+  }
+  return { ...graph, importers };
 }
 
 /**

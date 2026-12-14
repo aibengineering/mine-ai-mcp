@@ -1391,6 +1391,7 @@ test("a carried bow cannot satisfy a route that is finding a safe melee stance",
     },
   }).engage(7, new AbortController().signal, "pursue");
   assert.equal(result.kind, "unreachable");
+  assert.equal(result.kind === "unreachable" ? result.premise : undefined, "no_melee_stance");
   assert.equal(result.attacks, 0);
   assert.equal(routes, 1);
 });
@@ -1932,11 +1933,16 @@ test("a bow carrier's approach to a hovering blaze with a screened shot is not s
   assert.ok(routes.asked <= APPROACHES, `the approach calls stay bounded (${routes.asked})`);
 });
 
+/** The hold's quarry clock, shorter than the default 600 ticks: the two clock-bound exits no longer wait the full clock. Sized 2026-12-06: the clock-expiry fault fails the same cases at 100 and at 600 ticks (this loop runs 10: 2 rates x 5 exits). */
+const HOLD_QUARRY_TICKS = 100;
+
 for (const rate of [20, 10]) for (const exit of ["never_returns", "lost", "dead", "abort", "stopped"] as const)
 test(`a hold under a hovering blaze with no bow releases on ${exit} and permits the next engagement at ${rate} tps`, async () => {
   const { fixture, navigation, routes } = hoveringBlazeFixture(["iron_sword", "shield"], { ticksPerSecond: rate });
   await fixture.warm();
   const controller = createCombatController(fixture.bot, navigation);
+  await controller.policy.edit({ operation: "set", expected_revision: controller.policy.snapshot().revision,
+    changes: { combat: { quarry_wait_ticks: HOLD_QUARRY_TICKS } }, lifetime: { kind: "session" }, reason: "Shorten the quarry clock of the hold" });
   const added = listenersAddedSince(fixture.bot);
   const packetsAdded = listenersAddedSince(fixture.bot._client);
   const parent = new AbortController();
@@ -1956,8 +1962,8 @@ test(`a hold under a hovering blaze with no bow releases on ${exit} and permits 
   assert.equal(routes.asked, 0, "the body never came within reach: no route was asked at any point of the hold");
   if (exit === "never_returns") {
     // World age counts the same at both rates: the quarry clock of the fight, no guard spell in this hold.
-    assert.ok(fixture.server.gameTime - started >= DEFAULT_COMBAT_POLICY.quarry_wait_ticks);
-    assert.ok(fixture.server.gameTime - started <= DEFAULT_COMBAT_POLICY.quarry_wait_ticks + 40);
+    assert.ok(fixture.server.gameTime - started >= HOLD_QUARRY_TICKS);
+    assert.ok(fixture.server.gameTime - started <= HOLD_QUARRY_TICKS + 40);
   }
   if (exit === "never_returns" || exit === "stopped") {
     assert.equal(outcome.kind === "unreachable" && outcome.premise, "no_confirmed_damage");
@@ -1966,7 +1972,7 @@ test(`a hold under a hovering blaze with no bow releases on ${exit} and permits 
   if (exit === "stopped") assert.equal(fixture.server.gameTime, started + 20);
   fixture.script.onWait = undefined;
   if (exit === "stopped") fixture.server.resume();
-  await proveLateFlierRelease(fixture, controller, added, packetsAdded, () => settlements);
+  await proveLateFlierRelease(fixture, controller, added, packetsAdded, () => settlements, HOLD_QUARRY_TICKS);
 });
 
 for (const rate of [20, 10]) test(`a hold under a hovering blaze pauses its quarry clock while a fireball is guarded at ${rate} tps`, async () => {
@@ -3102,6 +3108,7 @@ async function proveLateFlierRelease(
   fixture: CombatFixture, controller: ReturnType<typeof createCombatController>,
   added: ReturnType<typeof listenersAddedSince>, packetsAdded: ReturnType<typeof listenersAddedSince>,
   settlements: () => number,
+  quarryTicks = DEFAULT_COMBAT_POLICY.quarry_wait_ticks,
 ): Promise<void> {
   const resume = await fixture.pauseTicks();
   const assertReleased = () => {
@@ -3116,7 +3123,7 @@ async function proveLateFlierRelease(
   try {
     assertReleased();
     const attacks = fixture.directAttacks.count;
-    await fightClock.advance(serverPacedWallMs(DEFAULT_COMBAT_POLICY.quarry_wait_ticks) + 50);
+    await fightClock.advance(serverPacedWallMs(quarryTicks) + 50);
     fixture.bot.emit("entityDead", fixture.target);
     fixture.bot.emit("entityGone", fixture.target);
     fixture.bot._client.emit("damage_event", { entityId: 7, sourceCauseId: fixture.bot.entity.id + 1 });
@@ -4617,20 +4624,20 @@ test("an explosive projectile suspends the guard, is deflected, and resumes the 
   assert.equal(bot._client.listenerCount("explosion"), explosionListeners, "the engagement releases its observation");
 });
 
-test("dragon breath releases an ordinary mob guard before the dragon reflex claims the body", async () => {
-  const { bot, target, script, entities } = combatFixture(["bow", "arrow", "shield"]);
+for (const ticksPerSecond of [20, 10]) for (const sparse of [false, true]) test(`dragon breath ${sparse ? "sparse" : "measured"} releases the guard at ${ticksPerSecond} tps`, async () => {
+  const { bot, target, script, entities } = combatFixture(["bow", "arrow", "shield"], { ticksPerSecond });
   target.name = "blaze";
   target.position = bot.entity.position.offset(0, 0, 8);
   target.metadata = [];
   Reflect.set(target.metadata, bot.registry.entitiesByName.blaze!.metadataKeys!.indexOf("flags"), 1);
   script.onWait = () => {
     if (bot.entities[99] !== undefined) return;
-    entities.spawn({
-      id: 99,
-      name: "area_effect_cloud",
-      position: bot.entity.position.clone(),
-      metadata: { 8: 5, 10: { type: "dragon_breath" } },
-    });
+    const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+    const metadata: unknown[] = [];
+    metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+    metadata[keys.indexOf("waiting")] = true;
+    if (!sparse) metadata[keys.indexOf("radius")] = 5;
+    entities.spawn({ id: 99, name: "area_effect_cloud", position: bot.entity.position.clone(), metadata });
   };
   const controller = createCombatController(bot, navigationFixture());
   const result = await controller.engage(target.id, new AbortController().signal, "hold");
@@ -4639,6 +4646,10 @@ test("dragon breath releases an ordinary mob guard before the dragon reflex clai
   assert.match(result.observation, /Dragon hazard/);
   assert.equal(controller.activeEngagement(), null);
   assert.equal(result.attacks, 0);
+  entities.remove(target.id);
+  assert.equal((await controller.finish(new AbortController().signal)).kind, "unsafe");
+  entities.remove(99);
+  assert.equal((await controller.finish(new AbortController().signal)).kind, "safe");
 });
 
 test("changing the withdrawal budget settles an active End escape before publishing the edit", async () => {

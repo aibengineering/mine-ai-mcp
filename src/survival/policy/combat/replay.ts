@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { combatPolicySchema, DEFAULT_COMBAT_POLICY } from "./contract.js";
 import { decideCombatResponse, type CombatDecisionFacts } from "./decision.js";
+import { decideEvadeReconsideration } from "./evade-reconsider-a3.js";
 import { decideFightBoundary } from "./fight-boundary.js";
 import { decideHostileReflex } from "./reflex-decision.js";
 import { bareHand, combatDataSource, damageScaling, mobCombatData } from "../../../world/combat-data.js";
@@ -26,8 +27,10 @@ const assessmentSchema = z.object({
   source: z.object({ version: z.string(), measured: z.boolean() }),
 });
 export const recordedCombatPolicySchema = combatPolicySchema.extend({
+  guard_min_health: combatPolicySchema.shape.guard_min_health.default(null),
   fight_margin: combatPolicySchema.shape.fight_margin.default(DEFAULT_COMBAT_POLICY.fight_margin),
   quarry_wait_ticks: combatPolicySchema.shape.quarry_wait_ticks.default(DEFAULT_COMBAT_POLICY.quarry_wait_ticks),
+  prefer_ranged: combatPolicySchema.shape.prefer_ranged.default(DEFAULT_COMBAT_POLICY.prefer_ranged),
   evade_clear_range: combatPolicySchema.shape.evade_clear_range.optional(),
   evade_cover_range: combatPolicySchema.shape.evade_cover_range.optional(),
 }).transform((policy) => ({ ...policy,
@@ -49,6 +52,20 @@ const inputs = z.object({
   // Older incident captures predate target-specific exclusion inputs.
   answeredFights: z.array(z.tuple([z.number(), z.number()])).default([]),
   quarryAnsweredFights: z.array(z.number()).default([]),
+  reachHeldFights: z.array(z.number()).default([]),
+  a2DecisionVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  a3DecisionVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  // P4-26: no default, so an old capture keeps the pre-P4-26 order; absent eligibility is false.
+  p426DecisionVersion: z.literal(1).optional(),
+  // Plan 2026-12-13-l6fix-fight-health: absent in older captures, whose contact defence keeps fighting below critical_health.
+  contactHealthVersion: z.literal(1).optional(),
+  protectiveHideAllowed: z.boolean().optional(),
+  // P4-26 part 3: absent in older captures and when no contact existed; the old order decides then.
+  shelter: z.object({
+    path: z.enum(["enclosed", "ring", "shaft"]), capBlocks: z.number(), shaftCells: z.number(), closes: z.boolean(),
+    digTicks: z.number().nullable(), why: z.string().nullable(),
+  }).optional(),
+  answeredEvade: z.string().nullable().optional(),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({
@@ -80,6 +97,7 @@ const purpose = z.discriminatedUnion("kind", [
 ]);
 const selection = z.object({ inputs, purpose });
 const recordSchema = z.union([
+  z.object({ boundary: z.literal("evade_reconsider"), selection, selectedIds: z.array(z.number()) }),
   z.object({
     boundary: z.literal("fight"),
     selection,
@@ -94,6 +112,7 @@ const recordSchema = z.union([
     selection,
     settling: z.boolean(),
     combatOwnsBody: z.boolean(),
+    activeCombatTargetId: z.number().nullable().optional(),
     entries: z.array(z.object({ response: z.string(), entry: z.number() })),
   }),
   selection,
@@ -123,8 +142,14 @@ export function replayCombatDecision(recorded: unknown) {
     assessment: selected.inputs.assessment ?? legacyAssessment(selected.inputs.contacts, selected.inputs.weapon, DEFAULT_MINECRAFT_VERSION),
     answeredFights: new Map(selected.inputs.answeredFights),
     quarryAnsweredFights: new Set(selected.inputs.quarryAnsweredFights),
+    reachHeldFights: new Set(selected.inputs.reachHeldFights),
     answered: new Set(selected.inputs.answered),
   };
+  if ("boundary" in record && record.boundary === "evade_reconsider") {
+    if (selected.purpose.kind !== "automatic") throw new Error("An evade reconsideration requires an automatic purpose.");
+    // No hide is the decision `none` (as in the capture's own `decision`), so the replay keeps its directive type.
+    return decideEvadeReconsideration(facts, selected.purpose, record.selectedIds) ?? { kind: "none" as const };
+  }
   if ("boundary" in record) {
     if (selected.purpose.kind !== "pursuit" && selected.purpose.kind !== "contact_defence")
       throw new Error("A fight boundary requires a pursuit or contact-defence purpose.");
@@ -137,6 +162,7 @@ export function replayCombatDecision(recorded: unknown) {
         directive,
         settling: record.settling,
         combatOwnsBody: record.combatOwnsBody,
+        activeCombatTargetId: record.activeCombatTargetId,
         entries: record.entries,
       })
     : directive;

@@ -58,6 +58,7 @@ goal:
     - kind: completion
       who: RoofMaterials
 params:
+  allow_below_margin: true
   mob_name: enderman
   drop_name: ender_pearl
   count: 2

@@ -4,7 +4,7 @@
  *
  * Every test constructs a `RouteExecutor`. The Mineflayer actuator the
  * executor drives in production has its own tests in `../mineflayer/bot.test.ts`;
- * a test that builds a `MineflayerBot` belongs there, not here.
+ * shared physics here exercises the executor's preparation and ownership races.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -34,6 +34,151 @@ import { OpenedPassages } from "./opened-passages.js";
 import { RouteExecutor, type RouteExecutionRequest } from "./route-executor.js";
 import { createFakeBot, createFakeClock, flush } from "../../test-support/fake-bot/index.js";
 import { NO_TICK_CANCEL_MS } from "./no-tick-cancel.js";
+import { Vec3 } from "vec3";
+import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
+import { MineflayerWorldView } from "../mineflayer/world.js";
+import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { createNavigator } from "../orchestration/navigator.js";
+import { exactBlockGoal } from "../goals/index.js";
+import { createMovementPolicy } from "../movements/policy.js";
+
+/** Real actuator with a deferred preparation seam; the shared fake supplies physics and server time. */
+function hurtingExecutor(rate = 20) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63, 0.5), groundY: 56,
+    cells: { "0,62,0": "stone", "-1,62,0": "stone" }, server: { ticksPerSecond: rate, startAge: 0 } });
+  const world = new MineflayerWorldView(harness.bot);
+  const port = mineflayerBotSurface(harness.bot);
+  const actuator = new MineflayerBot(port, world);
+  const added = listenersAddedSince(harness.bot);
+  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 } };
+  let onRead = () => {};
+  const receipts: { blocks: number; damage: number }[] = [];
+  const drop = { ...movementStep("drop", { x: 0, y: 63, z: 0 }, { x: 1, y: 57, z: 0 }), hurtingDrop: { blocks: 6, damage: 3 } };
+  const control = new AbortController();
+  const start = (steps: PlannedStep[] = [drop], passages = new OpenedPassages(world, "overworld")) => {
+    const executor = new RouteExecutor({ context: { world, bot: actuator, signal: control.signal, ledger: new ExpectedMutationLedger(), runId: "hurting" },
+      passages, allowDoors: true, plan: routePlan(steps), stepStarted() {}, phase() {}, effectConfirmed() {}, stepCompleted: () => "continue",
+      hurtingDropNow: () => { onRead(); return live; }, hurtingDropLanded: receipt => receipts.push(receipt) });
+    return { executor, pending: executor.execute() };
+  };
+  return { ...harness, world, port, actuator, added, receipts, drop, control, start,
+    onRead: (read: () => void) => { onRead = read; },
+    setLive: (patch: Partial<typeof live>) => { live = { ...live, ...patch }; } };
+}
+
+test("hurting takeoff rechecks admission after preparation and releases a stale or cancelled step", async () => {
+  for (const change of ["before", "health", "null", "safe", "multiplier", "critical", "cancel", "admission_cancel", "terminate", "stall"] as const) for (const rate of [20, 10]) {
+    const f = hurtingExecutor(rate);
+    using _timers = f.clock.install();
+    let looked!: () => void;
+    const looking = new Promise<void>(resolve => { looked = resolve; });
+    let release!: () => void;
+    const look = f.port.lookAt;
+    f.port.lookAt = async () => { looked(); await new Promise<void>(resolve => { release = resolve; }); };
+    if (change === "before") f.setLive({ health: 9, budget: 1 });
+    const run = f.start();
+    if (change !== "before") await looking;
+    assert.equal(f.actuator.ownedControlCount, 0, "preparation keeps neutral controls");
+    if (change === "health") f.setLive({ health: 9, budget: 1 });
+    if (change === "null") f.setLive({ health: 8, budget: null });
+    if (change === "safe") f.setLive({ rule: { safe: -10, multiplier: 1 } });
+    if (change === "multiplier") f.setLive({ rule: { safe: 3, multiplier: 4 } });
+    if (change === "critical") f.setLive({ criticalHealth: 18, budget: 2 });
+    if (change === "cancel") f.control.abort("cancel during look");
+    if (change === "admission_cancel") f.onRead(() => { f.control.abort("cancel during admission"); f.setLive({ budget: null }); });
+    if (change === "terminate") { run.executor.terminate(); f.bot.setControlState("sneak", true); }
+    const age = f.bot.time.age;
+    if (change === "stall") f.server.stop();
+    else if (change !== "before" && change !== "cancel" && change !== "terminate") release();
+    const result = await f.clock.settle(run.pending, 21_000).catch(cause => { throw new Error(`${change}/${rate}`, { cause }); });
+    assert.equal(result.kind, change === "cancel" || change === "admission_cancel" ? "cancelled" : change === "terminate" ? "invalidated" : "failed");
+    if (result.kind === "failed") assert.equal(result.failure.kind, "precondition_changed");
+    assert.deepEqual(f.receipts, []);
+    assert.equal(f.bot.entity.position.y, 63);
+    if (change === "stall") assert.equal(f.bot.time.age, age);
+    release?.();
+    f.port.lookAt = look;
+    f.server.resume();
+    await f.clock.advance(21_000);
+    assert.ok(f.bot.time.age - age >= rate * 20);
+    assert.equal(f.added("physicsTick"), 0);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+    assert.equal(f.bot.controlState.sneak, change === "terminate");
+    f.bot.setControlState("sneak", false); // The reflex releases its own key before the successor takes ownership.
+    const next = createNavigator({ world: f.world, bot: f.actuator }).startRun({
+      goal: exactBlockGoal({ x: -1, y: 63, z: 0 }), policy: createMovementPolicy() });
+    assert.equal(next.kind, "started");
+    if (next.kind === "started") assert.equal((await f.clock.settle(next.handle.outcome, 10_000)).kind, "completed");
+    assert.equal(f.added("physicsTick"), 0);
+    f.world.close();
+  }
+});
+
+test("the walk before a hurting drop settles before pending preparation can reprice admission", async () => {
+  const f = hurtingExecutor();
+  using _timers = f.clock.install();
+  f.bot.entity.position.x = -0.5;
+  const look = f.port.lookAt;
+  let release!: () => void;
+  let looked!: () => void;
+  const looking = new Promise<void>(resolve => { looked = resolve; });
+  f.port.lookAt = async (target, force) => {
+    if (target.y >= 63) return look(target, force);
+    looked(); await new Promise<void>(resolve => { release = resolve; });
+  };
+  const run = f.start([movementStep("walk", { x: -1, y: 63, z: 0 }, f.drop.from), f.drop]);
+  await f.clock.settle(looking, 10_000);
+  assert.equal(f.actuator.ownedControlCount, 0);
+  assert.ok(Math.abs(f.bot.entity.velocity.x) <= 0.03);
+  f.setLive({ health: 9, budget: 1 });
+  release();
+  const result = await f.clock.settle(run.pending, 10_000);
+  assert.equal(result.kind, "failed");
+  if (result.kind === "failed") assert.equal(result.failure.kind, "precondition_changed");
+  assert.deepEqual(f.receipts, []);
+  assert.equal(f.bot.entity.position.y, 63);
+  await f.clock.advance(21_000);
+  assert.equal(f.added("physicsTick"), 0);
+  f.world.close();
+});
+
+test("hurting landing receipt survives airborne cancellation and restoration failure but never termination", async () => {
+  for (const stop of ["none", "airborne", "restore", "terminate"] as const) {
+    const f = hurtingExecutor();
+    using _timers = f.clock.install();
+    // Same admissible fall, different live attributes: the receipt must use takeoff damage, not the plan's 3.
+    f.setLive({ rule: { safe: 4, multiplier: 1 } });
+    const passages = new OpenedPassages(f.world, "overworld");
+    const run = f.start([f.drop], passages);
+    let stopped = false;
+    const sample = () => {
+      if (stopped || f.bot.entity.onGround || f.bot.entity.position.y >= 63) return;
+      stopped = true;
+      if (stop === "airborne") f.control.abort("cancel airborne");
+      if (stop === "terminate") { run.executor.terminate(); f.bot.setControlState("sneak", true); }
+      if (stop === "restore") { Object.defineProperty(passages, "hasOpened", { get: () => true }); passages.clearanceCell = () => { throw new Error("restoration failed"); }; }
+    };
+    f.bot.on("physicsTick", sample);
+    const result = run.pending.catch(error => ({ kind: "restoration_failed", error }));
+    const outcome = await f.clock.settle(result, 10_000);
+    assert.equal(outcome.kind, { none: "exhausted", airborne: "cancelled", restore: "restoration_failed", terminate: "invalidated" }[stop]);
+    f.bot.off("physicsTick", sample);
+    assert.deepEqual(f.receipts, stop === "terminate" ? [] : [{ blocks: 6, damage: 2 }], JSON.stringify({ stop, outcome, position: f.bot.entity.position }));
+    await f.clock.advance(21_000);
+    assert.equal(f.receipts.length, stop === "terminate" ? 0 : 1);
+    assert.equal(f.added("physicsTick"), 0);
+    assert.equal(f.actuator.ownedControlCount, 0);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+    assert.equal(f.bot.controlState.sneak, stop === "terminate");
+    f.bot.setControlState("sneak", false);
+    const next = createNavigator({ world: f.world, bot: f.actuator }).startRun({
+      goal: exactBlockGoal({ x: 2, y: 57, z: 0 }), policy: createMovementPolicy() });
+    assert.equal(next.kind, "started");
+    if (next.kind === "started") assert.equal((await f.clock.settle(next.handle.outcome, 10_000)).kind, "completed");
+    f.world.close();
+  }
+});
 
 /** Let the executor's pending microtasks and immediates run. */
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));

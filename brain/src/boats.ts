@@ -18,6 +18,34 @@ interface BoatRecipe {
 
 let known: readonly BoatRecipe[] | null = null;
 
+/** A boat or raft item by the runtime's name convention (`_boat` / `_raft`). */
+export function isBoatName(name: string): boolean {
+  return /_(boat|raft)$/u.test(name);
+}
+
+/**
+ * The boats and rafts of the newest registry (chest boats included), the planks and the plank counts of the recipes that
+ * take one kind of item only (a boat's planks: `counts` holds the slot count, 5 for a boat). Read by the prompt's stay
+ * clause; the same registry as `boatRecipes`.
+ */
+export function boatMaterials(): { boats: ReadonlySet<string>; planks: ReadonlySet<string>; counts: ReadonlySet<number> } {
+  const data = minecraftData(REGISTRY_VERSION);
+  const boats = new Set<string>();
+  const planks = new Set<string>();
+  const counts = new Set<number>();
+  for (const item of data.itemsArray) {
+    if (!isBoatName(item.name)) continue;
+    boats.add(item.name);
+    for (const recipe of data.recipes[item.id] ?? []) {
+      const ingredients = ("ingredients" in recipe ? recipe.ingredients : recipe.inShape.flat()).filter((id): id is number => typeof id === "number" && id >= 0);
+      if (ingredients.length === 0 || new Set(ingredients).size !== 1) continue;
+      planks.add(data.items[ingredients[0]!]!.name);
+      counts.add(ingredients.length);
+    }
+  }
+  return { boats, planks, counts };
+}
+
 /**
  * The craftable boats and rafts (the convention the runtime uses to tell a boat item: `_boat` / `_raft`), each with the
  * planks its recipe takes and the one item those planks are made from, all from the recipe data.
@@ -38,7 +66,7 @@ function boatRecipes(): readonly BoatRecipe[] {
       return names;
     };
     for (const [name, item] of Object.entries(data.itemsByName)) {
-      if (item === undefined || !/_(boat|raft)$/u.test(name)) continue;
+      if (item === undefined || !isBoatName(name)) continue;
       const planks = [...ingredients(String(item.id))];
       // A boat is made of one kind of planks; a chest boat of a boat and a chest.
       if (planks.length !== 1) continue;

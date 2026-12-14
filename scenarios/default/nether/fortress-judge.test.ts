@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { mock } from "bun:test";
+import { loadScenario } from "mine-labs";
 import { COLLECT_MOB_DROP, huntTerminationSchema } from "../../../src/actions/hunt-mob/contract.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { watch } from "../../../src/test-support/pending.ts";
 import { COVER_REFUSED_CODE } from "../../../src/survival/state/cover-obligation.ts";
 import { STALLED_CODE } from "../../../src/survival/state/request-stall.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../../tests/minecraft/drivers/server-ticks.ts";
@@ -17,6 +19,7 @@ import * as fortress from "./fortress-common.ts";
 import * as pit from "./hazards/pit.ts";
 import { judgeFortressHunt, SAFE_HUNT_REFUSALS } from "./fortress-judge.ts";
 import * as collection from "./fortress-twelve-rods.ts";
+import * as bodyModule from "./fortress-body-readiness.ts";
 
 const safeHandoff = { kind: "safe", observedAt: 1, basis: "clear", position: { x: 0, y: 64, z: 0 } } as const;
 const unsafeHandoff = { kind: "unsafe", observedAt: 1, reason: "a blaze is in sight", position: { x: 0, y: 64, z: 0 } } as const;
@@ -203,30 +206,62 @@ interface CollectionScene {
   readonly reflexTicks?: number;
   /** The bot loses its health while the arrival is being confirmed. */
   readonly diesInConfirmation?: boolean;
+  /** Inject a hurt input at physical preparation for the named collection caller. */
+  readonly hurtCaller?: string;
+  readonly pauseOrder?: boolean;
+  readonly boundary?: "initial-dead" | "initial-abort" | "equipment-death" | "chunk-death" | "entity-death"
+    | "paused-hit" | "resume-hit" | "release-hit" | "release-hit-pending" | "open-hit" | "attachment-hit" | "combat-hit" | "open-failure" | "close-throw";
+  readonly counts?: { restores: number; opens: number; hunts: number; closes: number };
+}
+
+/** Replay private incoming records, without executing storage/NBT commands (T22m protocol). */
+function recordPreparationQueries({ bot, combat, clock }: Pick<ReturnType<typeof createFakeBot>, "bot" | "combat"> & {
+  clock: ReturnType<typeof createFakeClock>;
+}, boundary: CollectionScene["boundary"]) {
+  const preparation: string[] = [];
+  bot.chat = command => {
+    if (command.startsWith("/data modify block ")) preparation.push("resume");
+    if (!command.includes("if score #fortress_changed")) return;
+    const phase = preparation.includes("resume") ? "resumed" : "paused";
+    const expectedToken = JSON.parse(command.split("run tellraw @s ")[1]!);
+    preparation.push(phase);
+    clock.after(100, () => {
+      if (boundary === `${phase === "paused" ? "paused" : "resume"}-hit`) { combat.hurtBot(1, null); combat.setHealth(20); }
+      bot.emit("messagestr", expectedToken, "system", undefined as never);
+    });
+  };
+  return preparation;
 }
 
 /** Keep the real collection driver and fake world, replacing the physical requests and fixture acknowledgements. */
-async function collectWithHandBack({ hunt, routes, arrives, rate, reflexTicks = 0, diesInConfirmation = false }: CollectionScene) {
+async function collectWithHandBack({ hunt, routes, arrives, rate, reflexTicks = 0, diesInConfirmation = false, hurtCaller,
+  boundary, pauseOrder, counts = { restores: 0, opens: 0, hunts: 0, closes: 0 } }: CollectionScene) {
+  const caller = await loadScenario(new URL(`./${hurtCaller ?? "fortress-twelve-rods"}.yaml`, import.meta.url).pathname);
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { bot, combat } = createFakeBot({ clock, username: "FortressHunter", dimension: "the_nether", server: { ticksPerSecond: rate },
     position: { x: -27.5, y: 82, z: 355.5 }, slots: { 8: { name: "diamond_boots" } },
     cells: { "-28,81,355": "nether_bricks", "-28,82,357": "spawner" },
-    // The arrangement starts with the named cells already loaded in the shared fake world.
-    overrides: { waitForChunksToLoad: async () => {} },
   });
-  const signal = new AbortController().signal;
+  const parent = new AbortController();
+  if (boundary === "initial-abort") parent.abort(new Error("initial abort"));
+  if (boundary === "initial-dead") combat.setHealth(0);
+  const signal = parent.signal;
+  const added = listenersAddedSince(bot);
+  const rawAdded = listenersAddedSince(bot._client);
   let busyUntilAge = 0;
   /** Whether the signal the confirmation got was aborted by the time the server answered. */
   const confirmationEnds: boolean[] = [];
-  const context = { bot, signal, scenario: { params: { handBack: collectionTarget },
+  const context = { bot, signal, scenario: { params: caller?.params ?? { handBack: collectionTarget },
     players: [{ name: bot.username, pos: collectionTarget }], entities: [] }, log() {}, progress() {},
   } as unknown as MineAiScenarioContext;
   const calls: unknown[] = [];
+  const preparation = recordPreparationQueries({ bot, combat, clock }, boundary);
   const runtime = {
     actions: [{ name: COLLECT_MOB_DROP }, { name: "navigate" }],
     asyncActions: {
-      submit: () => ({ state: "accepted", actionId: "collect" }),
+      submit: () => { counts.hunts++; if (boundary === "combat-hit") combat.hurtBot(1, null);
+        return { state: "accepted", actionId: "collect" }; },
       async wait() {
         calls.push("retrieved the hunt");
         busyUntilAge = bot.time.age + reflexTicks;
@@ -239,19 +274,93 @@ async function collectWithHandBack({ hunt, routes, arrives, rate, reflexTicks = 
       assert.ok(result, "an unplanned navigate was started");
       return { action: action.name, durationMs: 400, result };
     },
-    navigation: { onEvent: () => () => {} }, async close() {},
+    navigation: { onEvent: () => {
+      if (boundary === "attachment-hit") { combat.hurtBot(1, null); combat.setHealth(20); }
+      return () => {};
+    } }, async close() { counts.closes++; if (boundary === "close-throw") throw new Error("runtime cleanup failed"); },
     status: () => {
       const busy = bot.time.age < busyUntilAge;
       return { busy, activeAction: busy ? { action: "hostile_reflex", startedAt: "" } : null, owner: busy ? "foreground" : "idle" };
     },
   } as unknown as runtimeModule.Runtime;
+  let enteredRelease!: () => void;
+  const releaseEntered = new Promise<void>(resolve => { enteredRelease = resolve; });
+  const restoreMocks = installCollectionPhysical({ hunt, routes, arrives, rate, diesInConfirmation, hurtCaller, boundary, counts },
+    { bot, combat, clock, runtime, calls, confirmationEnds, preparation: pauseOrder ? preparation : undefined, enteredRelease });
+  const pending = collection.run(context);
+  const state = watch(pending);
+  try {
+    if (boundary === "release-hit-pending") {
+      await clock.settle(releaseEntered, 500);
+      await clock.advance(150);
+      assert.equal(state.over, true, "latched damage must cancel the actual unanswered release immediately");
+    }
+    return { completion: await clock.settle(pending, 120_000), calls, confirmationEnds };
+  } finally {
+    try {
+      parent.abort(new Error("fixture cleanup"));
+      await clock.advance(boundary === "release-hit-pending" ? 45_000 : 1_000);
+      for (const event of ["death", "end", "messagestr"]) assert.equal(added(event), 0, event);
+      for (const event of ["damage_event", "update_health"]) assert.equal(rawAdded(event), 0, event);
+    } finally { restoreMocks(); }
+  }
+}
+
+/** Substitute the existing physical preparation/runtime boundaries without faking a command protocol. */
+function installCollectionPhysical({ arrives, diesInConfirmation, hurtCaller, boundary, counts }: CollectionScene & {
+  counts: NonNullable<CollectionScene["counts"]>;
+}, fixture: Pick<ReturnType<typeof createFakeBot>, "bot" | "combat"> & {
+  clock: ReturnType<typeof createFakeClock>; runtime: runtimeModule.Runtime; calls: unknown[]; confirmationEnds: boolean[];
+  preparation?: string[];
+  enteredRelease(): void;
+}) {
+  const { bot, combat, clock, runtime, calls, confirmationEnds } = fixture;
   const originalRuntime = { ...runtimeModule };
   const originalFortress = { ...fortress };
   const originalSources = { ...sources };
   const originalReflex = { ...reflex };
   const originalPit = { ...pit };
-  mock.module("../../src/runtime.ts", () => ({ ...originalRuntime, openRuntime: async () => runtime, wearArmor: async () => {} }));
-  mock.module("./fortress-common.ts", () => ({ ...originalFortress, releaseThreats: async () => {},
+  const originalBody = { ...bodyModule };
+  mock.module("./fortress-body-readiness.ts", () => ({ ...originalBody,
+    restoreFortressBody: async (prepared: MineAiScenarioContext) => {
+      counts.restores++;
+      const lease = originalBody.observeFortressBody(bot, prepared.signal, () => {});
+      lease.setMaximumHealth(20);
+      lease.beginRestore("injected-pure-certificate");
+      combat.setHealth(20);
+      lease.acceptAnswer("injected-pure-certificate");
+      return lease;
+    },
+  }));
+  mock.module("../../src/runtime.ts", () => ({ ...originalRuntime,
+    openRuntime: async () => {
+      counts.opens++;
+      if (hurtCaller) assert.equal(bot.health, 20, "Restore and a fresh full-health certificate must precede runtime creation");
+      if (boundary === "open-hit") { await clock.sleep(100); combat.hurtBot(1, null); combat.setHealth(20); }
+      if (boundary === "open-failure") throw new Error("runtime creation failed");
+      return runtime;
+    },
+    wearArmor: async () => {
+      if (hurtCaller) combat.setHealth(15);
+      if (boundary === "equipment-death") { combat.setHealth(0); await clock.sleep(500); }
+    },
+    declaredEntitiesArranged: async () => {
+      if (boundary === "entity-death") { combat.setHealth(0); await clock.sleep(500); }
+    },
+    waitForScenarioChunks: async () => {
+      if (boundary === "chunk-death") { combat.setHealth(0); await clock.sleep(500); }
+    },
+  }));
+  mock.module("./fortress-common.ts", () => ({ ...originalFortress, releaseThreats: async (prepared: MineAiScenarioContext) => {
+    fixture.enteredRelease();
+    if (fixture.preparation) assert.deepEqual(fixture.preparation, ["paused", "resume", "resumed"],
+      "Saved range restoration and fresh private confirmation must precede tagged release");
+    if (boundary === "release-hit") { combat.hurtBot(1, null); combat.setHealth(20); }
+    if (boundary === "release-hit-pending") {
+      clock.after(100, () => { combat.hurtBot(1, null); combat.setHealth(20); });
+      await originalFortress.releaseThreats(prepared);
+    }
+  },
     confirmArrival: async (confirmed: MineAiScenarioContext, target: { x: number; y: number; z: number }, radius: number) => {
       calls.push(["arrival", [target.x, target.y, target.z], radius]);
       if (diesInConfirmation) combat.setHealth(0);
@@ -262,21 +371,49 @@ async function collectWithHandBack({ hunt, routes, arrives, rate, reflexTicks = 
   mock.module("../../src/source-identity.ts", () => ({ ...originalSources, recordSourceIdentity: async () => {} }));
   mock.module("../../flat/combat/reflex.ts", () => ({ ...originalReflex, readReflexOutcomes: async () => ({ encounters: [], failures: [], limits: [] }) }));
   mock.module("./hazards/pit.ts", () => ({ ...originalPit, observe: async () => {} }));
-  try {
-    return { completion: await clock.settle(collection.run(context), 120_000), calls, confirmationEnds };
-  } finally {
+  return () => {
     mock.module("../../src/runtime.ts", () => originalRuntime);
     mock.module("./fortress-common.ts", () => originalFortress);
     mock.module("../../src/source-identity.ts", () => originalSources);
     mock.module("../../flat/combat/reflex.ts", () => originalReflex);
     mock.module("./hazards/pit.ts", () => originalPit);
-  }
+    mock.module("./fortress-body-readiness.ts", () => originalBody);
+  };
 }
 
 const handBackInput = { x: -28, y: 82, z: 355, range: 1 };
 const walk = ["navigate", handBackInput, "runner idle"] as const;
 const arrival = ["arrival", collectionTarget, 2] as const;
 const retrieved = "retrieved the hunt";
+
+for (const rate of [20, 10]) {
+  test(`collection confirms native resume before tagged release at ${rate} tps`, async () => {
+    await collectWithHandBack({ hunt: refusal, routes: [navigated], arrives: true, rate, pauseOrder: true });
+  });
+  for (const boundary of ["initial-dead", "initial-abort", "equipment-death", "chunk-death", "entity-death",
+    "paused-hit", "resume-hit", "release-hit", "release-hit-pending", "open-hit", "attachment-hit", "open-failure", "close-throw"] as const) {
+    test(`collection fails closed at ${boundary} at ${rate} tps`, async () => {
+      const counts = { restores: 0, opens: 0, hunts: 0, closes: 0 };
+      await assert.rejects(collectWithHandBack({ hunt: refusal, routes: [navigated], arrives: true, rate, boundary, counts }),
+        boundary === "initial-abort" ? /initial abort/ : boundary.endsWith("dead") || boundary.endsWith("death") ? /dead|died/
+          : boundary === "open-failure" ? /runtime creation failed/ : boundary === "close-throw" ? /runtime cleanup failed/ : /post-restore/);
+      const early = ["initial-dead", "initial-abort", "equipment-death", "chunk-death", "entity-death"].includes(boundary);
+      const opened = !early && !["paused-hit", "resume-hit", "release-hit", "release-hit-pending"].includes(boundary);
+      assert.deepEqual(counts, { restores: early ? 0 : 1, opens: opened ? 1 : 0,
+        hunts: boundary === "close-throw" ? 1 : 0, closes: opened && boundary !== "open-failure" ? 1 : 0 });
+    });
+  }
+  test(`ordinary combat damage after submission stays combat evidence at ${rate} tps`, async () => {
+    const { completion } = await collectWithHandBack({ hunt: refusal, routes: [navigated], arrives: true, rate, boundary: "combat-hit" });
+    assert.equal(completion.status, "succeeded");
+    assert.equal(JSON.parse(completion.detail!).final.health, 19);
+  });
+  for (const hurtCaller of ["fortress-six-rods-rate", "fortress-twelve-rods", "fortress-expedition-kit"]) {
+    test(`collection restores a hurt ${hurtCaller} before runtime admission at ${rate} tps`, async () => {
+      await collectWithHandBack({ hunt: refusal, routes: [navigated], arrives: true, rate, hurtCaller });
+    });
+  }
+}
 
 for (const rate of [20, 10]) {
   for (const { name, scene, want, calls: wanted, returns } of [

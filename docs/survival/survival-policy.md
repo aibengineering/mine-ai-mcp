@@ -95,13 +95,14 @@ For example, use `set_survival_policy` with the current revision:
 | Field                                       | Default                  | Meaning                                                                                                                           |
 | ------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | `combat.engagement`                         | `respond_to_threats`     | Automatic pursuit preference; `defend_only` keeps immediate defence and permitted retreat.                                        |
-| `combat.hide`                               | `when_recovery_possible` | Allows automatic enclosure when recovery is available. `when_exposed` also permits emergency cover without healing prerequisites. |
+| `combat.hide`                               | `when_recovery_possible` | Allows automatic enclosure when recovery is available, and cover from a shooter when no recovery source is available. `when_exposed` also permits emergency cover without healing prerequisites. |
 | `combat.recover`                            | `when_possible`          | Allows recovery inside an independently permitted response.                                                                       |
 | `combat.retreat`                            | `true`                   | Allows combat-owned separation movement.                                                                                          |
 | `combat.melee`, `combat.bow`, `combat.shield` | `true`                 | Permitted attack and guard capabilities.                                                                                          |
 | `combat.terrain.dig`, `combat.terrain.place` | `true`                  | Combat-owned excavation and construction.                                                                                         |
 | `combat.engage_min_health`                  | `12`                     | Minimum health for pursuing a hostile; immediate contact defence is separate.                                                     |
-| `combat.critical_health`                    | `8`                      | Below this health, observed nearby threats can trigger protection before contact; a stationary retreat guard stops below it.      |
+| `combat.critical_health`                    | `8`                      | Below this health, observed nearby threats can trigger protection before contact, and a contact-defence fight hands over to the reflex's hide or evade when one is open. |
+| `combat.guard_min_health`                   | `null`                   | Health below which a stationary retreat guard stops; `null` follows `critical_health`.                                             |
 | `combat.recover_to_health`                  | `18`                     | Recovery target; hostile pursuit uses at least `engage_min_health`.                                                               |
 | `combat.protected_wait_ticks`               | `300`                    | Protected waiting without confirmed quarry damage before rejecting the position.                                                  |
 | `combat.quarry_wait_ticks`                  | `600`                    | Server ticks without confirmed quarry damage across the engagement. Recovery and the guard execution phase pause this clock. |
@@ -261,6 +262,18 @@ reach the bot at the clear range, or at the cover range for a shooter without si
 of the bot; each range is capped by the safe range. Recovery defaults to a fixed
 90-second hold. Repeated moves or healing cannot renew those attempts. Relevant edits settle the current owner
 and reobserve; they never silently extend an active budget.
+
+A flight that runs out of its game-tick clock or its route (not a wall-clock backstop, not a stopped flight) gets one more
+evade (reason `second_flight`, once per cell) before contact defence, when the `retreat` permission is on, no contact is a
+shooter and the margin is unknown or under `fight_margin`. Requested purposes never take it.
+
+A hide with no recovery source, or with reason `cover`, holds its shelter (protective hold) while a threat stays within
+`evade_safe_range`. The hold never eats. It ends `held/exhausted` when `recovery_timeout_ms` is spent (the cell is then
+remembered), or `held/unavailable` when no threat is near or client physics stops.
+
+A footing knock during a hide's centring or shaft dig, or during an evade's route, stop or cover wait, is recovered in
+place; a failed recovery ends the response. The hide or evade result counts the recoveries in `knocks` (absent in legacy
+results); the `hostile_encounter` event does not carry it.
 
 ## Transfer and request continuation
 

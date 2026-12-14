@@ -6,7 +6,8 @@ import type { Heard, Inbox } from "../inbox.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatLine, KnownPlace } from "../mind.ts";
-import type { PlayerMessage, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, PlayerMessage, ProtectedArea } from "../runtime-client.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 
 /** What the chat routing reads from the agent it belongs to. `runSignal` is a getter: `Agent.run` replaces the signal at start. */
 export interface ChatRoutingHost {
@@ -22,6 +23,7 @@ export interface ChatRoutingHost {
   modelFailed(error: ModelUnavailable): number;
   resetModelFailures(): void;
   runSignal(): AbortSignal;
+  combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
 }
 
 /**
@@ -34,7 +36,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
   for (;;) {
     try {
       const snapshot = await host.options.runtime.status();
-      const decision = await mind.chat({ persona, message, history: host.history.slice(0, -1), snapshot, activity: host.activity(), places: host.knownPlaces(), areas: [...host.areas], canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }) }, host.runSignal());
+      const decision = await mind.chat({ persona, message, history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...host.areas], canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }) }, host.runSignal());
       host.resetModelFailures();
       return decision;
     } catch (error) {

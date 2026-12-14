@@ -1,0 +1,17 @@
+template: ../../templates/flat-single-action.yaml
+name: dragon-cloud-default-radius
+tags: [regression]
+description: Dragon breath must warn while its native radius metadata is omitted.
+world:
+  difficulty: normal
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dragon-cloud-default-radius.ts, --without-runtime]
+goal:
+  kind: completion
+  who: Actor

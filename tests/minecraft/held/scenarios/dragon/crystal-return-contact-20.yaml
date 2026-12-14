@@ -1,0 +1,42 @@
+template: ../../../templates/spectator.yaml
+name: crystal-return-contact-20
+tags: [regression, exclusive]
+description: "A new short pedestal and native staircase expose one crystal return to the naturally moving dragon. Held (lean ruling 12): not in the catalog until LC5 qualifies; run it explicitly."
+minecraft: { version: "1.21.4" }
+world:
+  type: default
+  dimension: the_end
+  seed: "81360492"
+  difficulty: normal
+  gamerules: { doMobSpawning: false, keepInventory: true }
+setup:
+  - "tick rate 20"
+  - "kill @e[type=minecraft:end_crystal]"
+  - "fill -15 61 -6 15 68 36 air"
+  - "fill -15 60 -6 15 60 36 end_stone"
+  - "fill -1 55 19 1 62 21 obsidian"
+  - "setblock 0 63 20 bedrock"
+  - "summon minecraft:end_crystal 0.5 64 20.5"
+reset:
+  - "tick rate 20"
+players:
+  - name: Actor
+    pos: [12.5, 61, 0.5]
+    health: 20
+    op: true
+    equipment: { head: diamond_helmet, chest: diamond_chestplate, legs: diamond_leggings, feet: diamond_boots }
+    inventory:
+      - { item: diamond_sword, count: 1 }
+      - { item: diamond_pickaxe, count: 1 }
+      - { item: cooked_beef, count: 16 }
+      - { item: end_stone, count: 64 }
+client:
+  command: bun
+  cwd: ../../..
+  env: { MINE_AI_RAISED_STEP_TERMINAL: "1" }
+  args: [client-host.ts, drivers/crystal-return-contact.ts]
+params:
+  crystal: [0.5, 64, 20.5]
+  next: [10, 61, 0]
+  rate: 20
+goal: { kind: completion, who: Actor, timeout: 180, stillTicks: 520 }

@@ -1,0 +1,64 @@
+template: ../../templates/flat-single-action.yaml
+
+name: level-over-water
+tags: [regression]
+description: >-
+  Runtime stall of run 54 (plan 2026-12-11-l5-runtime-stall): a build leveling a site meets an air cell beside a still
+  pool, and the cell holds water. The in-place break answered broken with no dig, and the in-reach loop spun on that
+  cell with no turn, so the build never returned. Now a liquid cell is refused with a reason, the two dirt cells
+  beside the pool are dug, and each build ends failed with BUILD_INCOMPLETE naming the liquid. The same build
+  repeated gives the same answer, and the pool still stands.
+
+geometry:
+  - fill: { block: stone, from: [-12, -60, -12], to: [16, -60, 12] }
+  # The rim of the pool: stone around a still pool of three water cells, enclosed on every side.
+  - fill: { block: stone, from: [-1, -59, 2], to: [3, -59, 4] }
+  - fill: { block: water, from: [0, -59, 3], to: [2, -59, 3] }
+  # Two dirt cells to level, with a stone block between them and the rim (not in the request).
+  - fill: { block: dirt, from: [-5, -59, 3], to: [-4, -59, 3] }
+  - fill: { block: stone, from: [-3, -59, 3], to: [-3, -59, 3] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: wooden_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # Each build removes the wrong blocks: the dirt cells are dug, the water cells are refused, the build stops.
+    - action: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: -5, y: -59, z: 3, block_name: air }
+          - { x: -4, y: -59, z: 3, block_name: air }
+          - { x: 0, y: -59, z: 3, block_name: air }
+          - { x: 1, y: -59, z: 3, block_name: air }
+          - { x: 2, y: -59, z: 3, block_name: air }
+      expect: failed
+      errorContains: ["BUILD_INCOMPLETE", "a liquid cannot be dug clear"]
+    - action: build_structure
+      input:
+        remove_wrong_blocks: true
+        blocks:
+          - { x: -5, y: -59, z: 3, block_name: air }
+          - { x: -4, y: -59, z: 3, block_name: air }
+          - { x: 0, y: -59, z: 3, block_name: air }
+          - { x: 1, y: -59, z: 3, block_name: air }
+          - { x: 2, y: -59, z: 3, block_name: air }
+      expect: failed
+      errorContains: ["BUILD_INCOMPLETE", "a liquid cannot be dug clear"]
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blocksAt, block: air, positions: [[-5, -59, 3], [-4, -59, 3]] }
+    - { kind: blocksAt, block: water, positions: [[0, -59, 3], [1, -59, 3], [2, -59, 3]] }

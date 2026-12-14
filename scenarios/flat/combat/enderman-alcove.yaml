@@ -26,6 +26,7 @@ client:
   command: bun
   args: ["../../src/client-host.ts", "../../src/hunter.ts"]
 params:
+  allow_below_margin: true
   mob_name: enderman
   drop_name: ender_pearl
   count: 1

@@ -487,7 +487,7 @@ export function observeIncidents(
           yaw: bot.entity.yaw,
           mineflayerUsingHeldItem: bot.usingHeldItem ?? null,
           serverLivingEntityFlags: observedFlags(useFlagsIndex),
-          offHand: bot.inventory.slots?.[45]?.name ?? null,
+          offHand: bot.inventory.slots?.[OFF_HAND_SLOT]?.name ?? null,
           burning: shared === null ? null : (shared & 1) !== 0,
         });
       }

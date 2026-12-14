@@ -1,0 +1,25 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-block-classes-falling-2
+tags: [contract]
+description: "Measures default-state falling entity spawns and final cells in contained columns for one of twelve registry slices; the fake waits for the shipped measurement."
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: block-classes-falling-2
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  stillTicks: 480 # 2 x 231 ticks, rounded up to 20 (T2, 20 and 10 tps).
+  goals:
+    - kind: completion
+      who: Actor

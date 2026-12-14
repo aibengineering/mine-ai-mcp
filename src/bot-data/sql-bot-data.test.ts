@@ -208,6 +208,43 @@ test("waits for a transient database lock while configuring persistent storage",
   assert.deepEqual(reopened.read("PRAGMA journal_mode"), [{ journal_mode: "wal" }]);
 });
 
+test("an old frontier_chunk_materials table gains sky and keeps its rows", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("sky-migration");
+  original.transaction((db) => {
+    db.exec(`DROP TABLE frontier_chunk_materials;
+      CREATE TABLE frontier_chunk_materials (
+        chunk_key TEXT NOT NULL, material TEXT NOT NULL, PRIMARY KEY (chunk_key, material)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|4', 'oak_log');`);
+  });
+  original.close();
+  const migrated = storage.open("sky-migration");
+  assert.deepEqual(migrated.read("SELECT chunk_key, material, sky FROM frontier_chunk_materials"), [
+    { chunk_key: "overworld|-2|4", material: "oak_log", sky: null },
+  ], "the row stays, not known until the chunk is scanned again");
+  migrated.transaction((db) => {
+    db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|5', 'stone', 'open')");
+  });
+  assert.throws(() => migrated.transaction((db) => db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|6', 'stone', 'sideways')")));
+});
+
+test("a fresh database has the sky column on frontier_chunk_materials", (t) => {
+  const migrated = temporarySqlBotData(t, "sky-fresh");
+  assert.ok(migrated.read("SELECT name FROM pragma_table_info('frontier_chunk_materials')").some((row) => row.name === "sky"));
+});
+
+test("an old database gains the empty ground table", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("ground-migration");
+  original.transaction((db) => {
+    db.exec("DROP TABLE IF EXISTS frontier_chunk_ground");
+  });
+  original.close();
+  const migrated = storage.open("ground-migration");
+  assert.deepEqual(migrated.read("SELECT COUNT(*) AS count FROM frontier_chunk_ground"), [{ count: 0 }]);
+});
+
 test("persistent files are stable per world and scope, and neither shares the other's writes", (t) => {
   const storage = persistentBotData(t);
   const shared = storage.open("local/world");

@@ -1,0 +1,90 @@
+name: dragon-perch-reentry
+tags: [regression]
+description: A retained dragon perch staircase has an unsupported outer tread.
+minecraft: { version: "1.21.4" }
+world:
+  type: default
+  dimension: the_end
+  seed: "8675309"
+  difficulty: normal
+  gamerules: { doMobSpawning: false }
+players:
+  - name: DragonFighter
+    pos: [7.3032377915913544, 63, 2.496814886891063]
+    op: true
+    inventory:
+      - { item: diamond_sword, count: 1 }
+      - { item: diamond_pickaxe, count: 1 }
+      - { item: cooked_beef, count: 64 }
+      - { item: end_stone, count: 256 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dragon-perch-reentry.ts]
+setup:
+  - "execute in minecraft:the_end run fill 3 60 -4 12 65 4 end_stone"
+  - "execute in minecraft:the_end run fill 3 60 0 3 60 0 air"
+  - "execute in minecraft:the_end run fill 6 60 0 6 60 0 air"
+  - "execute in minecraft:the_end run fill 3 61 0 7 61 0 air"
+  - "execute in minecraft:the_end run fill 3 61 1 3 61 1 air"
+  - "execute in minecraft:the_end run fill 3 61 2 3 61 2 air"
+  - "execute in minecraft:the_end run fill 3 61 3 3 61 3 air"
+  - "execute in minecraft:the_end run fill 3 61 4 3 61 4 air"
+  - "execute in minecraft:the_end run fill 4 62 -1 5 62 -1 air"
+  - "execute in minecraft:the_end run fill 3 62 0 10 62 0 air"
+  - "execute in minecraft:the_end run fill 3 62 1 5 62 1 air"
+  - "execute in minecraft:the_end run fill 3 62 2 3 62 2 air"
+  - "execute in minecraft:the_end run fill 3 62 3 3 62 3 air"
+  - "execute in minecraft:the_end run fill 3 62 4 3 62 4 air"
+  - "execute in minecraft:the_end run fill 3 63 -1 3 63 -1 bedrock"
+  - "execute in minecraft:the_end run fill 3 63 0 3 63 0 bedrock"
+  - "execute in minecraft:the_end run fill 7 63 0 10 63 0 air"
+  - "execute in minecraft:the_end run fill 3 63 1 3 63 1 bedrock"
+  - "execute in minecraft:the_end run fill 10 63 1 10 63 1 air"
+  - "execute in minecraft:the_end run fill 7 63 2 7 63 2 air"
+  - "execute in minecraft:the_end run fill 9 63 2 10 63 2 air"
+  - "execute in minecraft:the_end run fill 10 63 3 10 63 3 air"
+  - "execute in minecraft:the_end run fill 3 63 4 10 63 4 air"
+  - "execute in minecraft:the_end run fill 3 64 -4 7 64 -4 air"
+  - "execute in minecraft:the_end run fill 9 64 -4 12 64 -4 air"
+  - "execute in minecraft:the_end run fill 3 64 -3 7 64 -3 air"
+  - "execute in minecraft:the_end run fill 9 64 -3 12 64 -3 air"
+  - "execute in minecraft:the_end run fill 3 64 -2 7 64 -2 air"
+  - "execute in minecraft:the_end run fill 9 64 -2 12 64 -2 air"
+  - "execute in minecraft:the_end run fill 3 64 -1 6 64 -1 air"
+  - "execute in minecraft:the_end run fill 10 64 -1 12 64 -1 air"
+  - "execute in minecraft:the_end run fill 3 64 0 6 64 0 air"
+  - "execute in minecraft:the_end run fill 8 64 0 12 64 0 air"
+  - "execute in minecraft:the_end run fill 3 64 1 5 64 1 air"
+  - "execute in minecraft:the_end run fill 10 64 1 12 64 1 air"
+  - "execute in minecraft:the_end run fill 3 64 2 5 64 2 air"
+  - "execute in minecraft:the_end run fill 7 64 2 7 64 2 air"
+  - "execute in minecraft:the_end run fill 9 64 2 12 64 2 air"
+  - "execute in minecraft:the_end run fill 3 64 3 5 64 3 air"
+  - "execute in minecraft:the_end run fill 8 64 3 12 64 3 air"
+  - "execute in minecraft:the_end run fill 3 64 4 12 64 4 air"
+  - "execute in minecraft:the_end run fill 3 65 -4 12 65 -4 air"
+  - "execute in minecraft:the_end run fill 3 65 -3 12 65 -3 air"
+  - "execute in minecraft:the_end run fill 3 65 -2 12 65 -2 air"
+  - "execute in minecraft:the_end run fill 3 65 -1 12 65 -1 air"
+  - "execute in minecraft:the_end run fill 3 65 0 12 65 0 air"
+  - "execute in minecraft:the_end run fill 3 65 1 5 65 1 air"
+  - "execute in minecraft:the_end run fill 8 65 1 12 65 1 air"
+  - "execute in minecraft:the_end run fill 3 65 2 5 65 2 air"
+  - "execute in minecraft:the_end run fill 9 65 2 12 65 2 air"
+  - "execute in minecraft:the_end run fill 3 65 3 5 65 3 air"
+  - "execute in minecraft:the_end run fill 8 65 3 12 65 3 air"
+  - "execute in minecraft:the_end run fill 3 65 4 12 65 4 air"
+tick:
+  - "execute as @e[type=minecraft:ender_dragon,tag=perch_reentry_fixture] run data merge entity @s {DragonPhase:0}"
+params:
+  outer: [9, 63, 0]
+  lower: [8, 62, 0]
+  notch: [6, 60, 0]
+  fountain: [0.5, 67, 0.5]
+  tag: perch_reentry_fixture
+goal:
+  kind: completion
+  who: DragonFighter
+  timeout: 1200
+  stillTicks: 2320

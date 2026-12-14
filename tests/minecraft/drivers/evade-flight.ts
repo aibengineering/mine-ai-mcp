@@ -4,7 +4,6 @@ import type { ClientCompletion } from "mine-labs/client";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { z } from "zod";
-import { readRecentEventsResultSchema } from "../../../src/actions/read-recent-events/contract.ts";
 import { waitForWorldAge } from "../../../src/world/world-age.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
@@ -13,6 +12,7 @@ import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { observeDeaths } from "./deaths.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
+import { flightEvents, setFlightPolicy, waitForNavigationStart } from "./evade-flight-policy.ts";
 import { attributeCommand, createMeasureReader } from "../contract/checks/combat-data-measure.ts";
 import { SERVER_ANSWER_TICKS } from "../../../src/world/world-age.ts";
 import type { Entity } from "prismarine-entity";
@@ -424,53 +424,23 @@ export function flightEvidence(events: readonly unknown[], options: { readonly s
     interruptions: options.interruptions };
 }
 
-/** Read every page of the durable event stream, oldest first. */
-async function flightEvents(context: ScenarioContext): Promise<unknown[]> {
-  const events: unknown[] = [];
-  let remaining: number;
-  do {
-    const page = readRecentEventsResultSchema.parse((await context.call("read_recent_events", { limit: 100 })).result);
-    assert.equal(page.status, "succeeded");
-    events.push(...page.events);
-    remaining = page.remainingEventCount;
-  } while (remaining > 0);
-  return events;
-}
-
 /** Verify the server stored zero speed; command feedback is disabled, so use storage and tellraw. */
-export async function holdShooter(bot: Bot, mob: string): Promise<void> {
+export async function holdShooter(bot: Bot, mob: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const selector = `@e[type=minecraft:${mob},limit=1,sort=nearest]`;
   // Two ticks: twice the measured worst of one at 20/10 tps (held-shooter contract, 2026-11-16).
   const reader = createMeasureReader({ bot }, { responseWithinTicks: 2, stallMs: DRIVER_CLOCK_STOPPED_MS });
   reader.send(`attribute ${selector} minecraft:movement_speed base set 0`);
-  const [answer] = await reader.read([attributeCommand(selector, "minecraft:movement_speed", "total")]);
+  const [answer] = await reader.read([attributeCommand(selector, "minecraft:movement_speed", "total")], signal);
   assert.deepEqual(answer, { present: true, raw: 0 }, "shooter movement speed must be zero");
-}
-
-/** Set and verify policy before navigation or mob spawn can trigger a reflex. */
-async function setFlightPolicy(context: ScenarioContext): Promise<void> {
-  const before = await context.call("view_status", {});
-  assert.ok(before.survivalPolicy?.revision);
-  const result = await context.call("set_survival_policy", { operation: "set", expected_revision: before.survivalPolicy.revision,
-    changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Measure flight from a hostile." });
-  assert.equal(result.result.status, "succeeded", result.summary);
-  const after = await context.call("view_status", {});
-  assert.equal(after.survivalPolicy?.effective.combat.hide, "never");
-}
-
-/** Start the order first, then summon its pursuer in the lane behind the actor. */
-export async function waitForNavigationStart(bot: Bot, start: Vec3, ended: () => boolean): Promise<void> {
-  const result = await waitForWorldAge(bot, Infinity, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS,
-    until: () => bot.entity.position.distanceTo(start) > 0 || ended() });
-  assert.equal(result, "until", `navigation start: server clock ${result}`);
-  assert.ok(bot.entity.position.distanceTo(start) > 0, "navigation ended before the actor moved");
 }
 
 /** Start the order first, then summon its pursuer in the lane behind the actor. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
-  const params = z.strictObject({ mob: z.enum(["zombie", "skeleton"]), target: arenaPoint(context.arena),
+  const params = z.strictObject({ mob: z.enum(["zombie", "skeleton", "creeper"]), target: arenaPoint(context.arena),
     spawn: arenaPoint(context.arena), bases: z.array(z.string()).min(1), maxDistance: z.number().optional(),
     judge: z.enum(["order", "evade", "chain", "resume"]).default("order"), holdShooter: z.boolean().default(false),
+    safeRange: z.number().finite().positive().optional(),
     mode: z.enum(["detour", "no-cover"]).optional(), wall: arenaPoint(context.arena).optional(),
     nextTarget: arenaPoint(context.arena).optional(), alternateNextTarget: arenaPoint(context.arena).optional() }).parse(context.scenario.params);
   if (params.judge === "resume") {
@@ -478,7 +448,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     return runResume(context, { ...params, mode: params.mode, wall: params.wall,
       nextTarget: params.nextTarget, alternateNextTarget: params.alternateNextTarget });
   }
-  await setFlightPolicy(context);
+  await setFlightPolicy(context, params.safeRange === undefined ? {} : { evade_safe_range: params.safeRange });
   assert.equal(context.bot.food, 20, "the actor must start with full food");
   assert.equal(context.bot.health, 7, "the starting wound must be observed");
   const startY = context.bot.entity.position.y;
@@ -498,9 +468,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     await waitForNavigationStart(context.bot, start, () => ended);
     const equipment = params.mob === "skeleton" ? ',HandItems:[{id:"minecraft:bow",count:1},{}]' : "";
     context.bot.chat(`/summon minecraft:${params.mob} ${params.spawn.join(" ")} {PersistenceRequired:1b${equipment}}`);
-    if (params.holdShooter) await holdShooter(context.bot, params.mob);
+    if (params.holdShooter) await holdShooter(context.bot, params.mob, context.signal);
     const result = await order;
-    // The flight policy changes only `hide` (setFlightPolicy), so the default evade timeout is the effective budget.
+    // The flight policy never sets `evade_timeout_ms` (`hide`, and the scene's own `safeRange`), so the default evade timeout is the effective budget.
     const budgetTicks = evadeBudgetTicks(DEFAULT_COMBAT_POLICY);
     const evidence = flightEvidence(await flightEvents(context), { startY, deaths: deaths.deaths.length, health: context.bot.health,
       status: result.result.status, error: "error" in result.result ? String(result.result.error) : undefined,

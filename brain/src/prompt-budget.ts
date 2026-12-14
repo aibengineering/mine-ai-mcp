@@ -10,9 +10,33 @@ import type { MindTier } from "./brain-log.ts";
 /** First-turn prompt tokens a tier may use (spec D1, open choice 1). */
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
-  // The work tier: 6400 for the situation event part (plan 2026-11-15-p4-18-night-reflex-l2 T5, master decision 2026-11-16).
-  work: 6400,
-  goal: 6000,
+  // Death places + recover_items: maximum floor 7196 against room 7170; raise 7320 -> 7350 (master 2026-12-05).
+  // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): work floor 7207 against room 7200; raise 7350 -> 7360 (master 2026-12-08).
+  // A refused situation pick asked again (plan 2026-12-07-l4b-shelter-bed-3 T16): work floor 7439 against room 7210; raise 7360 -> 7600 (master 2026-12-08).
+  // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): work floor 7463 against room 7450 (deficit 13); raise 7600 -> 7650 (7463 + 150 rounded up to the next 50; room 7500).
+  // The death-trip facts (plan 2026-12-11-l5-death-trips T2): the respawn worst keeps its facts line whole at 8538 against room 8600 (budget 8750); at 8500 the fit sheds it; raise 7650 -> 8750.
+  // The go_to usage line and the work rule "A place named by two numbers is x z" (plan 2026-12-11-l5-place-texts T11): work floor 7517 against room 7500 (deficit 17); raise 7650 -> 7700 (7517 + 150 rounded up to the next 50; room 7550).
+  // The merged tree (2026-12-11, merge of claude/phase4-level5 cf5f5be8, Task 11's longer work rule): the respawn worst (death-trip facts, all parts shrinkable) has its facts line whole at room 8532 (budget 8682, estimate 8532) and sheds it at room 8450 (budget 8600); the floor with every part at its floor is 6784 (facts shed there). Work set to 8682, the smallest budget that keeps the facts line whole (measured with step 1 between 8600 and 8700).
+  // The work texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): the death-trip facts line is red at 8700, 8725, 8737, 8744 and 8747, green at 8748, 8749 and 8750 (step 1 in the death-trip test); raise 8682 -> 8748, the smallest budget that keeps that facts line whole.
+  // The work texts of Task 1b (plan 2026-12-11-l5-brain-prompts T1b, changes 2, 3 and 7): the death-trip facts line is red at 8750, 8775, 8788, 8794 and 8796, green at 8797, 8800 (step 1 in the death-trip test); raise 8748 -> 8797, the smallest budget that keeps that facts line whole.
+  // The animals line of Task 2 (plan 2026-12-11-l5-brain-prompts T2): the death-trip facts line is red at 8797 and at every budget below 8875, green from 8875 to 9100 (step 1 in the death-trip test, the exception of the plan's budget rule); raise 8797 -> 8875, the smallest budget that keeps that facts line whole.
+  // the story of each raise is in `.agent/knowledge/facts/prompt-budget.md`.
+  // The build line's list form (plan 2026-12-11-l5-home-record T1, spec D1: 190 more characters in the build usage): the death-trip facts line is red at 8890, 8900 and 8905, green at 8910 and 8950 (a bisection in steps of 5 and 10, not 1); raise 8875 -> 8910, the smallest budget measured that keeps that facts line whole.
+  // The set_home usage line (plan 2026-12-11-l5-home-record T3: one more skill line of 172 characters): the death-trip facts line is red at 8935, 8950 and 8955, green at 8960 (a bisection in steps of 5 and 10, not 1); raise 8910 -> 8960, the smallest budget measured that keeps that facts line whole.
+  // The chest contents in the home line, the store hint and the get_items clause (plan 2026-12-11-l6-storage-stock Task 4, P4-13 row claimed): the death-trip facts line, measured with the store usage line (hasHome), is red at 9000, 9020, 9040, 9050 and 9051, green at 9052 (estimate 9052), 9060 and 9100 (a bisection down to step 1); raise 8960 -> 9052, the smallest budget measured that keeps that facts line whole.
+  // The light_zone usage line (plan 2026-12-11-l6-light-at-home T4: one more skill line of 206 characters, shown to every bot): the death-trip facts line, measured with hasHome, is red at 9052, 9100, 9105, 9110 and 9111, green at 9112 (estimate 9112), 9113, 9115 and 9120 (a bisection down to step 1); raise 9052 -> 9112, the smallest budget measured that keeps that facts line whole.
+  // The held-kinds store hint (plan 2026-12-11-l6-storage-stock-a2 Task 13: the junk hint names only the kinds the home chests do not hold a full stack of): the death-trip facts line is red at 9112, 9150, 9170, 9185 and 9186, green at 9187, 9189, 9193, 9200 and 9300 (a bisection down to step 1); raise 9112 -> 9187, the smallest budget measured that keeps that facts line whole.
+  // The drop_item usage clause "and does not hold a full stack of that item yet" (plan 2026-12-11-l6-storage-stock-a2 Task 13b: 45 more characters in a skill line shown to every bot): the death-trip facts line is red at 9187, 9198, 9199 and 9200, green at 9201, 9204, 9210 and 9250 (a bisection down to step 1); raise 9187 -> 9201, the smallest budget measured that keeps that facts line whole.
+  // The farm usage line of Task 11 (plan 2026-12-11-l5-brain-prompts T11: the size back as `<3|5|7|9>` and what each size plants, a longer skill line shown to every bot): the death-trip facts line is red at 9201, 9212 and 9215, green at 9216, 9218 and 9225 (a bisection down to step 1); raise 9201 -> 9216, the smallest budget measured that keeps that facts line whole.
+  work: 9216,
+  // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
+  // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
+  // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
+  // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): goal floor 5993 against room 5970 (deficit 23); raise 6270 -> 6300 (5993 + 300 rounded up to the next 50; room 6000).
+  // The go_to usage line and the work rule for a place named by two numbers (plan 2026-12-11-l5-place-texts T11): goal floor 6025 against room 6000 (deficit 25, the stance worst); raise 6300 -> 6350 (6025 + 300 rounded up to the next 50; room 6050).
+  // The work and goal texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): goal floor 6078 against room 6050 (deficit 28, the stance worst); raise 6350 -> 6400 (6078 + 300 rounded up to the next 50; room 6100).
+  // The chest need's hint line (plan 2026-12-11-l6-storage-stock-a1 Task 12, the fixture's longest craft clause): goal worst unlimited 5160 with it against 5174 without (the hint cap of six lines drops a farm line for it), floor 3745 against 3688 (+57); room 6250 (6400 less the reserved 150); no raise, the worst fits.
+  goal: 6400,
   narrate: 6000,
   sign: 6000,
 };
@@ -39,7 +63,6 @@ export interface Reservation {
  * needing more than its row changes `PROMPT_BUDGET` in its own commit, visibly. Token figures are estimates.
  */
 export const RESERVED: readonly Reservation[] = [
-  { feature: "P4-13 what is where", tiers: ["work", "goal"], tokens: 150 },
   { feature: "P4-14 long-goal progress", tiers: ["goal"], tokens: 150 },
 ];
 

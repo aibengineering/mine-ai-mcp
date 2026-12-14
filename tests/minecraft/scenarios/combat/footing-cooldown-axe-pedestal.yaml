@@ -1,0 +1,31 @@
+template: ../../templates/combat-assessment.yaml
+
+name: footing-cooldown-axe-pedestal
+tags: [regression]
+description: >-
+  An iron axe in the bag, the actor on a one-block pedestal, a zombie one block below and one out: each hit knocks the
+  actor off its footing, the fight lands it again, and that landing must not restart the swing cooldown. Before the fix
+  the next hit came first every time (hits 20 ticks apart, landing 9 ticks, axe cooldown 23): the actor died with no
+  blow. Passes when the first blow follows the first hit within 70 server ticks and the actor lives (whether the zombie
+  dies is only in the detail: below 12 health the fight may end and evade); a run where the actor struck before it was hit is listed aside as missed (detail "situation":"missed").
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: iron_axe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/footing-cooldown-fight.ts]
+
+params:
+  observeTicks: 400
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

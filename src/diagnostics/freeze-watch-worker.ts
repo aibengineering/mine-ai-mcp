@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { createFreezeCheck, readMarkers } from "./freeze-watch-check.js";
-import { freezeViews, offsetToMainClockMs, stalledForMs, type FreezeWatchWorkerData } from "./freeze-watch.js";
+import { createFreezeCheck, readMarkers, readOpenSections } from "./freeze-watch-check.js";
+import {
+  freezeClockMs,
+  freezeViews,
+  offsetToMainClockMs,
+  SECTION_OVERFLOW_INDEX,
+  stalledForMs,
+  type FreezeWatchWorkerData,
+} from "./freeze-watch.js";
 
 const { shared, dir, botName, stallMs, mainWallMinusClockMs }: FreezeWatchWorkerData = workerData;
 const toMainClock = offsetToMainClockMs(mainWallMinusClockMs);
@@ -43,13 +50,23 @@ async function mainThreadStack(budgetMs: number): Promise<string | string[]> {
 async function record(stalled: number): Promise<void> {
   const stallStart = wallTimeOf(views.bump[0]!);
   const snapshot = readMarkers(views, wallTimeOf);
+  // The sections hold main-thread stamps: read them on the main clock, as the stall is measured.
+  const openSections = readOpenSections(views, freezeClockMs() + toMainClock);
+  const sectionOverflow = Atomics.load(views.sections.counters, SECTION_OVERFLOW_INDEX);
   const stack = await mainThreadStack(500);
   const memory = process.memoryUsage();
   const file = path.join(dir, `freeze-${stallStart.replace(/[:.]/g, "-")}.json`);
   fs.mkdirSync(dir, { recursive: true });
   const fd = fs.openSync(file, "w");
   try {
-    fs.writeSync(fd, JSON.stringify({ bot: botName, stallStart, stalledForMs: stalled, stallMs, markers: snapshot, memory, stack }, null, 2));
+    fs.writeSync(
+      fd,
+      JSON.stringify(
+        { bot: botName, stallStart, stalledForMs: stalled, stallMs, markers: snapshot, openSections, sectionOverflow, memory, stack },
+        null,
+        2,
+      ),
+    );
   } finally {
     fs.closeSync(fd);
   }

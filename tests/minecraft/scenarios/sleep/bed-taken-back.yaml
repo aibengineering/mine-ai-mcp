@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-taken-back
+tags: [regression, exclusive]
+description: A bed sleep placed outside every protected region is broken and carried again after a night slept to the morning. The answer names the taken bed, and its cells are air.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sleep-take-back.ts]
+reset: []
+setup:
+  - fill -6 -62 -6 6 -62 6 stone
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -7 -61 -7 7 -60 -7 stone
+  - fill -7 -61 7 7 -60 7 stone
+  - fill -7 -61 -7 -7 -60 7 stone
+  - fill 7 -61 -7 7 -60 7 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - fill 0 -61 -1 4 -58 1 stone
+  - fill 1 -60 0 3 -59 0 air
+  - difficulty peaceful
+  - gamerule playersSleepingPercentage 101
+  - gamerule doDaylightCycle true
+  - time set 22400
+players:
+  - name: Actor
+    pos: [1.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+params:
+  expectTakeBack: taken
+goal:
+  kind: all
+  # goal.timeout counts game seconds (20 ticks each, trial/run.ts), not wall. The longest still span was logged at tick 1096-1122 across the nine T9 runs (six at 20 tps, three at 10 tps); the default 120 s (2400 ticks) leaves room at both rates.
+  timeout: 120
+  # The night in bed is one still span: longest 987-994 ticks over 6 runs at 20 tps (987, 992, 993, 993, 987, 994), and 1015-1016 over 3 runs at 10 tps (1016, 1016, 1015; the tick10 copy with `tick rate 10` in setup). 2 x 1016 = 2032, rounded up to 2040 (covers both rates).
+  stillTicks: 2040
+  goals:
+    - { kind: hasItem, who: Actor, item: red_bed, count: 1 }
+    - { kind: blocksAt, block: air, positions: [[2, -60, 0], [3, -60, 0]] }
+    - { kind: completion, who: Actor }

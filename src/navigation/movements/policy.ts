@@ -7,6 +7,8 @@
 import type { BlockObservation, BlockPosition, WorldView } from "../world/world.js";
 import type { MovementKind } from "./movement.js";
 import type { DiveAdmission } from "../world/swimming.js";
+import type { FallRule } from "../../world/fall-damage.js";
+import type { DarkStepPriceProvider } from "../step-field.js";
 
 export interface ToolSelection {
   readonly itemType: number | null;
@@ -32,10 +34,24 @@ export interface DigTimeEstimator {
 /** The refusal of a step into a cell lava is about to flow into; an escape leg prices it (`relaxedForEscape`). */
 export const LAVA_SPREAD_REASON = "lava beside or above this cell can flow into it";
 
+/**
+ * The typed cause of a prohibition. `unharvestable` names the registry block a carried tool cannot harvest
+ * (`blockType`), so a census reads the identity, never the prose.
+ */
+export type PolicyCause = "opens_into_liquid" | "unharvestable";
+
 export type PolicyDecision =
   | { readonly kind: "allowed" }
-  | { readonly kind: "prohibited"; readonly reason: string; readonly cause?: "opens_into_liquid" }
+  | { readonly kind: "prohibited"; readonly reason: string; readonly cause?: PolicyCause; readonly blockType?: number }
   | { readonly kind: "penalized"; readonly reason: string; readonly cost: number };
+
+/** The refusal of a break no carried tool can harvest, named by its registry block so a census counts the identity. */
+export function unharvestableRefusal(blockType: number): BreakEvaluation {
+  return {
+    decision: { kind: "prohibited", reason: "no carried tool can harvest this block", cause: "unharvestable", blockType },
+    tool: { itemType: null, expectedTicks: 20 },
+  };
+}
 
 /**
  * The one prohibition that answers a route break and not a target break.
@@ -55,8 +71,11 @@ export const BREAK_UNDER_WATER = "the block is under water: the bot never mines 
 /** Why a break was refused, in the words the pinned-bot failure text counts them by. */
 export type BreakRefusalCause = "opens_into_liquid" | "under_water" | "protected";
 
-/** The counted cause of a refused break: the flood rule and the under-water rule by their own mark, anything else is a protection. */
-export function breakRefusalCause(decision: { readonly reason: string; readonly cause?: "opens_into_liquid" }): BreakRefusalCause {
+/**
+ * The counted cause of a refused break: the flood rule and the under-water rule by their own mark, anything else is a protection.
+ * An `unharvestable` refusal is counted as a protection too: the start-refusal and pinned-body texts keep their wording.
+ */
+export function breakRefusalCause(decision: { readonly reason: string; readonly cause?: PolicyCause }): BreakRefusalCause {
   if (decision.cause === "opens_into_liquid") return "opens_into_liquid";
   return decision.reason === BREAK_UNDER_WATER ? "under_water" : "protected";
 }
@@ -88,6 +107,14 @@ export interface OwnRegionEscape {
   readonly close: () => void;
 }
 
+/** One synchronous reading of health, danger line and the body's fall attributes. */
+export interface HurtingDropSnapshot {
+  readonly health: number;
+  readonly criticalHealth: number;
+  readonly budget: number | null;
+  readonly rule: FallRule;
+}
+
 export interface MovementPolicy {
   /** Scoped open-water admission, supplied by the navigation runtime. */
   readonly dive?: DiveAdmission;
@@ -109,8 +136,19 @@ export interface MovementPolicy {
   readonly allowDownward: boolean;
   readonly maximumDrop: number;
   readonly maximumBucketDrop?: number;
+  /** One last-resort dry fall, armed only after an escape's ordinary searches fail. */
+  readonly hurtingDrop?: { readonly budget: number; readonly rule: FallRule } | null;
+  /** The body's current health margin and fall attributes, re-read before takeoff. */
+  readonly hurtingDropNow?: () => HurtingDropSnapshot;
   /** The block a route places, or null. A run reads it once per search, so a live selection still plans one block per route. */
   readonly scaffold: ScaffoldSelection | null;
+  /**
+   * What a dark cell costs, asked once at the start of each search with the goal's estimate from the start (`DarkStepPrice`, owner 2026-12-12;
+   * the careful weight of a dark start with a lit cell in reach, plan 2026-12-11-l5-death-trips-a3). Absent: no cell is priced for the dark.
+   * It is a hook of its own and not a `decideStep` rule: that closure is built once with the policy and cannot know the search's hour, and an
+   * escape or evade, which must walk at the old prices, drops the hook (`relaxedForEscape`) or opts out in its request (`darkCost: false`).
+   */
+  readonly darkStepPrice?: DarkStepPriceProvider;
   readonly placementPenalty: number;
   readonly movementTicks: Readonly<Record<MovementKind, number>>;
   /**

@@ -1,10 +1,17 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
+import { boatMaterials } from "./boats.ts";
+import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
+import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
+import { animalsNearby } from "./animals-nearby.ts";
+import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
+import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
-import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
@@ -15,18 +22,14 @@ import { describeTime } from "./time-spent.ts";
  * never this text.
  */
 
-/** The player inventory's main slots (hotbar included): a full inventory stops crafting and gathering. */
-const INVENTORY_SLOTS = 36;
-/** Steps of the current objective shown to the work tier: the latest ones are what it needs. */
-const PROMPT_STEPS = 10;
 /** The latest steps whose detail is never cut: the reason the model must follow is in the last ones. */
 const WHOLE_DETAIL_STEPS = 2;
 
 /** What each level keeps of a list: its first entry is level 0 (`Infinity`: all). */
 const STEPS_SHOWN = [PROMPT_STEPS, 6, 3];
-const STEP_DETAIL_CHARS = 160;
+export const STEP_DETAIL_CHARS = 160;
 const FAILURES_NOT_REFUSED_SHOWN = [Infinity, 3, 1];
-const FAILURE_DETAIL_CHARS = [Infinity, 300, 160];
+export const FAILURE_DETAIL_CHARS = [Infinity, 300, 160];
 const PLAYERS_SHOWN = [Infinity, 8, 3];
 const AREAS_SHOWN = [10, 5, 2];
 const PAUSED_SHOWN = [Infinity, 2, 1];
@@ -34,11 +37,12 @@ const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
+const ANIMALS_SHOWN = [Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "failures", "players", "areas", "paused", "situation-event"],
-  goal: ["lately", "players", "areas", "hints"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"],
+  goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
   sign: [],
@@ -47,6 +51,41 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
 /** The level's cap on a list (the last level's value for a level past the table). */
 function shownAt(table: readonly number[], level: number): number {
   return table[Math.min(level, table.length - 1)] ?? Infinity;
+}
+
+/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
+const BOAT_MATERIALS = boatMaterials();
+const STAY_TRIES_SHOWN = [6, 3, 1];
+
+/** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
+function stayBoatClause(view: StayView, carried: BotSnapshot["inventory"]): string {
+  if (!view.tried.some((entry) => (entry.codes.NAVIGATION_DEEP_WATER ?? 0) > 0)
+    || carriesFamily(carried, "boat") || carried.some((stack) => stack.count > 0 && BOAT_MATERIALS.boats.has(stack.name))) return "";
+  const counts = [...BOAT_MATERIALS.counts].sort((a, b) => a - b).join(" or ");
+  if (counts === "") return "";
+  const planks = carried.filter((stack) => BOAT_MATERIALS.planks.has(stack.name)).reduce((total, stack) => total + stack.count, 0);
+  return ` No boat carried; a boat needs ${counts} planks of one wood (carried planks: ${planks}).`;
+}
+
+/** Each step's result remains data, quoted so a result cannot create another prompt paragraph. */
+function describeStayTry(entry: StayTry): string {
+  const outcomes: string[] = [];
+  if (entry.done > 0) outcomes.push(`done ${entry.done}`);
+  if (entry.unchanged > 0) outcomes.push(`inventory unchanged${entry.unchanged === entry.done ? "" : ` ${entry.unchanged}`}: ${JSON.stringify(cut(entry.lastUnchangedDetail ?? "", 80))}`);
+  const codes = Object.entries(entry.codes).map(([code, count]) => `${code} ${count}`).join(", ");
+  if (entry.failed > 0) outcomes.push(`failed ${entry.failed}${codes === "" ? "" : `: ${codes}`}`);
+  const interrupted = entry.count - entry.done - entry.failed;
+  if (interrupted > 0) outcomes.push(`interrupted ${interrupted}`);
+  return `${JSON.stringify(entry.step)} ${entry.count}x (${outcomes.join(", ")})`;
+}
+
+/** Facts about this stay across objectives, shortened by tried-entry count only. */
+export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
+  const render = (level: number): string => {
+    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
+    return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
+  };
+  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
 }
 
 /** "and N more" after the shown entries, when some were left out. */
@@ -139,11 +178,11 @@ function fixedPart(key: string, text: string, before = "\n"): PromptPart {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
  * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[]): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
-    fixedPart("condition", conditionLine(snapshot, places)),
+    fixedPart("condition", conditionLine(snapshot, places, combatStance)),
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
@@ -190,9 +229,22 @@ function stepsPart(steps: readonly StepRecord[]): PromptPart {
   return { key: "steps", render, maxLevel: STEPS_SHOWN.length - 1, label };
 }
 
+/** Carried changes and successful steps since this objective began, independent of the recent-step list. */
+function madePart(made: MadeSoFar | null | undefined): PromptPart {
+  const render = (level: number): string => {
+    if (made == null || made.stepsTaken === 0) return "";
+    const head = `Since this objective began (${made.stepsTaken} step${made.stepsTaken === 1 ? "" : "s"}, ${made.minutes} min): `;
+    const success = `${made.doneSteps} step${made.doneSteps === 1 ? "" : "s"} succeeded`;
+    if (level >= 2) return head + success;
+    const labels = level === 0 && made.doneLabels.length > 0 ? `: ${made.doneLabels.map((label) => JSON.stringify(cut(label, 80))).join("; ")}` : "";
+    return `${head}carried now ${carriedChange(made)} compared with then; ${success}${labels}`;
+  };
+  return { key: "made", maxLevel: 2, render, label: (level) => `made: level ${level}` };
+}
+
 function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
   const times = failure.count > 1 ? `failed ${failure.count} times, the last ` : "";
-  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now)" : "";
+  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now: do not send it)" : "";
   return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(failure.detail, detailChars)}`;
 }
 
@@ -217,7 +269,7 @@ function failuresPart(failures: readonly EarlierFailure[]): PromptPart {
   const render = (level: number): string => {
     if (failures.length === 0) return "";
     const lines = failuresShown(failures, level).map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
-    return `Steps that failed lately in this objective (sent again as they are, they fail again; the reason says what to do instead; one that failed twice is refused):\n${lines.join("\n")}`;
+    return `Steps that failed lately in this objective (the reason says what to do instead):\n${lines.join("\n")}`;
   };
   const label = (level: number) => `failures: ${failuresShown(failures, level).length} of ${failures.length} lines, details cut to ${shownAt(FAILURE_DETAIL_CHARS, level)} characters`;
   return { key: "failures", render, maxLevel: FAILURES_NOT_REFUSED_SHOWN.length - 1, label };
@@ -256,10 +308,11 @@ function eventObjectiveText(objective: Objective): string {
 
 /** The event's first line: the cause, then what runs now (deciding) or what is set aside (a later call), when there is one. */
 function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const { info, objective, running, deciding } = situation;
+  const { info, objective, running, deciding, chosen } = situation;
   let clause = "";
   if (deciding && running !== null) clause = ` Running now: ${running}${objective === null ? "" : ` for ${eventObjectiveText(objective)}`}.`;
   if (!deciding && objective !== null) clause = ` Set aside: ${eventObjectiveText(objective)}.`;
+  if (chosen !== undefined) clause += ` Chosen just before, not started yet: ${chosen}. Another step replaces it; carry on lets it run.`;
   return `- Event: ${info.cause}.${clause}`;
 }
 
@@ -267,7 +320,10 @@ function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
 function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): string {
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  return `- What you can do now (your choice): ${forms}.${stop}`;
+  const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
+  const { refused } = situation;
+  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${refused.reason}. Choose one of the options listed above.`;
+  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
 }
 
 /**
@@ -284,16 +340,35 @@ export function situationEventPart(situation: NonNullable<WorkInput["situation"]
   return { key: "situation-event", render, maxLevel: 1, label: () => "situation-event: facts line dropped", before: "\n" };
 }
 
+/**
+ * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
+ * them at level 0, then the first 3, then the first one. Empty when no animal is loaded.
+ */
+function animalsPart(snapshot: BotSnapshot): PromptPart {
+  const animals = animalsNearby(snapshot.mobs);
+  const render = (level: number): string => {
+    if (animals.length === 0) return "";
+    const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
+    const left = animals.length - shown.length;
+    return `- Animals nearby: ${shown.join(", ")}${left > 0 ? `, ${andMore(left)}` : ""}.`;
+  };
+  const label = (level: number) => `animals: ${Math.min(animals.length, shownAt(ANIMALS_SHOWN, level))} of ${animals.length} shown`;
+  return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
-    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester]),
+    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
+    animalsPart(input.snapshot),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps),
+    madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", nowCarried(input), "\n\n"),
   ];
@@ -314,8 +389,10 @@ function hintsKept(opportunities: readonly Opportunity[], level: number): Opport
 }
 
 function hintsPart(input: GoalInput): PromptPart {
-  const render = (level: number): string =>
-    `Things that could use doing, by what they are for: ${describeOpportunities(drawnFirst(hintsKept(input.opportunities, level), input.drawn))}`;
+  const render = (level: number): string => {
+    const kept = hintsKept(input.opportunities, level);
+    return `Things that could use doing, by what they are for: ${describeOpportunities([...kept.filter((hint) => hint.pressing), ...drawnFirst(kept.filter((hint) => !hint.pressing), input.drawn)])}`;
+  };
   const label = (level: number) => `hints: ${hintsKept(input.opportunities, level).length} of ${input.opportunities.length} lines`;
   return { key: "hints", render, maxLevel: HINT_LINES_SHOWN.length - 1, label };
 }
@@ -333,8 +410,10 @@ function latelyPart(lately: readonly string[]): PromptPart {
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
-    ...situationParts(input.snapshot, "nothing", input.places, input.areas, []),
+    ...situationParts(input.snapshot, "nothing", input.places, input.areas, [], input.combatStance),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
+    fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),
     fixedPart("time", `How you spent the last hour: ${describeTime(input.time)}.`, "\n\n"),
     latelyPart(input.lately),
@@ -350,13 +429,16 @@ export function narrateParts(input: NarrateInput, news: string, tell: string): P
 
 /** An order outcome, new phase or event fact, with the matching instruction to tell its requester. */
 export function narrateText(input: NarrateInput): { readonly news: string; readonly tell: string } {
+  // The objective and the detail are quoted in every branch: the model's words (a give_up reason) never break a line.
+  const objective = JSON.stringify(input.objective);
+  const detail = JSON.stringify(input.detail);
   const news = input.outcome === "event"
-    ? `A situation related to the request ${JSON.stringify(input.objective)} has this answer or end: ${input.detail}.`
+    ? `A situation related to the request ${objective} has this answer or end: ${detail}.`
     : input.outcome === "done"
-      ? `What you were asked ("${input.objective}") is done: ${input.detail}.`
+      ? `What you were asked (${objective}) is done: ${detail}.`
       : input.outcome === "failed"
-        ? `You stopped working on "${input.objective}": ${input.detail}.`
-        : `You are working on what you were asked ("${input.objective}"). Now you start ${input.detail}.`;
+        ? `You stopped working on ${objective}: ${detail}.`
+        : `You are working on what you were asked (${objective}). Now you start ${detail}.`;
   const tell = input.outcome === "progress"
     ? "If it helps the players around you follow what you do and why, tell them in one short line, in character; if it adds nothing to what was already said, reply with an empty say."
     : input.outcome === "event"

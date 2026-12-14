@@ -1,11 +1,16 @@
 // Helpers shared by the agent tests of this folder: a running agent over a fake runtime, chat lines, other agents.
 import { Agent, type AgentOptions } from "../agent.ts";
-import { INSTANT_TYPING } from "../body.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import { TillFacts } from "../farming/site.ts";
 import type { Persona } from "../persona.ts";
 import { OtherAgents } from "../other-agents.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { AgentMemory } from "./agent-memory.ts";
+import { FailedSteps } from "./failed-steps.ts";
+import { GameFacts } from "./game-facts.ts";
+import { StepRunner } from "./step-runner.ts";
 
 export function steveAt(x: number) {
   return { username: "Steve", position: { x, y: 64, z: 0 } };
@@ -14,6 +19,19 @@ export function steveAt(x: number) {
 /** The other agents of a test: the fixed names only, none of them the agent's own (no file, so no re-read). */
 export function others(...names: string[]): OtherAgents {
   return new OtherAgents("", names, null);
+}
+
+/** A real step runner and journal without the agent's polling or model loop. */
+export function stepRunnerFor(runtime: FakeRuntime, persona: Partial<Persona> = {}) {
+  const events: BrainEvent[] = [];
+  const options: AgentOptions = { runtime, persona: testPersona(persona), mind: scriptedMind().mind,
+    otherAgents: others(), log: () => {}, journal: (event) => events.push(event) };
+  const body = new Body(runtime, options.log, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log),
+    failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {},
+    journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  return { runner, body, events };
 }
 
 /** A running agent (chat handling and work loop) over a fake runtime; stopped when the test ends. */

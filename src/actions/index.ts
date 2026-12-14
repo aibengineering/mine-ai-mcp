@@ -82,6 +82,7 @@ export interface ActionDependencies {
 
 export interface ActionCatalogOptions {
   readonly debugExecuteJavaScript?: boolean;
+  readonly collectionRandom?: () => number;
 }
 
 export function createActions(
@@ -114,14 +115,14 @@ export function createActions(
     createBuildStructureAction(bot, navigation, botData),
     createTendCropsAction(bot, navigation),
     createCancelForegroundAction(cancelForegroundAction),
-    createCollectBlockAction(bot, navigation, discarded),
+    createCollectBlockAction(bot, navigation, discarded, options.collectionRandom),
     createCraftItemAction(bot, navigation, seen),
     createDropItemAction(bot, navigation, discarded),
     createBarterAction(bot, navigation),
     createEatFoodAction(bot),
     createEquipAction(bot),
     createExploreFrontierAction(bot, navigation, frontier, botData),
-    createCollectMobDropAction(bot, navigation, combat, discarded, undefined, budgets),
+    createCollectMobDropAction(bot, navigation, combat, discarded, undefined, budgets, combatContext),
     createActivatePortalAction(bot, navigation),
     createLocateStrongholdAction(bot, navigation, botData, strongholdEyeFlights),
     createEnterNetherPortalAction(bot, navigation),
@@ -149,9 +150,9 @@ export function createActions(
     createViewCraftingRequirementsAction(bot, seen),
     createViewItemFamilyAction(bot),
     createViewSmeltingRecipesAction(bot),
-    createViewBlockDropsAction(bot),
+    createViewBlockDropsAction(bot, botData, () => combat.policy.effective.combat.fight_margin),
     createViewFrontierAction(botData, () => snapshotBotStatus(bot)),
-    createViewStatusAction(bot, botData, observeStatusActivity, () => navigation.coverExit(), () => combat.policy.effective.combat.fight_margin, combatContext),
+    createViewStatusAction(bot, botData, observeStatusActivity, () => navigation.coverExit(), () => combat.policy.effective.combat.fight_margin, combatContext, seen),
   ];
   if (options.debugExecuteJavaScript) {
     actions.push(createDebugSetPathfinderTelemetryAction(navigation), createDebugExecuteJavaScriptAction(bot));

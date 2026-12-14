@@ -134,10 +134,12 @@ test("wake before the night is skipped frees her at once with the night on and t
   const events = watchSleep(h.bot);
   await sleepIn(h);
   await h.bot.wake();
-  await h.clock.advance(DELIVERY_MS * 2);
+  // The wake, then both halves free one server tick later (contract check `bed-wake-occupied`): four deliveries cover that tick at 20 tps.
+  await h.clock.advance(DELIVERY_MS * 4);
   assert.deepEqual(events, ["sleep", "wake"]);
   assert.equal(h.bot.isSleeping, false);
   assert.equal(occupiedAt(h, BED_FOOT), "false");
+  assert.equal(occupiedAt(h, BED_HEAD), "false");
   assert.ok(h.bot.time.timeOfDay >= NIGHT);
   assert.equal((h.bot.entity.metadata as unknown[])[keyOf(h.bot, "pose")], 0);
 });
@@ -162,6 +164,24 @@ test("a sleep left alone is cut off 100 ticks on by the server skipping the nigh
   assert.ok(h.bot.time.time >= 24_000 && h.bot.time.time - 24_000 <= 20, `the dawn: ${h.bot.time.time}`);
   assert.equal(times.at(-1), h.bot.time.time);
   assert.equal(occupiedAt(h, BED_FOOT), "false");
+});
+
+test("playersSleepingPercentage above 100 never skips the night: one sleeper alone is still asleep 200 server ticks on, at 20 and at 10 ticks a second (plan 2026-11-08-p4-10-upkeep-purpose-a7 T1)", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const h = bedroom({ server: { ticksPerSecond, playersSleepingPercentage: 101 } });
+    const events = watchSleep(h.bot);
+    await sleepIn(h);
+    const asleepAt = h.server.gameTime;
+    // Long enough for 200 server ticks at this rate (the clock runs 1000 / ticksPerSecond ms a tick), plus a second for the packets in flight.
+    await h.clock.advance((200 * 1_000) / ticksPerSecond + 1_000);
+    assert.ok(h.server.gameTime - asleepAt >= 200, `${h.server.gameTime - asleepAt} server ticks at ${ticksPerSecond} a second`);
+    assert.deepEqual(events, ["sleep"], `still asleep 200 ticks on at ${ticksPerSecond} a second`);
+    assert.equal(h.bot.isSleeping, true);
+  }
+});
+
+test("a playersSleepingPercentage below 100 is refused: no check measured a share under the game's own, so the fake does not guess it", () => {
+  assert.throws(() => createFakeBot({ server: { playersSleepingPercentage: 50 } }), /playersSleepingPercentage 50: 100 or above/u);
 });
 
 test("another player awake keeps the night: no skip, the sleeper stays asleep; the others asleep too, the skip comes", async () => {
@@ -402,3 +422,27 @@ test("a sleeper whose health is set to 0 by the scene wakes as she dies: not asl
   await sleepIn(h);
   assert.equal(h.bot.isSleeping, true, "she can sleep again: the bed is free and the sleeper record is gone");
 });
+
+/** The centre of the cell before the foot, where the dawn wake falls back to. */
+const BEFORE_FOOT = new Vec3(0.5, 64, 0.5);
+
+// The fake's own rule between the two measured shapes (contracts `bed-wake-position`, `-pocket`): these shapes are unmeasured on a server.
+for (const { why, cells, sent } of [
+  { why: "feet cell beside the head solid", cells: { "2,64,1": "stone" }, sent: [BEFORE_FOOT] },
+  { why: "head cell beside the head solid", cells: { "2,65,1": "stone" }, sent: [BEFORE_FOOT] },
+  { why: "cell beside the head not loaded", cells: { "2,64,1": "void" }, sent: [BEFORE_FOOT] },
+  { why: "cells beside the head and before the foot both blocked", cells: { "2,64,1": "stone", "0,65,0": "stone" }, sent: [] },
+]) {
+  test(`the dawn wake's position with the ${why}`, async () => {
+    const h = bedroom({
+      position: { x: -1.5, y: 64, z: 0.5 },
+      cells: { ...BED_CELLS, ...(cells as NonNullable<FakeBotOptions["cells"]>) },
+      server: { timeOfDay: 23_300, playersSleepingPercentage: 101 },
+    });
+    await sleepIn(h);
+    // 158 ticks from 23300 to the window's end, 20 a second.
+    await h.clock.advance(9_000);
+    assert.equal(h.bot.isSleeping, false);
+    assert.deepEqual(h.server.sentPositions, sent);
+  });
+}

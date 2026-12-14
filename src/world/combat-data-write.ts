@@ -4,41 +4,19 @@
  * `combat-data-items-*` (each logs a `MEASURED <json>` line when it runs); the jar adds the damage types.
  *
  * Usage: `bun src/world/combat-data-write.ts <server.jar> <version> <scenario log>...`
+ * Armour only: `bun src/world/combat-data-write.ts --armour <version> <scenario log>`
  * The logs are the ones `scenario-repeat.sh` leaves (`.tmp/scenario-repeat/<tag>-1.log`). Run once per measured version
  * and commit the file; the runtime never reads a jar or a log.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import type { CombatDataFile, MeasuredItemAttack, MeasuredMob, MeasuredPart } from "./combat-data-file.js";
+import { isDeepStrictEqual } from "node:util";
 import { extractDamageTypes } from "./damage-types-extract.js";
-
-const MEASURED_MARK = "MEASURED ";
-
-/** The JSON object that starts at `from` (balanced braces, strings skipped); throws when the text ends inside it. */
-function objectTextAt(text: string, from: number): string {
-  let depth = 0;
-  let inString = false;
-  for (let index = from; index < text.length; index += 1) {
-    const char = text[index]!;
-    if (inString) {
-      if (char === "\\") index += 1;
-      else if (char === '"') inString = false;
-    } else if (char === '"') inString = true;
-    else if (char === "{") depth += 1;
-    else if (char === "}" && --depth === 0) return text.slice(from, index + 1);
-  }
-  throw new Error(`${MEASURED_MARK}line cut off: ${text.slice(from, from + 80)}`);
-}
+import { measuredObjects } from "./measured-lines.js";
 
 /** Every `MEASURED <json>` object in a scenario log, in order; a cut-off or invalid one throws (a partial measurement must not be shipped). */
 export function parseMeasuredLines(log: string): MeasuredPart[] {
-  const parts: MeasuredPart[] = [];
-  let at = log.indexOf(MEASURED_MARK);
-  while (at >= 0) {
-    const start = at + MEASURED_MARK.length;
-    parts.push(JSON.parse(objectTextAt(log, start)) as MeasuredPart);
-    at = log.indexOf(MEASURED_MARK, start);
-  }
-  return parts;
+  return measuredObjects(log).map((part) => part as MeasuredPart);
 }
 
 const sorted = <T>(record: Readonly<Record<string, T>>): Record<string, T> =>
@@ -108,16 +86,29 @@ export function gameVersionArgument(version: string): string {
   return version;
 }
 
+/** Replace only the armour section, requiring one distinct complete measurement (logs may repeat it). */
+export function mergeArmourOnly(shipped: CombatDataFile, parts: readonly MeasuredPart[]): CombatDataFile {
+  const armourParts: NonNullable<MeasuredPart["armour"]>[] = [];
+  for (const { armour } of parts) {
+    if (armour !== undefined && !armourParts.some((before) => isDeepStrictEqual(before, armour))) armourParts.push(armour);
+  }
+  if (armourParts.length !== 1) throw new Error(`one armour part expected, got ${armourParts.length}`);
+  return { ...shipped, armour: sorted(armourParts[0]!) };
+}
+
 if (import.meta.main) {
   const [jar, versionArgument, ...logs] = process.argv.slice(2);
   if (jar === undefined || versionArgument === undefined || logs.length === 0) {
     console.log("Usage: bun src/world/combat-data-write.ts <server.jar> <version> <scenario log>...");
+    console.log("       bun src/world/combat-data-write.ts --armour <version> <scenario log>");
     process.exit(2);
   }
   const version = gameVersionArgument(versionArgument);
   const parts = logs.flatMap((path) => parseMeasuredLines(readFileSync(path, "utf8")));
-  const file = mergeCombatData(version, parts, extractDamageTypes(new Uint8Array(readFileSync(jar))));
   const target = new URL(`./data/combat-data/${version}.json`, import.meta.url);
+  const file = jar === "--armour"
+    ? mergeArmourOnly(JSON.parse(readFileSync(target, "utf8")) as CombatDataFile, parts)
+    : mergeCombatData(version, parts, extractDamageTypes(new Uint8Array(readFileSync(jar))));
   writeFileSync(target, `${JSON.stringify(file)}\n`);
   console.log(`${Object.keys(file.mobs).length} mobs, ${Object.keys(file.items).length} items, ${Object.keys(file.damageTypes).length} damage types written to ${target.pathname}`);
 }

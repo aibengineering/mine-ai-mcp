@@ -7,6 +7,8 @@ import {
 import type { MineAiScenarioContext } from "./scenario-client.ts";
 import path from "node:path";
 import { Vec3 } from "vec3";
+import { waitForWorldAge } from "../../src/world/world-age.ts";
+import { DRIVER_CLOCK_STOPPED_MS } from "../../tests/minecraft/drivers/server-ticks.ts";
 import { startFreezeWatch, type FreezeWatch, type FreezeWatchOptions } from "../../src/diagnostics/freeze-watch.ts";
 
 export type Runtime = Awaited<ReturnType<typeof createMinecraftRuntime>>;
@@ -188,6 +190,43 @@ export function declaredEntities(context: MineAiScenarioContext): DeclaredEntity
   });
 }
 
+/** A fixture predicate owns its cancellable poll, including death/end with no later physics or time packet. */
+export async function waitForScenarioFact(context: Pick<MineAiScenarioContext, "bot" | "signal">,
+  fact: () => boolean, label: string, ticks = 400): Promise<void> {
+  const { bot, signal } = context;
+  signal.throwIfAborted();
+  if (!(bot.health > 0)) throw new Error(`Actor died while waiting for ${label}.`);
+  const stopped = new AbortController();
+  const abort = () => stopped.abort(signal.reason);
+  const death = () => stopped.abort(new Error(`Actor died while waiting for ${label}.`));
+  const end = () => stopped.abort(new Error(`Actor disconnected while waiting for ${label}.`));
+  bot.on("death", death); bot.on("end", end);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const outcome = await waitForWorldAge(bot, ticks, { signal: stopped.signal, until: fact,
+      wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS });
+    if (outcome !== "until") throw new Error(`Did not observe ${label}: ${outcome} after ${ticks} server ticks.`);
+  } finally {
+    bot.off("death", death); bot.off("end", end);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Mineflayer blocks.js's 5x5 loaded-column predicate, with its existing 200-tick budget and an owned cancel. */
+export async function waitForScenarioChunks(context: Pick<MineAiScenarioContext, "bot" | "signal">): Promise<void> {
+  const { bot } = context;
+  let columns: Vec3[] | undefined;
+  // blocks.js:70-104 uses radius 2 and 10,000ms; retain its on-time ticks at slower rates (T22j).
+  await waitForScenarioFact(context, () => {
+    if (!bot.entity.height) return false;
+    if (!columns) {
+      const center = bot.entity.position.floored().scaled(1 / 16).floored().scaled(16);
+      columns = Array.from({ length: 25 }, (_, i) => center.offset((i % 5 - 2) * 16, 0, (Math.floor(i / 5) - 2) * 16));
+    }
+    return columns.every(pos => bot.world.getColumnAt(pos) != null);
+  }, "scenario chunks", 200);
+}
+
 /**
  * Wait until every declared entity is loaded. Mine Labs summons them after
  * the client reports `prepared`, so a driver that needs them on its first
@@ -202,10 +241,5 @@ export async function declaredEntitiesArranged(context: MineAiScenarioContext): 
     const loaded = Object.values(bot.entities).filter((entity) => entity.isValid);
     return [...expected].every(([name, count]) => loaded.filter((entity) => entity.name === name).length >= count);
   };
-  for (let tick = 0; tick < 400; tick++) {
-    context.signal.throwIfAborted();
-    if (arrived()) return;
-    await bot.waitForTicks(1);
-  }
-  throw new Error(`Declared entities did not arrive within 20 seconds: ${JSON.stringify([...expected])}`);
+  await waitForScenarioFact(context, arrived, `declared entities ${JSON.stringify([...expected])}`);
 }

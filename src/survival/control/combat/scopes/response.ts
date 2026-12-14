@@ -59,6 +59,25 @@ export function responseScope(
   };
 }
 
+/**
+ * The second flight (P4-26 D5): the same evade response in the same cell with the same permissions and facts, answered
+ * under its own capability so the first flight's failure does not hide it and it is admitted once. Admission and the
+ * answered reader both build it here.
+ */
+export function secondFlightScope(bot: Bot, policy: () => Readonly<Pick<SurvivalPolicy, "combat" | "food">>): AnsweredScope {
+  return { ...responseScope(bot, policy, "evade"), capability: "combat.evade_second" };
+}
+
+/** Why the first flight of this cell was answered (its failure kind), or null while it is not. */
+export function answeredEvadeKind(
+  bot: Bot,
+  policy: () => Readonly<Pick<SurvivalPolicy, "combat" | "food">>,
+  survival: SurvivalResources,
+): string | null {
+  const scope = responseScope(bot, policy, "evade");
+  return survival.answered.find(scope.capability, scope.scope)?.failure.kind ?? null;
+}
+
 export function answeredResponses(
   bot: Bot,
   policy: () => Readonly<Pick<SurvivalPolicy, "combat" | "food">>,
@@ -69,6 +88,8 @@ export function answeredResponses(
     const scope = responseScope(bot, policy, kind);
     if (survival.answered.find(scope.capability, scope.scope)) blocked.add(kind);
   }
+  const second = secondFlightScope(bot, policy);
+  if (survival.answered.find(second.capability, second.scope)) blocked.add("evade_second");
   const recovery = recoveryScope(bot, policy, recoveryHealth(policy().combat));
   if (survival.answered.find(recovery.capability, recovery.scope)) blocked.add("recovery");
   return blocked;

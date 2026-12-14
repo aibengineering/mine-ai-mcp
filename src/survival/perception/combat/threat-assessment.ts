@@ -1,10 +1,9 @@
 // Pure threat assessment: measured mob damage, the bot's armour and weapon and the mob count become one fight margin.
-import type { DamageScaling, ItemAttack, MobCombatData } from "../../../world/combat-data.js";
+import { HURT_IMMUNITY_TICKS, type DamageScaling, type ItemAttack, type MobCombatData } from "../../../world/combat-data.js";
+export { HURT_IMMUNITY_TICKS } from "../../../world/combat-data.js";
 
 /** Ticks between a mob's melee hits: vanilla `MeleeAttackGoal`, decompiled 1.21.4, unmeasured (P4-06a T6 measures). */
 export const MOB_MELEE_INTERVAL_TICKS = 20;
-/** Ticks a hurt entity ignores hits no stronger than the last: vanilla `LivingEntity` invulnerableTime / 2, unmeasured. */
-export const HURT_IMMUNITY_TICKS = 10;
 /** Vanilla `Mob` default `max_health`, used when neither the metadata nor the data gives one. */
 export const UNKNOWN_MOB_HEALTH = 20;
 /** Server ticks per second, to turn an attack speed (swings per second) into a swing interval. */

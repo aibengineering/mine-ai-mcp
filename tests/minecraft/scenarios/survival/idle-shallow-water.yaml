@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+
+name: idle-shallow-water
+tags: [regression]
+description: >-
+  An idle bot on the floor of one-block-deep still water used to jump with its eyes already in air.
+  Observe its feet height and grounded share for 200 server ticks with no action, then navigate six blocks onto land.
+  Measurements (three runs per version and rate, 2026-11-27) separate the old jumping body from today's standing body.
+  Old maximum feet height was 0.802568 blocks at both rates, with grounded shares 7.21-7.87% at 20 tps and
+  7.41-7.53% at 10 tps. Current code had zero height and 100% grounded samples in every run at both rates.
+  The pass bounds, feet at most 0.4 blocks above the floor and at least 50% grounded samples, lie between them.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+
+geometry:
+  - fill: { block: stone, from: [-3, -61, -3], to: [7, -61, 3] }
+  - fill: { block: stone, from: [-3, -60, -3], to: [3, -60, 3] }
+  - fill: { block: water, from: [-2, -60, -2], to: [2, -60, 2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/idle-shallow-water.ts]
+
+params:
+  standingAt: [0.5, -60, 0.5]
+  observeTicks: 200
+  maximumFeetHeight: 0.4
+  minimumGroundShare: 0.5
+  input: { x: 6, y: -60, z: 0, range: 0, dig: false, scaffold: false }
+
+goal:
+  kind: all
+  timeout: 90
+  # Longest passing still spans were 244 ticks at 20 tps and 242 at 10 (2026-11-27); 2 x worst, rounded up to 20.
+  stillTicks: 500
+  goals:
+    - { kind: reach, who: Actor, pos: [6.5, -60, 0.5], radius: 0.75 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion, who: Actor }

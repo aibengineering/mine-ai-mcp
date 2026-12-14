@@ -10,7 +10,6 @@ import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
 import { startMcpSupervisor, type McpSupervisorOptions } from "./runtime-supervisor.js";
 import { createFakeRuntimeChild } from "../test-support/fake-runtime-child.js";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
-import { sleepMs } from "../utils/wall-timers.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 const executable = process.execPath;
@@ -91,13 +90,12 @@ async function whenHealthy(url: string): Promise<void> {
  * Waits for the supervisor's `failed` state and returns its `/health` answer. A 503 alone is not enough: it also covers
  * `failing`, where the failure and its incident are not saved yet. The wait is bounded by the test's own timeout.
  */
-async function whenFailed(url: string, pollMs = 100) {
+async function whenFailed(url: string) {
   while (true) {
     const response = await fetch(`${url}/health`);
     const status = await response.json();
     if (status.runtime?.state === "failed") return { httpStatus: response.status, status };
-    if (pollMs > 0) await sleepMs(pollMs);
-    else await nextTurn();
+    await nextTurn();
   }
 }
 
@@ -216,7 +214,7 @@ test(
     assert.equal(await stateOf(url), "ready", "The runtime wedges only after the ring's age.");
     // Last beat at 5 000 ms, failure at 6 000 ms of clock.
     await clock.advance(250 + fastDeadlines.unresponsiveMs + 250, 250);
-    const { httpStatus, status } = await whenFailed(url, 0);
+    const { httpStatus, status } = await whenFailed(url);
 
     assert.equal(httpStatus, 503);
     const reference = status.runtime.failure.incident;
@@ -319,7 +317,7 @@ test("a runtime launch failure stays observable and can be closed", { timeout: 5
     args: [],
   }));
 
-  const { status } = await whenFailed(url, 20);
+  const { status } = await whenFailed(url);
   assert.match(JSON.stringify(status), /RUNTIME_EXITED/);
 
   await Promise.all([supervisor.close(), supervisor.close()]);
@@ -424,10 +422,9 @@ const sigtermIgnoringRuntime = (): { executable: string; args: string[] } => ({
 test("a runtime that ignores SIGTERM is killed once the kill grace has passed", { timeout: 8_000 }, async (t) => {
   const { supervisor, url } = await supervised(t, "kill-grace", sigtermIgnoringRuntime, { startupMs: 60_000, unresponsiveMs: 60_000, killGraceMs: 200 });
   while ((await stateOf(url)) !== "ready") await nextTurn();
-  const closing = performance.now();
+  // The 200 ms kill grace of a real process is the subject: `close` returns only once it was killed, so the test's own limit is its bound.
   await supervisor.close();
-  const closedAfterMs = performance.now() - closing;
-  assert.ok(closedAfterMs < 2_000, `close took ${Math.round(closedAfterMs)} ms with a 200 ms kill grace`);
+  assert.ok(supervisor.child.exitCode !== null || supervisor.child.signalCode !== null, "close must reap the runtime that ignored SIGTERM");
 });
 
 test("the watchdog judges the runtime only on its own ticks, every heartbeatMs", async (t) => {
@@ -450,6 +447,8 @@ test("a supervisor stopped during a restart leaves no runtime behind", { timeout
   const { supervisor, url } = await supervised(t, "restart-stop", undefined, fastDeadlines, RUNTIME_RESTART_WINDOW_MS);
   await whenHealthy(url);
   await mcpCall(url, 95, "hang");
+  // Right after the hang reply `supervisor.child` is still the killed one: close only once the restarted child spawned.
+  while (!["starting", "ready"].includes(await stateOf(url))) await nextTurn();
   const restarted = supervisor.child;
   await supervisor.close();
   assert.ok(restarted.exitCode !== null || restarted.signalCode !== null, "close must reap the restarted runtime");

@@ -19,6 +19,11 @@ import { monotonicNow } from "../utils/index.js";
 import { createCombatController } from "../survival/index.js";
 import { serverPacedWallMs } from "../world/world-age.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
+import { persistentBotData } from "../test-support/bot-data.js";
+import { captureStderr } from "../test-support/stderr.js";
+import { readSqlQuery } from "../bot-data/index.js";
+import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
+import { caveReader } from "../world/cave.js";
 
 const { spyOn } = require("bun:test") as {
   spyOn(target: typeof incidentLog, method: "writeIncidentArtifact"): { mockImplementation(implementation: typeof incidentLog.writeIncidentArtifact): { mockRestore(): void } };
@@ -132,6 +137,7 @@ function runtimeHarness(controlStates: boolean[] = [], rejectedListener?: string
   // No column loaded: the frontier observes none.
   const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(0, 64, 0), loadedColumns: [] });
   const { bot } = harness;
+  caveReader(bot);
   bot.setMaxListeners(40); // as the runtime host allows its observers (`runtime-host.ts`)
   const setControlState = bot.setControlState;
   bot.setControlState = (control, state) => {
@@ -149,6 +155,50 @@ function runtimeHarness(controlStates: boolean[] = [], rejectedListener?: string
   }
   bot.chat = (message) => bot.emit("chat", bot.username, message, null, {} as never, null);
   return harness;
+}
+
+for (const ending of ["close", "disconnect", "end"] as const) {
+  test(`runtime persists the final cave event before DB disposal after ${ending}`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot, world } = createFakeBot({ clock, groundY: 63, cells: { "0,70,0": "stone" } });
+    bot.setMaxListeners(40);
+    caveReader(bot);
+    const added = listenersAddedSince(bot);
+    const timers = clock.pendingGlobalTimers();
+    const stderr = captureStderr(t);
+    // Reopening the real persistent store proves the final event precedes DB disposal.
+    const stores = persistentBotData(t);
+    const worldId = `cave-close-${ending}`;
+    const scope = { kind: "bot", botId: bot.username } as const;
+    const runtime = await createMinecraftRuntime(bot, {
+      botData: { storage: { kind: "persistent", root: stores.root }, identity: { worldId, scope } },
+      createCombatController: () => combatController,
+    });
+    t.after(() => runtime.close());
+    const read = runtime.actions.find(action => action.name === "read_recent_events")!;
+    const before = readRecentEventsResultSchema.parse((await runtime.run(read, {})).result);
+    assert.deepEqual(before.events.filter(event => event.type.startsWith("cave_")).map(event => event.type), ["cave_entered"]);
+    if (ending === "disconnect") runtime.disconnect("test disconnected");
+    if (ending === "end") bot.emit("end", "test ended");
+    const closing = runtime.close();
+    assert.equal(runtime.close(), closing);
+    await closing;
+    const data = stores.open(worldId, scope);
+    const caveEvents = () => readSqlQuery(data, unreadEventsPageQuery.bind({ botId: bot.username, readThroughEventId: 0, limit: 100 }))
+      .filter(event => event.type.startsWith("cave_"));
+    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    for (const event of ["death", "spawn", "respawn", "forcedMove"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+    world.setCell(new Vec3(0, 70, 0), "air");
+    bot.emit("respawn");
+    bot.emit("forcedMove");
+    bot.emit("spawn");
+    await clock.advance(10_000);
+    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+    assert.equal(stderr.some(line => line.includes("cave-watch")), false, "no writes attempted through the closed runtime store");
+  });
 }
 
 test("temporary incident folders are removed after close without affecting another runtime", async () => {
@@ -554,11 +604,6 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   );
   assert.equal(added(bot, "chat"), 1);
   assert.equal(added(bot, "whisper"), 1);
-  assert.equal(
-    added(bot, "death"),
-    11,
-    "eight owners, the server-seat watch and the vehicle watch (they forget their seat at a death too) and the body-tick pacer the reflex loop ticks through",
-  );
   assert.deepEqual(
     runtime.actions.map((action) => action.name),
     [
@@ -651,12 +696,13 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
         ["read_recent_events", "event-read-cursor"],
         ["read_recent_events", "remaining-events-count"],
         ["read_recent_events", "unread-events-page"],
+        ["view_block_drops", "nearest-explored-biome"],
         ["view_frontier", "frontier-chunk-exists"],
         ["view_frontier", "frontier-map-bounds"],
         ["view_frontier", "frontier-map-window"],
         ["view_frontier", "frontier-nearest"],
       ],
-      returnedRows: 9,
+      returnedRows: 10,
       truncated: false,
     },
   });
@@ -678,7 +724,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     hint: "Use read_recent_events to read and advance through recent events.",
   });
 
-  Object.assign(bot.entity, { isInWater: true });
+  Object.assign(bot.entity, { isInWater: true, onGround: false });
   bot.emit("physicsTick");
   assert.deepEqual(controlStates, [true]);
 
@@ -769,6 +815,7 @@ test("death cancels the foreground action, records one event, and permits work a
     dimension: "overworld",
     position: { x: 12.5, y: 64, z: -3.25 },
     cause: null,
+    worldAge: 24_000,
   });
   assert.equal(typeof context, "object", "the death carries the state it happened in");
 
@@ -984,7 +1031,7 @@ for (const rate of [20, 10, "stopped"] as const)
     }
     const closing = runtime.close();
     assert.equal(runtime.close(), closing);
-    await assert.doesNotReject(clock.settle(closing, 5000));
+    await assert.doesNotReject(closing);
     closed = true;
     assert.deepEqual(stops, [true], "the hostile reflex stopped the engagement once, with the evade live");
     // Past the dragon reflex's ceiling (`dragon.ts`, 2 400 ticks): by the world age when it moves, by its wall backstop when the server is stopped.

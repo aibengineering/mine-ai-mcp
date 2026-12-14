@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { StepRecord } from "./mind.ts";
-import { loopVerdict, type LoopState } from "./step-loop-rules.ts";
+import { failureClass, loopVerdict, type LoopState } from "./step-loop-rules.ts";
 
 const LIMITS = { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 };
 
@@ -32,6 +32,12 @@ test("the same step done in a row with the inventory unchanged changed nothing; 
 test("a drop that worked is never counted as gaining, whatever the inventory did", () => {
   const drop = done("drop 4 dirt", "dropped 4 dirt");
   assert.equal(verdictOf(stateAfter([drop, drop, drop], ["a:9", "a:5", "a:9"]), "drop_item"), "drop 4 dirt changed nothing 3 times in a row: dropped 4 dirt");
+});
+
+test("a store that worked is never counted as gaining, whatever the inventory did: the same store three times changed nothing", () => {
+  const store = done("store all cobblestone at home", "stored 64 cobblestone in your home chest at 1 64 -2");
+  assert.equal(verdictOf(stateAfter([store, store, store], ["a:64", "a:0", "a:64"]), "store_items"), "store all cobblestone at home changed nothing 3 times in a row: stored 64 cobblestone in your home chest at 1 64 -2");
+  assert.equal(verdictOf(stateAfter([store, store, store], ["a:64", "a:0", "a:64"]), "get_items"), "the same step (store all cobblestone at home) was done 3 times in a row and the objective is not reached", "a skill that is not a drop or a store still gains when the inventory changes");
 });
 
 test("a failure or another step in between breaks the in-a-row count of the same step", () => {
@@ -70,4 +76,36 @@ test("an interrupted step ends nothing and leaves the failure streak as it was",
   state.failing = { skill: "collect_block", count: 4 };
   assert.equal(verdictOf(state), null);
   assert.deepEqual(state.failing, { skill: "collect_block", count: 4 });
+});
+
+test("failureClass replaces each number of a detail with #, keeping the words", () => {
+  assert.equal(failureClass("no path to 10 64 -20 (visited 1 nodes)"), "no path to # # # (visited # nodes)");
+  assert.equal(failureClass("reach 1.5 blocks"), "reach # blocks");
+});
+
+test("a failure whose numbers differ but whose class is the same, with the same inventory, counts as the same failure", () => {
+  const first = failed("walk to 10 64 20", "no path to 10 64 20");
+  const second = failed("walk to 11 64 20", "no path to 11 64 20");
+  const third = failed("walk to 12 64 21", "no path to 12 64 21");
+  const kept = ["a:1", "a:1", "a:1"];
+  assert.equal(verdictOf(stateAfter([first, done("collect 4 dirt", "ok"), second], kept)), null);
+  assert.equal(verdictOf(stateAfter([first, second], kept.slice(0, 2))), null);
+  const between: StepRecord[] = [first, { step: "walk", outcome: "interrupted", detail: "set aside" }, done("collect 4 dirt", "ok"), second, third];
+  assert.equal(verdictOf(stateAfter(between, [...kept, "a:1", "a:1"])), "walk to 12 64 21 failed the same way 3 times: no path to 12 64 21");
+});
+
+test("failures of the same class count only while the carried inventory is known and unchanged", () => {
+  const first = failed("walk to 10 64 20", "no path to 10 64 20");
+  const second = failed("walk to 11 64 20", "no path to 11 64 20");
+  const third = failed("walk to 12 64 21", "no path to 12 64 21");
+  assert.equal(verdictOf(stateAfter([first, second, third], [null, null, null])), null);
+  assert.equal(verdictOf(stateAfter([first, second, third], [null, "a:1", "a:1"])), null);
+  assert.equal(verdictOf(stateAfter([first, second, third], ["a:1", "a:1", null])), null);
+});
+
+test("failures of the same class with a changed inventory are not the same failure", () => {
+  const first = failed("collect 12 oak_log", "missing 12 oak_log");
+  const second = failed("collect 4 oak_log", "missing 4 oak_log");
+  const third = failed("collect 2 oak_log", "missing 2 oak_log");
+  assert.equal(verdictOf(stateAfter([first, second, third], ["a:1", "a:2", "a:3"])), null);
 });

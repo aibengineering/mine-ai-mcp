@@ -294,8 +294,9 @@ export class FootingRecovery implements Disposable {
         permitted: () => readNavigationPolicy(this.bot).bucket_fall_save,
         observe: water => { this.#state = { ...this.#state!, water }; },
       });
-      this.#state = { ...this.#state!, phase: result.waterRecovered ? "landed" : "failed", water: result };
-      return result.waterRecovered ? "landed" : "failed";
+      const protectedLanding = result.phase === "recovered" && result.waterRecovered;
+      this.#state = { ...this.#state!, phase: protectedLanding ? "landed" : "failed", water: result };
+      return protectedLanding ? "landed" : "failed";
     } catch (cause) {
       this.#state = { ...this.#state!, phase: signal.aborted ? "cancelled" : "failed", reason: String(cause) };
       throw cause;

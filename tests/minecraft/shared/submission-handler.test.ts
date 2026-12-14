@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn } from "bun";
+import { createTerminalEvidence } from "../../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
 import { CLIENT_HOST_PROTOCOL } from "../client-boot-marker.ts";
 import { clientTupleOf } from "./client-ahead.ts";
 import { GameruleDefaultsCache, ProbeFailed } from "./gamerule-defaults.ts";
@@ -17,6 +19,9 @@ import { handleSubmit } from "./submission-handler.ts";
 import { BenchState } from "./bench-canary.ts";
 import type { SubmitMessage } from "./protocol.ts";
 import type { SubmissionSpec, SubmissionSummary } from "./scheduler-types.ts";
+import { startDaemon } from "./daemon.ts";
+import { loadScenarioServerConfig } from "./config.ts";
+import { FakeFactory, freshGameruleReply } from "./fake-servers.ts";
 
 // check-reads: tests/minecraft/contract/scenarios/air-supply-under-water.yaml, tests/minecraft/templates/**/*.yaml
 const CONTRACT_DIR = fileURLToPath(new URL("../contract/scenarios", import.meta.url));
@@ -37,6 +42,42 @@ function canarySetup(real = false) {
     env: { MINE_AI_SUBMIT_FEATURES: "classes,canary", MINE_AI_SUBMIT_CANARY: ONE_FILE } };
   return { ...context, base: { ...context.base, bench, stateDir: "/tmp/bench" }, bench, calls, done, message };
 }
+
+test("real submit keeps terminal acquisition on originals and the bench canary keeps the other client env", async () => {
+  const root = mkdtempSync("/dev/shm/canary-terminal-");
+  const socketPath = join(root, "daemon.sock");
+  const yaml = join(root, "original.yaml");
+  writeFileSync(yaml, JSON.stringify({ name: "original", world: { type: "default" }, players: [{ name: "Actor" }],
+    client: { command: "unused", env: { MINE_AI_SCENARIO_EVIDENCE: "yaml" } }, goal: { kind: "completion" } }));
+  const factory = new FakeFactory();
+  factory.onCreate = server => { server.defaultReply = freshGameruleReply; };
+  const seen: { terminal: string | undefined; evidence: string | undefined; source: string | undefined; trace: string | undefined }[] = [];
+  const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
+    stateDir: join(root, "state"), portBlock: { first: 24900, last: 24939 }, log: () => {}, factory,
+    machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) }, residentMbOf: async () => 0,
+    runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
+    runTrial: async input => {
+      const env = input.scenario.client.env;
+      seen.push({ terminal: env.MINE_AI_RAISED_STEP_TERMINAL, evidence: env.MINE_AI_SCENARIO_EVIDENCE, source: env.MINE_AI_SOURCE_HEAD, trace: env.MINE_AI_DIG_TRACE });
+      // Exercise Mine Labs' real entry predicate before the simulated trial can pass.
+      createTerminalEvidence(input);
+      await input.onPrepared();
+      input.deferReset(async () => {});
+      return { scenario: input.scenario.name!, outcome: "pass", elapsedMs: 1, goal: { state: "passed", detail: "ok" }, goalText: "" };
+    },
+  });
+  try {
+    const child = spawn([process.execPath, "tests/minecraft/shared/submit.ts", yaml, "--repeat", "2", "--socket", socketPath, "--out", join(root, "runs")],
+      { env: { ...process.env, MINE_AI_RAISED_STEP_TERMINAL: "1", MINE_AI_SCENARIO_EVIDENCE: "submitter", MINE_AI_SOURCE_HEAD: "submitter-head", MINE_AI_DIG_TRACE: "/tmp/trace" }, stdout: "pipe", stderr: "pipe" });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    assert.equal(exit, 0, stdout + stderr);
+    assert.deepEqual(seen, [
+      { terminal: undefined, evidence: "submitter", source: "submitter-head", trace: "/tmp/trace" },
+      { terminal: "1", evidence: "yaml", source: "submitter-head", trace: "/tmp/trace" },
+      { terminal: "1", evidence: "yaml", source: "submitter-head", trace: "/tmp/trace" },
+    ]);
+  } finally { await daemon.stop(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("a canary infra once then pass on its retry verifies the bench and starts the waiting batch", async () => {
   const { rig, base, sent, calls, message, bench } = canarySetup(true);
@@ -226,7 +267,7 @@ function setup() {
   const sent: DaemonMessage[] = [];
   const probe: ScenarioServer = {
     id: "probe", kind: "shared", gamePort: 25_400, heapMb: 3_072, javaPid: () => null, stop: async () => {},
-    command: async command => `Gamerule ${command.slice("gamerule ".length)} is currently set to: true`,
+    command: async command => freshGameruleReply(command),
   };
   const cache = new GameruleDefaultsCache(async () => probe);
   const base = { scheduler: rig.scheduler, defaults: cache, config: rig.config, send: (message: DaemonMessage) => sent.push(message) };
@@ -274,18 +315,6 @@ test("closing the connection cancels the submission's trials", async () => {
   running.connectionClosed();
   assert.equal(rig.running[0]?.input.signal.aborted, true);
   rig.running[0]!.finish("cancelled");
-  await running.finished;
-});
-
-test("the submitter's variables reach the scenario's client env, and the YAML's own env wins over them", async () => {
-  const { rig, base } = setup();
-  rig.sample();
-  const running = handleSubmit(base, { type: "submit", paths: [ONE_FILE], out: "/tmp/out", repeat: 1, lanes: null, lock: false, env: { MINE_AI_DIG_TRACE: "/tmp/trace", MINE_AI_SCENARIO_EVIDENCE: "1" } });
-  await rig.until(() => rig.running.length === 1, "the trial to start");
-  const env = rig.running[0]!.input.scenario.client.env;
-  assert.equal(env.MINE_AI_DIG_TRACE, "/tmp/trace");
-  assert.equal(env.MINE_AI_SCENARIO_EVIDENCE, "1");
-  rig.running[0]!.finish();
   await running.finished;
 });
 
@@ -561,7 +590,7 @@ test("a lane trial's client is the one booted ahead: the shifted copy and the en
     writeSnapshotTree(join(folder, "g1"));
     const probe: ScenarioServer = {
       id: "probe", kind: "shared", gamePort: 25_400, heapMb: 3_072, javaPid: () => null, stop: async () => {},
-      command: async command => `Gamerule ${command.slice("gamerule ".length)} is currently set to: true`,
+      command: async command => freshGameruleReply(command),
     };
     const mirror = new FakeMirror(folder);
     const running = handleSubmit({ scheduler: rig.scheduler, defaults: new GameruleDefaultsCache(async () => probe), config: rig.config, send: () => {}, mirror: asMirror(mirror) }, submitMessage([ONE_FILE]));

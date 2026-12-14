@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Agent } from "../agent.ts";
-import { INSTANT_TYPING } from "../body.ts";
+import { INSTANT_TYPING, type Body } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { say, others, clockUntil, clockedJournaledAgent } from "./agent-fixtures.test.ts";
@@ -145,7 +145,7 @@ const ENDINGS: readonly { how: string; step: Step; arrange: (runtime: FakeRuntim
   { how: "a death", step: GO_TO, arrange: () => {}, afterStart: async (clock, runtime) => {
     await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "navigate"));
     runtime.die("Zombie");
-  }, outcome: /^interrupted: you died during this step .*\(Zombie\)$/u },
+  }, outcome: /^interrupted: you died during this step .*\("Zombie"\)$/u },
 ];
 
 for (const ending of ENDINGS) test(`a step cleared after ${ending.how}, recorded as its outcome`, async () => {
@@ -164,7 +164,7 @@ for (const ending of ENDINGS) test(`a step cleared after ${ending.how}, recorded
   } finally { await stop(); }
 });
 
-test("a replaced step is not cleared by the old step's finally: neither its controller nor its running record", async () => {
+test("a replaced step is not cleared by the old step's finally: neither its controller, its running record nor its hooks on the body", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { runtime, agent, action, stop } = stepRun(clock);
@@ -179,10 +179,72 @@ test("a replaced step is not cleared by the old step's finally: neither its cont
   const newer = { step: { skill: "collect_block", block: "dirt", count: 2 } as const, controller: newerController };
   work.step = newerController;
   work.running = newer;
+  const body = bodyOf(agent);
+  const newerGate = async () => false;
+  const newerReport = () => {};
+  body.beforeSubmit = newerGate;
+  body.onAction = newerReport;
   old?.abort();
   await clockUntil(clock, () => action.requests.length === 2);
   assert.equal(work.step, newerController, "the old step's finally left the newer controller alone");
   assert.equal(work.running, newer, "the old step's finally left the newer record alone");
+  assert.equal(body.beforeSubmit, newerGate, "the old step's finally left the newer gate alone");
+  assert.equal(body.onAction, newerReport, "the old step's finally left the newer report alone");
+  } finally { await stop(); }
+});
+
+/** The agent's body (private): a test reads the hooks the running step put on it. */
+function bodyOf(agent: Agent): Body {
+  return (agent as unknown as { body: Body }).body;
+}
+
+/** A go_to step whose every `navigate` is refused while a reflex holds the body, until `die` kills the bot. */
+function reflexHeldRun(clock: FakeClock) {
+  const run = stepRun(clock);
+  const { runtime, agent, action } = run;
+  const busy = { state: "refused", code: "ACTION_BUSY", error: "body owner: hostile_reflex", activeActionId: null, unretrievedActionId: null } as const;
+  const submit = runtime.submit.bind(runtime);
+  const seen = { dead: false, refused: 0, sentAfterDeath: 0 };
+  runtime.submit = async (tool, input) => {
+    if (tool === "navigate") {
+      if (!seen.dead) { seen.refused += 1; return busy; }
+      seen.sentAfterDeath += 1;
+    }
+    return submit(tool, input);
+  };
+  stackOf(agent).push(newWork({ text: "one step", requester: null, purpose: null }));
+  action.reply({ step: GO_TO }, { step: { skill: "collect_block", block: "dirt", count: 2 } }, { done: "carry on" }, { give_up: "the step is over" });
+  const die = () => { runtime.die("Zombie"); seen.dead = true; };
+  return { ...run, seen, die };
+}
+
+test("a step refused while a reflex holds the body submits nothing after the bot died", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { seen, die, events, stop } = reflexHeldRun(clock);
+  try {
+  await clockUntil(clock, () => seen.refused >= 2);
+  die();
+  await clockUntil(clock, () => seen.sentAfterDeath > 0 || stepOutcomes(events).length > 0);
+  assert.equal(seen.sentAfterDeath, 0, "no action of the step that was running at the death is sent in the new life");
+  assert.match(stepOutcomes(events)[0] ?? "", /^interrupted: you died during this step/u);
+  await clockUntil(clock, () => stepOutcomes(events).length === 2);
+  assert.equal(stepOutcomes(events)[1], "done: collected 2 dirt", "the next step's action is sent");
+  } finally { await stop(); }
+});
+
+test("the step's gate lets memory notes out after the death, and nothing that moves the bot", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { agent, seen, die, stop } = reflexHeldRun(clock);
+  try {
+  await clockUntil(clock, () => seen.refused >= 1);
+  const gate = bodyOf(agent).beforeSubmit;
+  assert.ok(gate, "the running step has put its gate on the body");
+  die();
+  assert.equal(await clock.settle(gate("note_save"), 10_000), false);
+  assert.equal(await clock.settle(gate("note_delete"), 10_000), false);
+  assert.equal(await clock.settle(gate("navigate"), 10_000), true);
   } finally { await stop(); }
 });
 

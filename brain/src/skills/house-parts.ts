@@ -2,10 +2,17 @@
 import type { MaterialCount } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
+import { inAnyVersionTag } from "../../../src/world/block-tags.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import type { Position } from "../runtime-client.ts";
+import { areaKey, type Position } from "../runtime-client.ts";
 import { getItems } from "./get-items.ts";
 import { auditSuffix, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+
+/** The game's door blocks, every wood and metal (iron doors included). */
+const DOORS_TAG = "doors";
+
+/** The game's blocks a placement replaces (air, water, lava, fire, grass): a light block in it is built over, not kept. */
+const REPLACEABLE_TAG = "replaceable";
 
 /** What stops {@link buildParts} short, and what it tells the model. */
 interface PartsOptions {
@@ -21,6 +28,47 @@ interface PartsOptions {
   readonly again: string;
   /** Forgets the unfinished house, when resuming it keeps meeting the same refused cell. */
   readonly abandon?: () => void;
+  /** Cells of the bot's own chests inside the house: an air cell there is left out of every part and the final check, so the chest is never dug out (spec D1c). The light cells read by {@link buildParts} join them. */
+  readonly spare?: readonly Position[];
+}
+
+/** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
+const SPARE_CHEST_REACH = 16;
+
+/**
+ * The cells of the bot's own chests inside a house's box, read once before its parts are sent; [] when the bot has no
+ * name or the house no dimension, and when the read fails (the house is built as it was before, the read is not fatal).
+ */
+export async function spareCells(context: SkillContext, box: { readonly min: Position; readonly max: Position }, door: Position, dimension: string | undefined): Promise<Position[]> {
+  if (context.self === undefined || dimension === undefined) return [];
+  const chests = await context.runtime.knownContainers(context.self, door, SPARE_CHEST_REACH, dimension).catch(() => []);
+  return chests
+    .filter((chest) => chest.x >= box.min.x && chest.x <= box.max.x && chest.y >= box.min.y && chest.y <= box.max.y && chest.z >= box.min.z && chest.z <= box.max.z)
+    .map((chest) => ({ x: chest.x, y: chest.y, z: chest.z }));
+}
+
+/**
+ * The plan's cells whose world block is a light the game does not replace (`emitLight` > 0 and not in the `replaceable`
+ * tag of any shipped version, `inAnyVersionTag`: 1.19.4's data has no such tag, 1.20.1 and later have it; spec D2): a
+ * torch the bot placed, joined to the spared chest cells, so no part digs the light out (spec D7). Lava and fire give
+ * light too but are replaceable: a placement builds over them. One box read over the plan's cells; [] when the read
+ * fails (the parts are sent as before).
+ */
+async function placedLightCells(context: SkillContext, plan: HousePlan): Promise<Position[]> {
+  const cells = plan.batches.flat();
+  if (cells.length === 0) return [];
+  const xs = cells.map((cell) => cell.x);
+  const ys = cells.map((cell) => cell.y);
+  const zs = cells.map((cell) => cell.z);
+  const read = await context.runtime.blocksIn({ x: Math.min(...xs), y: Math.min(...ys), z: Math.min(...zs) }, { x: Math.max(...xs), y: Math.max(...ys), z: Math.max(...zs) }).catch(() => null);
+  if (read === null) return [];
+  // A planned cell that is not air is never spared (`buildParts` checks the plan's block too), so only the light matters here.
+  return cells
+    .filter((cell) => {
+      const block = read.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? "";
+      return (read.kinds[block]?.emitLight ?? 0) > 0 && !inAnyVersionTag(block, REPLACEABLE_TAG);
+    })
+    .map((cell) => ({ x: cell.x, y: cell.y, z: cell.z }));
 }
 
 /**
@@ -44,14 +92,16 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   plan.batches.forEach((batch, part) => batch.forEach((cell) => {
     lastPart.set(`${cell.x},${cell.y},${cell.z}`, part);
     // A door fills the cell above its own too.
-    if (cell.block.endsWith("_door")) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
+    if (inAnyVersionTag(cell.block, DOORS_TAG)) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
   }));
   // A tool worn out mid-build is made again once per kind, and the part is built again (live 2026-10-09: Tom's house
   // stopped at part 1/9, "stone_pickaxe was lost").
   const toolLosses = new ToolLosses();
+  const spare = [...(options.spare ?? []), ...(await placedLightCells(context, plan))];
+  const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === "air" && spare.some((at) => sameCell(at, cell));
   for (let index = 0; index < parts.length; index += 1) {
     const partIndex = index % plan.batches.length;
-    const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex).map(({ x, y, z, block, facing, half, axis }) => ({
+    const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex && !spared(cell)).map(({ x, y, z, block, facing, half, axis }) => ({
       x, y, z, block_name: block,
       ...(facing !== undefined && { facing }),
       ...(half !== undefined && { half }),

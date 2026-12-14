@@ -1,0 +1,37 @@
+template: ../../templates/combat-assessment.yaml
+
+name: contact-fight-health-cornered
+tags: [acceptance, regression]
+description: >-
+  A zombie in contact hits an actor with a stone sword, no armour, normal
+  difficulty, with retreat off and hide never. When the actor falls to 7 health
+  the fight has no hide and no evade to hand over to, so it goes on fighting.
+
+# A guard of unchanged behaviour: green on the old code too.
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/contact-fight-health.ts]
+
+params:
+  expect: fight_on
+  dropTo: 7
+  policy: { retreat: false, hide: "never" }
+  observeTicks: 200
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

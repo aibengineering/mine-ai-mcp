@@ -71,7 +71,9 @@ function botWith(options: SceneOptions): Bot {
 
 /** The bot at the origin on stone, the mobs along +x on its row, and the world to change under them. */
 function sceneWith(options: SceneOptions): { bot: Bot; world: FakeWorld } {
-  const carried: Record<string, number> = {};
+  // One cap block: the shaft's shell closes on this stone, so a hide the scene's decision picks is a hide that can be built
+  // (P4-26 part 3); a scene that lists cobblestone itself adds to it.
+  const carried: Record<string, number> = { cobblestone: 1 };
   for (const item of options.items ?? []) {
     const { name, count } = typeof item === "string" ? { name: item, count: 1 } : item;
     carried[name] = (carried[name] ?? 0) + count;
@@ -512,7 +514,7 @@ test("the same formerly unreachable blaze in reach, bare hands: evade outmatched
   assert.equal(directive.kind === "evade" ? directive.reason : directive.kind, "outmatched");
 });
 
-test("wounded bare hands evade zombie and attacking enderman as outmatched before or after failed hide", () => {
+test("wounded bare hands hide from an attacking enderman unless hide is answered; zombie stays outmatched", () => {
   const metadata = Array.from(ENDERMAN_METADATA_KEYS, (_, index) => index === CREEPY);
   for (const name of ["zombie", "enderman"]) for (const hideAnswered of [false, true]) {
     // A failed slow-shaft attempt is represented by the same blocked hide answer.
@@ -521,6 +523,12 @@ test("wounded bare hands evade zombie and attacking enderman as outmatched befor
     const directive = observeHostileResponse(bot, context({
       attackers: name === "enderman" || hideAnswered ? [7] : [], blocked: hideAnswered ? ["hide"] : [],
     }));
+    if (name === "enderman" && !hideAnswered) {
+      assert.ok(directive.kind === "hide");
+      assert.equal(directive.reason, "hurt");
+      assert.deepEqual(directive.threats.map((threat) => threat.id), [7]);
+      continue;
+    }
     assert.deepEqual(directive.kind === "evade"
       ? { reason: directive.reason, ids: directive.threats.map((threat) => threat.id) } : directive,
       { reason: "outmatched", ids: [7] }, `${name}, hide answered: ${hideAnswered}`);

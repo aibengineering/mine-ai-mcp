@@ -1,8 +1,18 @@
 // Servers that answer nothing and start instantly, for the pool, scheduler and daemon tests (the game is never run).
 import type { ServerFactory, ServerRequest } from "./pool.ts";
 import type { ScenarioServer } from "./scenario-server.ts";
+import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
+
+/** Fresh-server gamerule responses measured for the scenario settings census. */
+export function freshGameruleReply(command: string): string {
+  if (!command.startsWith("gamerule ")) return "";
+  const rule = command.slice(9);
+  const value = FRESH_SERVER_GAMERULES[rule];
+  return value === undefined ? "Unknown or incomplete command" : `Gamerule ${rule} is currently set to: ${value}`;
+}
 
 export class FakeServer implements ScenarioServer {
+  private readonly stoppedSignal = Promise.withResolvers<void>();
   readonly commands: string[] = [];
   stopped = false;
   /** What `command` answers, by command; a command not listed answers nothing. */
@@ -28,7 +38,8 @@ export class FakeServer implements ScenarioServer {
 
   javaPid(): number | null { return 4242; }
 
-  async stop(): Promise<void> { this.stopped = true; }
+  async stop(): Promise<void> { this.stopped = true; this.stoppedSignal.resolve(); }
+  whenStopped(): Promise<void> { return this.stoppedSignal.promise; }
 }
 
 export class FakeFactory implements ServerFactory {

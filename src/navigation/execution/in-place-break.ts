@@ -89,6 +89,7 @@ export async function breakBlockInPlace(
   if (excavation.kind === "unavailable") {
     return { status: "failed", reason: excavation.reason, ...(excavation.cause && { cause: excavation.cause }) };
   }
+  if (excavation.digs.length === 0 && observed.traits.liquid !== null) return { status: "failed", reason: "a liquid cannot be dug clear" };
   const controller = new AbortController();
   const stop = () => controller.abort();
   options.signal?.addEventListener("abort", stop, { once: true });

@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { customGoal, HORIZONTAL_TICKS_PER_BLOCK, type Goal } from "../../../navigation/index.js";
 import { observedEyeHeight } from "../../../world/block-visibility.js";
+import { ARMOUR_SLOTS } from "../../../world/equipment-slots.js";
 
 /** A native crystal sits on the top face of a bedrock block. Every blast ray
  * descending from that point enters the pedestal immediately. Keeping the
@@ -86,12 +87,11 @@ const ARMOR: Record<string, readonly [points: number, toughness: number]> = {
   leather_boots: [1, 0], golden_boots: [1, 0], chainmail_boots: [1, 0], iron_boots: [2, 0],
   diamond_boots: [3, 2], netherite_boots: [3, 3],
 };
-const ARMOR_SLOTS = [5, 6, 7, 8];
 
 /** The server's armor formula over the worn pieces' base points and toughness. */
 function afterArmor(bot: Bot, damage: number): number {
   let points = 0, toughness = 0;
-  for (const slot of ARMOR_SLOTS) {
+  for (const slot of ARMOUR_SLOTS) {
     const worn = ARMOR[bot.inventory.slots[slot]?.name ?? ""];
     if (!worn) continue;
     points += worn[0];

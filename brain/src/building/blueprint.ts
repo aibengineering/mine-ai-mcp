@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { areaKey, type BlockArea } from "../runtime-client.ts";
 
 /**
  * Material roles (ADR-006): a blueprint says what each cell is for, a style says which block plays that role. `air`
@@ -154,12 +155,10 @@ export function placeSign(blueprint: Blueprint, door: Position, facing: Facing):
 export function placeBlueprint(blueprint: Blueprint, palette: Palette, door: Position, facing: Facing, variants: Variants = {}): WorldCell[] {
   const anchor = blueprint.cells.find((cell) => cell.role === "door");
   if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
-  const rotate = ROTATE[facing];
   // A direction in the blueprint frame, turned like the offsets; an axis across x and z swaps on a quarter turn.
   const quarter = facing === "east" || facing === "west";
   return blueprint.cells.map((cell): WorldCell => {
-    const [dx, dz] = rotate(cell.x - anchor.x, cell.z - anchor.z);
-    const position = { x: door.x + dx, y: door.y + cell.y - anchor.y, z: door.z + dz };
+    const position = worldSpot(cell, anchor, door, facing);
     if (cell.role === "air") return { ...position, block: "air", role: "air" };
     if (cell.role === "door") return { ...position, block: palette.door, role: "door", facing: OPPOSITE[facing] };
     const shaped = cell.shape === undefined ? undefined : variants[cell.role]?.[cell.shape];
@@ -173,6 +172,33 @@ export function placeBlueprint(blueprint: Blueprint, palette: Palette, door: Pos
       ...(axis !== undefined && { axis }),
     };
   });
+}
+
+/** A blueprint cell's world position: the anchor (door) cell lands on `door`, the front turned to `facing`. */
+function worldSpot(cell: Position, anchor: Position, door: Position, facing: Facing): Position {
+  const [dx, dz] = ROTATE[facing](cell.x - anchor.x, cell.z - anchor.z);
+  return { x: door.x + dx, y: door.y + cell.y - anchor.y, z: door.z + dz };
+}
+
+/**
+ * Where a home's chest may go (spec D1a), in the world frame `placeBlueprint` uses: the blueprint's `air` cells at the
+ * door's height, strictly inside its walls (never the doorstep outside), minus the cell in front of the door inside.
+ * `area` (a world read of the door layer and the one above) keeps a cell only when it and the cell above are `air`.
+ * A cell touching a `taken` cell along a side is dropped too, so no chest sits beside a chest (a double chest).
+ * Farthest from the door first, then x, then z.
+ */
+export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing, taken: readonly Position[], area: BlockArea): Position[] {
+  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+  if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
+  const inFront = worldSpot({ x: anchor.x, y: anchor.y, z: anchor.z + 1 }, anchor, door, facing);
+  const inside = blueprint.cells.filter((cell) => cell.role === "air" && cell.y === anchor.y && cell.x > 0 && cell.x < blueprint.size.x - 1 && cell.z > anchor.z && cell.z < blueprint.size.z - 1);
+  const spots = inside
+    .map((cell) => worldSpot(cell, anchor, door, facing))
+    .filter((spot) => spot.x !== inFront.x || spot.z !== inFront.z)
+    .filter((spot) => area.blocks.get(areaKey(spot.x, spot.y, spot.z)) === "air" && area.blocks.get(areaKey(spot.x, spot.y + 1, spot.z)) === "air")
+    .filter((spot) => !taken.some((other) => other.y === spot.y && Math.abs(other.x - spot.x) + Math.abs(other.z - spot.z) <= 1));
+  const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
+  return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
 }
 
 export interface MaterialCount {

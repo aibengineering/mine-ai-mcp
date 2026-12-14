@@ -61,7 +61,12 @@ export function craftingBot(
   carried: Readonly<Record<string, number>>,
   tableAvailable = false,
   recipes: readonly Recipe[] = [],
-  { clock, groundY }: { readonly clock?: FakeClock; readonly groundY?: FakeBotOptions["groundY"] } = {},
+  { clock, groundY, server, loadedColumns }: {
+    readonly clock?: FakeClock;
+    readonly groundY?: FakeBotOptions["groundY"];
+    readonly server?: FakeBotOptions["server"];
+    readonly loadedColumns?: FakeBotOptions["loadedColumns"];
+  } = {},
 ) {
   const known = [...recipes, ...RECIPES];
   for (const name of Object.keys(carried)) assert.ok(craftingRegistry.itemsByName[registryNameOf(name)], `unknown test item ${name}`);
@@ -69,6 +74,8 @@ export function craftingBot(
   const harness = createFakeBot({
     clock,
     groundY,
+    server,
+    loadedColumns,
     version: craftingRegistry.version.minecraftVersion,
     carried,
     cells: tableAvailable ? { [`${TABLE.x},${TABLE.y},${TABLE.z}`]: "crafting_table" } : {},

@@ -1,0 +1,62 @@
+template: ../../templates/flat-single-action.yaml
+name: house-floor-closed-day
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-home-record-a1 Task 11, day. The house of house-floor-day with its door closed, and a two-cell air
+  pocket in the dirt under the door column (x 4, z -1, y -63 and -62, bedrock under it; outside the house region, whose
+  lowest y is -60): the live shape of Tom's and Sana's houses (a cave pocket under a closed door). The Actor stands south
+  of the door and asks navigate, as go_to does (range 1), for the door's column (x 4, z -1) with near_y -60 and no other
+  height, then for a column inside the house (x 4, z 1). A closed door is no floor for the old code, so the column's one
+  floor is the pocket, a cave: both legs are refused with "No standable surface was observed in the destination
+  column."; a closed door the route opens is a floor, so the walk ends beside the door, then inside the house. Asserted
+  first (S6): the hour, the Actor's cell, the cells inside, the pocket and the door's cell empty, the slab solid, the door closed.
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -63 -16 20 -62 16 dirt"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: air, from: [4, -63, -1], to: [4, -62, -1] }
+  - fill: { block: oak_planks, from: [2, -61, -1], to: [6, -61, 3] }
+  - fill: { block: oak_planks, from: [2, -60, -1], to: [6, -58, 3] }
+  - fill: { block: air, from: [3, -60, 0], to: [5, -58, 2] }
+  - fill: { block: oak_log, from: [4, -58, -1], to: [4, -58, -1] }
+  - fill: { block: oak_planks, from: [2, -57, -1], to: [6, -56, 3] }
+  - fill: { block: "oak_slab[type=bottom]", from: [2, -55, -1], to: [6, -55, 3] }
+  - fill: { block: "oak_door[half=lower,facing=south,open=false,hinge=left]", from: [4, -60, -1], to: [4, -60, -1] }
+  - fill: { block: "oak_door[half=upper,facing=south,open=false,hinge=left]", from: [4, -59, -1], to: [4, -59, -1] }
+players:
+  - name: Actor
+    pos: [4.5, -60, -5.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/house-floor-closed-day.ts]
+params:
+  hour: day
+  start: [4, -60, -6]
+  air: [[3, -60, 0], [4, -60, 1], [4, -58, 1], [4, -60, -2], [4, -63, -1], [4, -62, -1]]
+  solid: [[4, -55, -1], [4, -61, 1], [4, -58, -1]]
+  states:
+    - { at: [4, -60, -1], name: open, value: "false" }
+  protect: { corner_a: { x: 2, y: -60, z: -1 }, corner_b: { x: 6, y: -55, z: 3 }, label: house }
+  settleTicks: 200
+  legs:
+    - name: to-the-door
+      call: { action: navigate, input: { x: 4, z: -1, near_y: -60, range: 1, dig: false, scaffold: false } }
+      openFloor: true
+      expect:
+        endY: -60
+        endWithin: { at: [4, -60, -1], radius: 1.6 }
+    - name: to-the-inside
+      call: { action: navigate, input: { x: 4, z: 1, near_y: -60, range: 1, dig: false, scaffold: false } }
+      openFloor: true
+      expect:
+        endY: -60
+        endWithin: { at: [4, -60, 1], radius: 1.6 }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

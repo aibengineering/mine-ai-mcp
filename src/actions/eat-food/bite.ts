@@ -48,20 +48,39 @@ export function watchBiteStatus(bot: Bot, resources: DisposableStack): BiteStatu
   return { finished: () => finished };
 }
 
-const deathCounts = new WeakMap<Bot, { deaths: number }>();
+const deathCounts = new WeakMap<Bot, { deaths: number; consumers: number; listener: (() => void) | null }>();
 
-/**
- * How many times `bot` has died since this was first called for it: one `death` listener per bot, for its lifetime, so a
- * bite's mark can tell a death between two attempts (a death empties the slots and the respawn brings full health back:
- * an emptied slot after one is no meal, whatever the attempt's own listeners saw).
- */
-function deathCountOf(bot: Bot): number {
+/** Keep generations after release so a reused bot cannot credit a mark from an unobserved lifetime. */
+function biteHistory(bot: Bot) {
   let record = deathCounts.get(bot);
   if (record === undefined) {
-    const created = { deaths: 0 };
-    record = created;
-    deathCounts.set(bot, created);
-    bot.on("death", () => { created.deaths += 1; });
+    record = { deaths: 0, consumers: 0, listener: null };
+    deathCounts.set(bot, record);
+  }
+  return record;
+}
+
+/** Retain lazy death history across all attempts; release only after this consumer's actions have settled. */
+export function retainBiteObservation(bot: Bot): () => void {
+  const record = biteHistory(bot);
+  record.consumers++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--record.consumers > 0) return;
+    if (record.listener) bot.off("death", record.listener);
+    record.listener = null;
+    record.deaths++;
+  };
+}
+
+/** A death between attempts empties the slots without a meal, even after respawn restores health. */
+function deathCountOf(bot: Bot): number {
+  const record = biteHistory(bot);
+  if (record.listener === null) {
+    record.listener = () => { record.deaths++; };
+    bot.on("death", record.listener);
   }
   return record.deaths;
 }

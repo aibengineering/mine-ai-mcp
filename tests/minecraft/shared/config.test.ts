@@ -18,7 +18,7 @@ test("the defaults are the plan's constants", () => {
   assert.equal(config.serversPerKey, 1);
   assert.equal(config.sharedHeapMb, 3_072);
   assert.equal(config.singleHeapMb, 2_048);
-  assert.equal(config.socketPath, "/tmp/mine-ai-scenarios.sock");
+  assert.equal(config.socketPath, join(homedir(), ".cache", "mine-ai", "scenario-control", "daemon.sock"));
 });
 
 test("an env variable MINE_AI_SCENARIO_* overrides one constant and leaves the others", () => {

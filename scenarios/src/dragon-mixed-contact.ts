@@ -2,6 +2,9 @@ import type { BotEvents } from "mineflayer";
 import { isThreat } from "../../src/survival/perception/combat/threats.ts";
 import { meleeDistance } from "../../src/survival/weapons/melee.ts";
 import { hasExposedBody } from "../../src/world/entity-visibility.ts";
+import { waitForServerPaced } from "../../src/world/server-paced.ts";
+import { SERVER_ANSWER_TICKS } from "../../src/world/world-age.ts";
+import { waitServerTicks } from "../../tests/minecraft/drivers/server-ticks.ts";
 import { readEncounters } from "../flat/combat/reflex.ts";
 import { prepare as prepareEnd } from "./ender-dragon.ts";
 import { openRuntime } from "./runtime.ts";
@@ -9,7 +12,18 @@ import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-clien
 
 export const prepare: MineAiScenarioPreparation = async (context) => {
   await prepareEnd(context);
-  const { bot } = context;
+  const { bot, signal } = context;
+  const hasNativeDragon = () => Object.values(bot.entities).some(e => e.isValid && e.name === "ender_dragon");
+  const crystalCount = () => Object.values(bot.entities).filter(e => e.isValid && e.name === "end_crystal").length;
+  // This retained caller consumes only the native count, not a crystal-clearing sequence (T25bj review, 2026-11-29).
+  const crystalsEnd = await waitForServerPaced(bot, 400, { signal,
+    until: () => crystalCount() === 10 && hasNativeDragon(),
+  });
+  if (crystalsEnd !== "until") {
+    const missing = [crystalCount() === 10 ? null : "ten native crystals", hasNativeDragon() ? null : "native dragon"].filter(Boolean).join(" and ");
+    throw new Error(`Mixed-contact setup missing ${missing} (${crystalsEnd}); inspect the observed entities before retrying`);
+  }
+  const previousEndermen = new Set(Object.values(bot.entities).filter(e => e.name === "enderman").map(e => e.id));
   bot.chat("/kill @e[type=enderman]");
   // A native hovering dragon keeps the real perch action waiting. This focused
   // ownership test excludes dragon contact so only the Enderman requires defense.
@@ -18,15 +32,24 @@ export const prepare: MineAiScenarioPreparation = async (context) => {
   );
   const p = bot.entity.position;
   bot.chat(`/summon enderman ${p.x} ${p.y} ${p.z + 3} {NoAI:1b,PersistenceRequired:1b,Tags:["perch_intruder"]}`);
-  await bot.waitForTicks(10);
+  const stagedPosition = p.offset(0, 0, 3);
+  const hasStagedEnderman = () => Object.values(bot.entities).some(e => e.isValid && e.name === "enderman" &&
+    !previousEndermen.has(e.id) && e.position.equals(stagedPosition));
+  const stagedEnd = await waitServerTicks(bot, SERVER_ANSWER_TICKS, { signal,
+    until: () => hasNativeDragon() && hasStagedEnderman(),
+  });
+  if (stagedEnd !== "until") {
+    const missing = [hasNativeDragon() ? null : "native dragon", hasStagedEnderman() ? null : "staged Enderman"].filter(Boolean).join(" and ");
+    throw new Error(`Mixed-contact setup missing ${missing} (${stagedEnd}); inspect the observed entities before retrying`);
+  }
 };
 
 export const run: MineAiScenario = async (context) => {
   const { bot, signal, log } = context;
   await using runtime = await openRuntime(context, "dragon-mixed-contact");
-  const dragon = bot.nearestEntity((e) => e.name === "ender_dragon");
-  const enderman = bot.nearestEntity((e) => e.name === "enderman");
-  if (!dragon || !enderman) throw new Error("The native dragon and staged Enderman must both be observed");
+  const dragon = bot.nearestEntity((e) => e.isValid && e.name === "ender_dragon");
+  const enderman = bot.nearestEntity((e) => e.isValid && e.name === "enderman");
+  if (!dragon || !enderman) throw new Error(`Mixed-contact setup missing ${[dragon ? null : "native dragon", enderman ? null : "staged Enderman"].filter(Boolean).join(" and ")}; inspect the observed entities before retrying`);
   const action = runtime.actions.find((a) => a.name === "attack_dragon_perch")!;
   const stop = new AbortController();
   const joined = AbortSignal.any([signal, stop.signal]);

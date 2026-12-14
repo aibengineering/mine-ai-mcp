@@ -5,10 +5,12 @@ import type { NavigationRuntime } from "../../navigation/index.js";
 import type { Bot } from "mineflayer";
 import { createMovements, createNavigationRuntime, reportNavigationDig, type NavigationResult } from "../../navigation/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
+import { preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
+import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { parseNavigateRequest } from "./contract.js";
 import { createNavigateAction, formatNavigateResult, navigate, toolLossObserverOf, type NavigateDependencies } from "./navigate.js";
-import { createFakeBot, createFakeClock, type FakeBotOptions, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions, type FakeCell } from "../../test-support/fake-bot/index.js";
 
 const goalTestWorld = new GoalTestWorld();
 
@@ -61,23 +63,6 @@ function dependencies(
 
 const fakeNavigation = { cancel: () => undefined, onEvent: () => () => {} } as unknown as NavigationRuntime;
 
-test("a navigate that barely moves ends NAVIGATION_SLOW", async () => {
-  const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
-  using _installed = clock.install();
-  const { bot } = flatGroundBot(64, { clock });
-  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ stopSignal }) => {
-    const movement = setInterval(() => { bot.entity.position.x += 1; }, 60_000);
-    try {
-      await new Promise<void>((resolve) => stopSignal!.addEventListener("abort", () => resolve(), { once: true }));
-      return { status: "stopped", reason: "stopped", elapsedMs: 120_000 };
-    } finally { clearInterval(movement); }
-  }));
-  const output = await clock.settle(new ActionRunner().run(action, { x: 40, y: 64, z: 0 }), 122_000, 1000);
-  assert.equal(output.result.status, "failed");
-  assert.match("error" in output.result ? output.result.error : "", /^\[NAVIGATION_SLOW\]/u);
-  assert.ok("navigation" in output.result && output.result.navigation.digs);
-});
-
 test("a 150-second reflex suspension does not trip a resumed navigate", async () => {
   const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
   using _installed = clock.install();
@@ -124,7 +109,7 @@ test("a climb-out leg and the onward route have separate windows", async () => {
   assert.equal(calls, 3);
 });
 
-/** Dependencies whose movement policy prices every break with the diamond pickaxe, so losing it ends a dig route. */
+/** Dependencies whose movement policy prices every break with the diamond pickaxe. */
 function toolLossDeps(bot: Bot, run: NavigateDependencies["navigate"]): NavigateDependencies {
   return { navigate: run, createMovements: (() => createMovementPolicy({
     priceBreak: () => ({ decision: { kind: "allowed" },
@@ -132,22 +117,179 @@ function toolLossDeps(bot: Bot, run: NavigateDependencies["navigate"]): Navigate
   })) as never };
 }
 
-test("dig navigation safely settles partial when its best pickaxe capability drops", async () => {
-  const { bot, inventory } = flatGroundBot(64, { slots: { 36: { name: "diamond_pickaxe" }, 9: { name: "stone_pickaxe" } } });
+test("dig navigation goes on when its best pickaxe tier is lost and reports it; the next navigate owns no old claim", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" }, 9: { name: "stone_pickaxe" } } });
   inventory.slots[36]!.durabilityUsed = 1560;
+  const botAdded = listenersAddedSince(bot);
+  const inventoryAdded = listenersAddedSince(bot.inventory);
+  let stopped = false;
+  let calls = 0;
   const run: NavigateDependencies["navigate"] = async ({ stopSignal, onToolSelected }) => {
-    onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
-    // The last use broke it: the server empties its slot.
-    inventory.tossStack(inventory.slots[36]!);
-    await Promise.resolve();
-    assert.equal(stopSignal?.aborted, true);
-    return { status: "stopped", reason: String(stopSignal?.reason), elapsedMs: 1 };
+    if (++calls === 1) {
+      onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+      inventory.tossStack(inventory.slots[36]!);
+    }
+    await clock.sleep(1);
+    stopped = stopSignal?.aborted === true;
+    bot.entity.position.set(calls === 1 ? 10.5 : 12.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1 };
   };
   const action = createNavigateAction(bot, fakeNavigation, toolLossDeps(bot, run));
-  const output = await new ActionRunner().run(action, { x: 10, y: 64, z: 0, dig: true });
-  assert.equal(output.result.status, "partial");
-  assert.match("error" in output.result ? output.result.error : "", /TOOL_TIER_LOST.*family: pickaxe; stone_pickaxe remains/);
+  const runner = new ActionRunner();
+  const output = await clock.settle(runner.run(action, { x: 10, y: 64, z: 0, dig: true }), 100);
+  assert.equal(stopped, false);
+  assert.equal(output.result.status, "succeeded");
+  assert.ok("navigation" in output.result);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe" }]);
+  assert.match(formatNavigateResult(output.result), /Tool lost on the way: diamond_pickaxe \(pickaxe; stone_pickaxe remains\)/);
+  assert.doesNotThrow(() => action.outputSchema.parse(output));
+  assert.equal(botAdded("heldItemChanged"), 0);
+  assert.equal(inventoryAdded("updateSlot"), 0);
+  assert.equal(runner.status().activeAction, null);
+  const next = await clock.settle(runner.run(action, { x: 12, y: 64, z: 0 }), 100);
+  assert.equal(next.result.status, "succeeded");
+  assert.ok("navigation" in next.result);
+  assert.equal(next.result.navigation.toolsLost, undefined);
+  assert.equal(runner.status().activeAction, null);
 });
+
+test("two losses in one walk report both with what remains at settlement", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" }, 9: { name: "stone_pickaxe" } } });
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ onToolSelected }) => {
+    onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+    inventory.tossStack(inventory.slots[36]!);
+    await clock.sleep(1);
+    inventory.tossStack(inventory.slots[9]!);
+    await clock.sleep(1);
+    bot.entity.position.set(10.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 2 };
+  }));
+  const output = await clock.settle(new ActionRunner().run(action, { x: 10, y: 64, z: 0 }), 100);
+  assert.equal(output.result.status, "succeeded");
+  assert.ok("navigation" in output.result);
+  assert.deepEqual(output.result.navigation.toolsLost, [
+    { item: "diamond_pickaxe", class: "pickaxe", remaining: null },
+    { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+  ]);
+  assert.match(formatNavigateResult(output.result), /stone_pickaxe \(pickaxe; no pickaxe remains\)/);
+  assert.doesNotThrow(() => action.outputSchema.parse(output));
+});
+
+test("the last pickaxe gone, a crawl ends as NAVIGATION_SLOW with the loss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" } } });
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ onToolSelected, stopSignal }) => {
+    onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+    inventory.tossStack(inventory.slots[36]!);
+    const movement = setInterval(() => { bot.entity.position.x += 1; }, 60_000);
+    try {
+      await new Promise<void>((resolve) => stopSignal!.addEventListener("abort", () => resolve(), { once: true }));
+      return { status: "stopped", reason: "stopped", elapsedMs: clock.now() };
+    } finally { clearInterval(movement); }
+  }));
+  const output = await clock.settle(new ActionRunner().run(action, { x: 40, y: 64, z: 0 }), 122_000, 1000);
+  assert.equal(output.result.status, "failed");
+  assert.match("error" in output.result ? output.result.error : "", /^\[NAVIGATION_SLOW\]/);
+  assert.ok("navigation" in output.result);
+  assert.ok(output.result.navigation.digs);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+});
+
+test("a near target reached after the last pickaxe loss succeeds by hand", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" } } });
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ onToolSelected }) => {
+    onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+    inventory.tossStack(inventory.slots[36]!);
+    await clock.sleep(1);
+    bot.entity.position.set(1.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1 };
+  }));
+  const output = await clock.settle(new ActionRunner().run(action, { x: 1, y: 64, z: 0, range: 0 }), 100);
+  assert.equal(output.result.status, "succeeded");
+  assert.ok("navigation" in output.result);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+});
+
+test("a loss in a climb leg that fails is still reported with the original route failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" } } });
+  bot.entity.position.set(0.5, 40, 0.5);
+  let calls = 0;
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ onToolSelected }) => {
+    if (++calls === 2) {
+      onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+      inventory.tossStack(inventory.slots[36]!);
+    }
+    await clock.sleep(1);
+    return { status: "stopped", reason: calls === 1 ? "original route stalled" : "climb failed", elapsedMs: 1 };
+  }));
+  const output = await clock.settle(new ActionRunner().run(action, { x: 30, y: 64, z: 0 }), 100);
+  assert.equal(calls, 2);
+  assert.equal(output.result.status, "failed");
+  assert.match("error" in output.result ? output.result.error : "", /original route stalled/);
+  assert.ok("navigation" in output.result);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+});
+
+test("the swim to land records a selected tool loss before the onward walk", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, inventory } = wideSeaBot(-30, 9, { clock, slots: { 36: { name: "diamond_pickaxe" } } });
+  let calls = 0;
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ onToolSelected }) => {
+    if (++calls === 1) {
+      onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+      inventory.tossStack(inventory.slots[36]!);
+    }
+    await clock.sleep(1);
+    bot.entity.position.set(calls === 1 ? 10.5 : 12.5, 64, 0.5);
+    bot.entity.onGround = true;
+    return { status: "completed", elapsedMs: 1 };
+  }));
+  const output = await clock.settle(new ActionRunner().run(action, { x: 12, y: 64, z: 0 }), 100);
+  assert.equal(output.result.status, "succeeded");
+  assert.equal(calls, 2);
+  assert.ok("navigation" in output.result);
+  assert.deepEqual(output.result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: null }]);
+});
+
+for (const cancel of ["caller", "active", "request"] as const) {
+  test(`a ${cancel} cancel after a loss stays a cancel and releases the observer`, async () => {
+    const { bot, inventory } = flatGroundBot(64, { slots: { 36: { name: "diamond_pickaxe" } } });
+    const botAdded = listenersAddedSince(bot);
+    const inventoryAdded = listenersAddedSince(bot.inventory);
+    const controller = new AbortController();
+    const runner = new ActionRunner();
+    let stoppedBeforeCancel = false;
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async ({ signal, stopSignal, onToolSelected }) => {
+      onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
+      inventory.tossStack(inventory.slots[36]!);
+      await Promise.resolve();
+      stoppedBeforeCancel = stopSignal?.aborted === true;
+      if (cancel === "caller") controller.abort("stop after loss");
+      else if (cancel === "active") runner.cancelActive("stop after loss");
+      else runner.cancelRequest(runner.request()!.id, "stop after loss");
+      signal!.throwIfAborted();
+      return { status: "completed", elapsedMs: 0 };
+    }));
+    const output = await runner.run(action, { x: 10, y: 64, z: 0 }, controller.signal);
+    assert.equal(stoppedBeforeCancel, false, "the loss must leave the route running until the requested cancel");
+    assert.equal(output.result.status, "cancelled");
+    assert.equal("kind" in output.result ? output.result.kind : null, "runtime_failure");
+    assert.equal("navigation" in output.result, false);
+    assert.equal(botAdded("heldItemChanged"), 0);
+    assert.equal(inventoryAdded("updateSlot"), 0);
+    assert.equal(runner.status().activeAction, null);
+  });
+}
 
 /** The leg's navigation evidence after an engine that takes `legMs` of the installed clock, steps the wall clock by `wallStepMs` mid-leg, then throws. */
 async function faultAcrossWallStep(legMs: number, wallStepMs: number) {
@@ -170,12 +312,9 @@ async function faultAcrossWallStep(legMs: number, wallStepMs: number) {
   return "navigation" in output.result ? output.result.navigation.elapsedMs : null;
 }
 
-test("an engine fault after a 0.8 s wall step back in a 200 ms leg fails with the fault, not a schema error", async () => {
-  assert.equal(await faultAcrossWallStep(200, -800), 200);
-});
-
-test("an engine fault in a 3 s leg reports 3000 across a 1.2 s wall step forward", async () => {
-  assert.equal(await faultAcrossWallStep(3_000, 1_200), 3_000);
+test("an engine fault retains the fault and elapsed leg time across wall steps in either direction", async () => {
+  for (const [legMs, wallStepMs] of [[200, -800], [3_000, 1_200]] as const)
+    assert.equal(await faultAcrossWallStep(legMs, wallStepMs), legMs);
 });
 
 test("a tool lost in a 3 s leg reports elapsedMs 3000 across a 0.8 s wall step back, and the output parses", async () => {
@@ -184,19 +323,20 @@ test("a tool lost in a 3 s leg reports elapsedMs 3000 across a 0.8 s wall step b
   clock.stepWallClock(5_000);
   const { bot, inventory } = flatGroundBot(64, { clock, slots: { 36: { name: "diamond_pickaxe" }, 9: { name: "stone_pickaxe" } } });
   inventory.slots[36]!.durabilityUsed = 1560;
-  const run: NavigateDependencies["navigate"] = async ({ stopSignal, onToolSelected }) => {
+  const run: NavigateDependencies["navigate"] = async ({ onToolSelected }) => {
     onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
     await clock.sleep(1_500);
     clock.stepWallClock(-800);
     await clock.sleep(1_500);
     inventory.tossStack(inventory.slots[36]!);
     await Promise.resolve();
-    return { status: "stopped", reason: String(stopSignal?.reason), elapsedMs: 1 };
+    bot.entity.position.set(10.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 3_000 };
   };
   const action = createNavigateAction(bot, fakeNavigation, toolLossDeps(bot, run));
   const output = await clock.settle(new ActionRunner().run(action, { x: 10, y: 64, z: 0, dig: true }), 5_000);
   assert.doesNotThrow(() => action.outputSchema.parse(output));
-  assert.equal(output.result.status, "partial");
+  assert.equal(output.result.status, "succeeded");
   assert.equal("navigation" in output.result ? output.result.navigation.elapsedMs : null, 3_000);
 });
 
@@ -394,6 +534,7 @@ test("parses one absolute destination and defaults its reached range", () => {
     y: 65,
     z: -4,
     nearY: null,
+    openFloor: false,
     range: 1,
     scaffold: true,
     dig: true,
@@ -404,6 +545,7 @@ test("parses one absolute destination and defaults its reached range", () => {
     y: null,
     z: -4,
     nearY: null,
+    openFloor: false,
     range: 1,
     scaffold: false,
     dig: false,
@@ -444,6 +586,7 @@ test("uses standard movements without an arbitrary route timeout and verifies th
   assert.equal(output.result.status, "succeeded");
   assert.equal("navigation" in output.result ? output.result.navigation.elapsedMs : null, 31_000);
   assert.equal("navigation" in output.result ? output.result.navigation.remainingDistance : null, 1);
+  assert.equal("navigation" in output.result ? output.result.navigation.digs.count : null, 0);
   assert.deepEqual("navigation" in output.result ? output.result.navigation.scaffolding : null, [
     { item: "dirt", inventoryBefore: 4, inventoryAfter: 4, consumed: 0 },
     { item: "cobblestone", inventoryBefore: 11, inventoryAfter: 0, consumed: 11 },
@@ -471,19 +614,6 @@ test("digs are on every result: the blocks the route broke, how many by hand", a
   assert.equal(digs?.count, 2);
   assert.equal(digs?.byHand, 1);
   assert.equal(digs?.ms, 4500);
-});
-
-test("a route that broke nothing reports zero digs", async () => {
-  const { bot } = flatGroundBot();
-  const run: NavigateDependencies["navigate"] = async (): Promise<NavigationResult> => {
-    bot.entity.position.set(9.5, 64, 0.5);
-    return { status: "completed", elapsedMs: 1000 };
-  };
-  const output = await new ActionRunner().run(
-    createNavigateAction(bot, fakeNavigation, dependencies(run)),
-    { x: 10, y: 64, z: 0, range: 1 },
-  );
-  assert.equal("navigation" in output.result ? output.result.navigation.digs.count : null, 0);
 });
 
 test("uses the same feet-block distance as Pathfinder when verifying completion", async () => {
@@ -530,22 +660,6 @@ test("reports a Pathfinder stop with the observed partial route", async () => {
   assert.equal("navigation" in output.result ? output.result.navigation.end.x : null, 4);
 });
 
-test("keeps caller cancellation as a runtime outcome", async () => {
-  const { bot } = flatGroundBot();
-  const controller = new AbortController();
-  const run: NavigateDependencies["navigate"] = async () => {
-    controller.abort("stop navigation");
-    throw new Error("stop navigation");
-  };
-  const output = await new ActionRunner().run(
-    createNavigateAction(bot, fakeNavigation, dependencies(run)),
-    { x: 10, y: 64, z: 0 },
-    controller.signal,
-  );
-
-  assert.equal(output.result.status, "cancelled");
-});
-
 test("an unexpected dimension change on an ordinary route still fails without a cross-world distance", async () => {
   const { bot } = flatGroundBot();
   const run: NavigateDependencies["navigate"] = async () => {
@@ -562,6 +676,21 @@ test("an unexpected dimension change on an ordinary route still fails without a 
   assert.equal(output.result.navigation.remainingDistance, null);
   assert.match(output.result.error, /NAVIGATION_DIMENSION_CHANGED/);
   assert.match(formatNavigateResult(output.result), /distance to the source-world target does not apply/);
+});
+
+test("navigation evidence reports missing dig tool families", async () => {
+  for (const [slots, expected] of [
+    [{ 36: { name: "wooden_pickaxe" } }, ["shovel", "axe"]],
+    [{}, ["shovel", "pickaxe", "axe"]],
+  ] as const) {
+    const { bot } = flatGroundBot(64, { slots });
+    const output = await new ActionRunner().run(
+      createNavigateAction(bot, fakeNavigation, dependencies(async () => ({ status: "stopped", reason: "no path", elapsedMs: 1 }))),
+      { x: 10, y: 64, z: 0, dig: true },
+    );
+    assert.ok("navigation" in output.result);
+    assert.deepEqual(output.result.navigation.missingDigTools, expected);
+  }
 });
 
 test("formats the observed route rather than only its status", () => {
@@ -759,10 +888,16 @@ test("a refused route at the shore of deep water keeps the caller's refusal, not
 test("a route with no path is planned once more with the common block the bot carries when the policy list holds none", async () => {
   const { bot, useUntil } = flatGroundBot(64, { carried: { stone: 80 } });
   const movementOptions: unknown[] = [];
+  const hurtingRetries: unknown[] = [];
+  let readAtFirstEnd: unknown;
   let attempts = 0;
-  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
+    hurtingRetries.push(options.hurtingDropRetry);
     attempts++;
-    if (attempts === 1) return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+    if (attempts === 1) {
+      readAtFirstEnd = (options.hurtingDropRetry as () => boolean)();
+      return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+    }
     bot.entity.position.set(5.5, 64, 0.5);
     useUntil("stone", 74);
     return { status: "completed", elapsedMs: 1 };
@@ -770,7 +905,31 @@ test("a route with no path is planned once more with the common block the bot ca
   const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
   assert.equal(output.result.status, "succeeded");
   assert.deepEqual(movementOptions.map((options) => (options as { scaffoldFallback?: boolean }).scaffoldFallback), [undefined, true]);
+  assert.equal(typeof hurtingRetries[0], "function");
+  assert.equal(readAtFirstEnd, false, "try the carried bridge stock before spending health");
+  assert.equal(hurtingRetries[1], undefined);
   assert.match(formatNavigateResult(output.result as never), /stone: 80 → 74 \(used 6\)/);
+});
+
+/** The retry opt-out the first attempt's route reads once it has spent the preferred stock it carried (the first search's end). */
+async function retryOptOutAfterPreferredSpent(carried: Record<string, number>) {
+  const preferred = DEFAULT_SCAFFOLD_BLOCKS[0]!;
+  const { bot, useUntil } = flatGroundBot(64, { carried: { ...carried, [preferred]: 3 } });
+  assert.notEqual(preferredScaffoldItem(bot), null);
+  const reads: unknown[] = [];
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
+    useUntil(preferred, 0);
+    const option = options.hurtingDropRetry;
+    reads.push(typeof option === "function" ? option() : option);
+    return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+  }));
+  await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
+  return reads[0];
+}
+
+test("a hurting retry opt-out spent preferred stock refuses the retry only while common stock is carried", async () => {
+  assert.equal(await retryOptOutAfterPreferredSpent({ stone: 40 }), false);
+  assert.equal(await retryOptOutAfterPreferredSpent({}), true);
 });
 
 test("a route with no path is not replanned with a fallback when the policy list already holds a scaffold block", async () => {
@@ -1070,22 +1229,52 @@ function escapedResult(escapeRelaxed: readonly string[] | undefined): Parameters
   } as unknown as Parameters<typeof formatNavigateResult>[0];
 }
 
-test("a route that dug down and beside flowing water to leave a pocket says both in its result text", () => {
-  const text = formatNavigateResult(escapedResult(["dig_straight_down", "dig_next_to_flowing_water"]));
-  assert.match(text, /Dug down out of a pocket: your rule against digging straight down was set aside once and a dig next to flowing water was allowed/);
-  assert.doesNotMatch(formatNavigateResult(escapedResult(undefined)), /out of a pocket/);
+test("escape text names only confirmed digs and never invents a landing without its receipt", () => {
+  for (const [rules, expected, absent] of [
+    [["dig_straight_down", "dig_next_to_flowing_water"], /Dug down out of a pocket: your rule against digging straight down was set aside once and a dig next to flowing water was allowed/, /Dropped/],
+    [["dig_straight_down"], /Dug down out of a pocket: your rule against digging straight down was set aside once\./, /flowing water/],
+    [["dig_next_to_flowing_water"], /Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./, /Dug down|digging straight down/],
+    [undefined, null, /out of a pocket/],
+    [["fall_damage"], null, /Dropped|Dug/],
+  ] as const) {
+    const text = formatNavigateResult(escapedResult(rules));
+    if (expected) assert.match(text, expected);
+    assert.doesNotMatch(text, absent);
+  }
 });
 
-test("a route that only dug down says nothing of flowing water", () => {
-  const text = formatNavigateResult(escapedResult(["dig_straight_down"]));
-  assert.match(text, /Dug down out of a pocket: your rule against digging straight down was set aside once\./);
-  assert.doesNotMatch(text, /flowing water/);
+test("navigate reports confirmed hurting landings alongside digs and retains them after a later stop", async () => {
+  for (const stopped of [false, true]) {
+    const { bot } = flatGroundBot();
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+      bot.entity.position.set(5.5, 64, 0.5);
+      const receipts = { escapeRelaxed: ["fall_damage", "dig_straight_down"], hurtingDrops: [{ blocks: 6, damage: 3 }], elapsedMs: 1 };
+      return stopped ? { status: "stopped", reason: "later movement failed", ...receipts } : { status: "completed", ...receipts };
+    }));
+    const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+    assert.equal(output.result.status, stopped ? "failed" : "succeeded");
+    const text = formatNavigateResult(output.result as never);
+    assert.ok(text.includes("- Dropped 6 blocks out of a perch: about 3 health by the fall rule."), text);
+    assert.match(text, /Dug down out of a pocket/);
+    assert.doesNotMatch(text, /flowing water/);
+  }
 });
 
-test("a route that only dug beside flowing water does not claim to have dug down", () => {
-  const text = formatNavigateResult(escapedResult(["dig_next_to_flowing_water"]));
-  assert.match(text, /Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./);
-  assert.doesNotMatch(text, /Dug down|digging straight down/);
+test("a refused drop uses its terminal health and danger line without inferring either from the budget", async () => {
+  for (const [health, criticalHealth, blocks, damage, reason] of [
+    [20, 8, 37, 34, "fatal: you have 20"], [10, 8, 6, 3, "your danger line is 8 and you have 10"],
+    [18, 6, 37, 34, "fatal: you have 18"], [8, 8, 6, 3, "your danger line is 8 and you have 8"],
+    [3, 8, 6, 3, "fatal: you have 3"],
+  ] as const) {
+    const { bot } = flatGroundBot();
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => ({ status: "stopped", elapsedMs: 1,
+      calculationFailed: true, reason: "no path found", health, criticalHealth,
+      refusedDrop: { blocks, damage, landing: { x: 1, y: 64 - blocks, z: 0 }, into: "ground" } })));
+    const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+    assert.equal(output.result.status, "failed");
+    const text = formatNavigateResult(output.result as never);
+    assert.ok(text.includes(`The nearest way down is a drop of ${blocks} blocks to 1 ${64 - blocks} 0, about ${damage} health (${reason}).`), text);
+  }
 });
 
 test("a refusal reaches the navigate error", async () => {

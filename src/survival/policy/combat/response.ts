@@ -6,9 +6,9 @@ export interface HostileThreat {
   readonly distance: number;
 }
 
-export type EvadeReason = "hurt" | "explosive" | "outmatched" | "unreachable" | "observed_aggression" | "withdraw";
+export type EvadeReason = "hurt" | "explosive" | "outmatched" | "unreachable" | "observed_aggression" | "withdraw" | "second_flight";
 
-export type HideReason = "hurt" | "cornered";
+export type HideReason = "hurt" | "cornered" | "cover";
 
 export type HostileDirective =
   | { readonly kind: "none" }

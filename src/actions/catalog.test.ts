@@ -67,7 +67,7 @@ const DEBUG_ONLY = [
   ["debug_execute_javascript", "task", false, true],
 ] as const;
 
-function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
   // Every factory only stores what it is given; nothing here is exercised.
   const botData = temporaryBotData({ closeAfter: t });
   return createActions(
@@ -84,7 +84,11 @@ function published(t: { after(fn: () => void): void }, options: ActionCatalogOpt
       observeStatusActivity: () => ({}) as never,
     },
     options,
-  ).map((action) => {
+  );
+}
+
+function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+  return catalog(t, options).map((action) => {
     if (action.execution.kind === "task" || action.execution.kind === "resumable_task") {
       assert.ok(action.checkpointSchema, `${action.name} must declare its typed progress checkpoint`);
     }
@@ -102,6 +106,53 @@ test("every action publishes its name, execution, and read-only and destructive 
   assert.deepEqual(published(t, { debugExecuteJavaScript: true }), [...PUBLISHED, ...DEBUG_ONLY]);
 });
 
+test("collect_block publishes the optional item drop contract", (t) => {
+  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+  assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop: "flint", count: 2 }).success, true);
+  for (const drop of ["", "Flint", "minecraft:flint"]) {
+    assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop }).success, false);
+  }
+  assert.equal(action.inputSchema.safeParse({ block_name: "gravel" }).success, true);
+});
+
+test("collect_block preserves optional routing refusal evidence and rejects invalid search counts", (t) => {
+  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+  const collected = { requested: 4, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [] };
+  const receipt = { status: "failed", error: "[NO_REACHABLE_MATCHING_TARGETS]", collected };
+  for (const routingRefusal of [null, { unproductiveSearches: 0, limit: 1 }, { unproductiveSearches: 4, limit: 4 }]) {
+    const result = action.resultSchema.parse({ ...receipt, collected: { ...collected, routingRefusal } });
+    assert.ok("collected" in result);
+    assert.deepEqual((result.collected as Record<string, unknown>).routingRefusal, routingRefusal);
+  }
+  const legacy = action.resultSchema.parse(receipt);
+  assert.ok("collected" in legacy);
+  assert.equal("routingRefusal" in (legacy.collected as object), false);
+  for (const routingRefusal of [
+    { unproductiveSearches: -1, limit: 4 }, { unproductiveSearches: 0.5, limit: 4 },
+    { unproductiveSearches: 4, limit: 0 }, { unproductiveSearches: 4, limit: 1.5 },
+  ]) assert.equal(action.resultSchema.safeParse({ ...receipt, collected: { ...collected, routingRefusal } }).success, false);
+});
+
+test("catalog collection randomness reaches each invocation without becoming an MCP input", async (t) => {
+  let draws = 0;
+  const action = catalog(t, { collectionRandom: () => [0, 0.99][draws++]! }).find((action) => action.name === "collect_block")!;
+  assert.equal("collectionRandom" in action.inputSchema.shape, false);
+  const lifetime = new AbortController();
+  try {
+    assert.ok(action.begin);
+    const run = action.begin(action.parse({ block_name: "stone", cave_boldness: "steady" }), lifetime.signal, () => {});
+    for (const draw of [0, 0.99]) {
+      const result = await run({ signal: AbortSignal.abort("handoff") });
+      assert.ok("collected" in result);
+      if (!("collected" in result)) return;
+      const caves = (result.collected as import("./collect-block/contract.js").CollectBlockResult["collected"]).caves!;
+      assert.equal(caves.runs.at(-1)?.risk?.draw, draw);
+      assert.equal(caves.runs.length, draws);
+    }
+    assert.equal(draws, 2);
+  } finally { lifetime.abort(); }
+});
+
 test("discovery agrees with execution ownership and publishes the async inputs", () => {
   const descriptions = describeActionTools();
   const expected = [...PUBLISHED, ...DEBUG_ONLY];
@@ -117,4 +168,14 @@ test("discovery agrees with execution ownership and publishes the async inputs",
   for (const name of ["wait_for_action", "cancel_foreground_action"]) {
     assert.ok("action_id" in descriptions.find((tool) => tool.name === name)!.inputSchema.shape);
   }
+  const tool = descriptions.find((entry) => entry.name === "set_survival_policy")!;
+  const input = {
+    operation: "set", expected_revision: "current", changes: { combat: { critical_health: 12 } }, reason: "stance",
+  };
+  for (const lifetime of [
+    { kind: "standing" }, { kind: "session" }, { kind: "encounter", encounter_id: "active" },
+    { kind: "until", condition: { kind: "health_at_least", value: 20 } }, { kind: "for", duration_ms: 1_000 },
+  ]) assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, true, lifetime.kind);
+  for (const lifetime of [{ kind: "unknown" }, { kind: "standing", duration_ms: 1_000 }])
+    assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, false);
 });

@@ -2,12 +2,50 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
-import type { CombatDataFile } from "./combat-data-file.js";
-import { bareHand, combatDataSource, damageScaling, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
+import { type CombatDataFile, readCombatDataFile } from "./combat-data-file.js";
+import { armourValue, armourValueIn, bareHand, combatDataSource, damageScaling, effectiveMeleeDps, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
 import shipped from "./data/combat-data/1.21.4.json" with { type: "json" };
 
-const FILE: CombatDataFile = shipped;
+const FILE: CombatDataFile = readCombatDataFile(shipped);
 const VERSION = "1.21.4";
+
+test("effective melee damage accounts for the hurt window", () => {
+  for (const [name, expected] of [[null, 2], ["stone_pickaxe", 3.6], ["wooden_pickaxe", 2.4], ["stone_shovel", 3.5], ["wooden_shovel", 2.5], ["mace", 3.6], ["iron_hoe", 2], ["netherite_sword", 12.8], ["diamond_axe", 9], ["stone_sword", 8]] as const) {
+    assert.ok(Math.abs(effectiveMeleeDps(itemAttack(name, VERSION)) - expected) < 1e-9, String(name));
+  }
+});
+
+test("loading combat data accepts all four armour slots and preserves their measured values", () => {
+  for (const slot of ["head", "torso", "legs", "feet"]) {
+    const file = readCombatDataFile({ ...shipped, armour: { iron_chestplate: { slot, armor: 6, toughness: 0 } } });
+    assert.deepEqual(file.armour, { iron_chestplate: { slot, armor: 6, toughness: 0 } });
+    assert.deepEqual(armourValueIn(file, "iron_chestplate"), { armor: 6, toughness: 0 });
+  }
+});
+
+test("loading combat data refuses an invalid armour slot with the version, item and offending slot", () => {
+  for (const slot of ["hand", "off-hand", "chest", ""]) {
+    assert.throws(() => readCombatDataFile({ ...shipped, armour: { iron_chestplate: { slot, armor: 6, toughness: 0 } } }),
+      (error: unknown) => error instanceof Error && error.message.includes("1.21.4")
+        && error.message.includes("iron_chestplate") && error.message.includes(JSON.stringify(slot)));
+  }
+});
+
+test("loading older combat data without armour keeps missing items unmeasured", () => {
+  const { armour: _armour, ...oldFile } = FILE;
+  const file = readCombatDataFile(oldFile);
+  assert.deepEqual(file, oldFile);
+  assert.equal(armourValueIn(file, "iron_chestplate"), null);
+});
+
+test("armourValue reads the shipped server measurements on its version and the nearest older version", () => {
+  for (const version of [VERSION, "1.21.5"]) {
+    assert.deepEqual(armourValue("iron_chestplate", version), { armor: 6, toughness: 0 });
+    assert.deepEqual(armourValue("chainmail_chestplate", version), { armor: 5, toughness: 0 });
+    assert.deepEqual(armourValue("diamond_chestplate", version), { armor: 8, toughness: 2 });
+    assert.equal(armourValue("stick", version), null);
+  }
+});
 
 test("a species' numbers are the shipped file's, a missing armour reads 0", () => {
   const zombie = mobCombatData("zombie", VERSION)!;

@@ -18,7 +18,7 @@ const SEAT_POSITION_LEAD_TICKS = 2;
  * The fixture's world on the fake: the cells, stacks and feet as given, moved into the lane, the floor at the fake's default ground; `server` sets how the fake server behaves (it starts with the fixture's day time, weather and tick rate,
  * and seats a rider as the game does: the position first); every server answer takes `lagMs` of clock; `simulatePhysics` makes her body move by Mineflayer's physics (the fall between the seat and the list).
  */
-export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false) {
+export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false, groundY?: number) {
   const point = (local: readonly [number, number, number]) => new Vec3(...frame.world(local));
   const entities: Record<number, FakeEntitySpec> = {};
   (fixture.entities ?? []).forEach(({ name, position, passengers }, index) => {
@@ -37,7 +37,15 @@ export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, serv
     entities,
     lagMs,
     simulatePhysics,
-    server: { timeOfDay: fixture.timeOfDay, weather: fixture.weather, ticksPerSecond: fixture.tickRate, seatPositionLeadTicks: SEAT_POSITION_LEAD_TICKS, ...server },
+    ...(groundY === undefined ? {} : { groundY }),
+    server: {
+      timeOfDay: fixture.timeOfDay,
+      weather: fixture.weather,
+      ticksPerSecond: fixture.tickRate,
+      playersSleepingPercentage: fixture.playersSleepingPercentage,
+      seatPositionLeadTicks: SEAT_POSITION_LEAD_TICKS,
+      ...server,
+    },
   });
   installNativeDigClock(harness.bot);
   return harness;

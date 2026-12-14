@@ -1,0 +1,60 @@
+{
+  "source": "r57b bot database (view_status just before each pick_up_items with recoverDeathItems, read-only) and ~/mcp/run-data/2026-12-13-run57set/l5-an57-problems/deaths-r57b.json for the carried lists",
+  "cause": "Oskar fell from a high place",
+  "positions": {
+    "spawn": { "x": -2211.5, "y": 85, "z": -1316.5 },
+    "setAside": { "x": -2229.5, "y": 96, "z": -1430.0 },
+    "walked": { "x": -2248.5, "y": 93, "z": -1412.0 },
+    "death": { "x": -2308.5, "y": 69, "z": -1673.7 },
+    "deathD5": { "x": -2308.5, "y": 69, "z": -1673.5 }
+  },
+  "deaths": {
+    "D1": {
+      "observedAt": "2026-12-13T16:59:59.349Z",
+      "carried": [
+        { "item": "cobblestone", "count": 170 }, { "item": "gravel", "count": 40 }, { "item": "diorite", "count": 31 },
+        { "item": "andesite", "count": 23 }, { "item": "oak_planks", "count": 11 }, { "item": "mutton", "count": 10 },
+        { "item": "chicken", "count": 9 }, { "item": "arrow", "count": 6 }, { "item": "raw_iron", "count": 6 },
+        { "item": "white_wool", "count": 6 }, { "item": "leather", "count": 5 }, { "item": "feather", "count": 4 },
+        { "item": "rotten_flesh", "count": 2 }, { "item": "spider_eye", "count": 2 }, { "item": "stick", "count": 2 },
+        { "item": "string", "count": 2 }, { "item": "wooden_pickaxe", "count": 2 }, { "item": "black_wool", "count": 1 },
+        { "item": "bow", "count": 1 }, { "item": "cooked_beef", "count": 1 }, { "item": "crafting_table", "count": 1 },
+        { "item": "egg", "count": 1 }, { "item": "flint", "count": 1 }, { "item": "furnace", "count": 1 },
+        { "item": "gunpowder", "count": 1 }, { "item": "iron_sword", "count": 1 }, { "item": "shield", "count": 1 }
+      ]
+    },
+    "D2": {
+      "observedAt": "2026-12-13T17:02:26.595Z",
+      "carried": [
+        { "item": "gravel", "count": 40 }, { "item": "diorite", "count": 31 }, { "item": "andesite", "count": 23 },
+        { "item": "white_wool", "count": 6 }, { "item": "leather", "count": 5 }, { "item": "rotten_flesh", "count": 2 },
+        { "item": "gunpowder", "count": 1 }, { "item": "wooden_pickaxe", "count": 1 }
+      ]
+    },
+    "D3": {
+      "observedAt": "2026-12-13T17:04:50.498Z",
+      "carried": [
+        { "item": "andesite", "count": 23 }, { "item": "gunpowder", "count": 1 }, { "item": "wooden_pickaxe", "count": 1 }
+      ]
+    },
+    "D4": {
+      "observedAt": "2026-12-13T17:07:06.632Z",
+      "carried": [{ "item": "wooden_pickaxe", "count": 1 }]
+    },
+    "D5": {
+      "observedAt": "2026-12-13T17:10:01.416Z",
+      "position": "deathD5",
+      "carried": [{ "item": "wooden_pickaxe", "count": 1 }]
+    },
+    "D6": {
+      "observedAt": "2026-12-13T17:12:23.440Z",
+      "carried": []
+    }
+  },
+  "trips": {
+    "A": { "at": "2026-12-13T17:00:16Z", "from": "spawn", "lastDeath": "D1", "recentDeaths": ["D1"], "end": "died" },
+    "B": { "at": "2026-12-13T17:02:33Z", "from": "spawn", "lastDeath": "D2", "recentDeaths": ["D2", "D1"], "end": "stopped" },
+    "C": { "at": "2026-12-13T17:03:03Z", "from": "walked", "lastDeath": "D2", "recentDeaths": ["D2", "D1"], "end": "died" },
+    "D": { "at": "2026-12-13T17:04:55Z", "from": "spawn", "lastDeath": "D3", "recentDeaths": ["D3", "D2", "D1"], "end": "stopped" }
+  }
+}

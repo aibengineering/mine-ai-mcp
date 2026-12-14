@@ -1,0 +1,38 @@
+name: gravel-sealed-in-mound
+tags: [regression]
+description: Gravel in a stone mound caused a collection stall when no pickaxe was carried.
+minecraft:
+  version: "1.21.4"
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "kill @e[type=minecraft:item]"
+  - "fill -22 -60 -22 22 -45 22 air"
+geometry:
+  - fill: { block: stone, from: [4, -60, -8], to: [16, -52, 8] }
+  - fill: { block: gravel, from: [6, -58, -6], to: [14, -54, 6] }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/single-action.ts]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+params:
+  action: collect_block
+  input: { block_name: gravel, count: 4, max_distance: 64 }
+  expect: { status: failed, errorContains: NO_REACHABLE }
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+goal:
+  kind: all
+  # 30 trials: longest still span 13 ticks at 20 tps, 5 at 10; twice 13 rounded to 20.
+  stillTicks: 40
+  # Longest whole trial 5.306 s at either rate; 60 s exceeds ten times that span.
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

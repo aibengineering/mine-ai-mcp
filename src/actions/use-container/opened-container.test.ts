@@ -72,3 +72,25 @@ test("an aborted wait stops listening for the server's packets", async () => {
   await assert.rejects(clock.settle(waiting, 1_000), /stopped/);
   assert.deepEqual(["set_slot", "window_items", "set_cursor_item"].map((name) => bot._client.listenerCount(name)), before);
 });
+
+test("compaction of a window closed under it fails at once, clicks nothing, and the reopened chest compacts", async () => {
+  // Slots 20 and 21 are empty main-inventory slots in the player window, where a click on a closed container would land
+  // and change nothing the compaction reads (`inventory.js` clickWindow: `currentWindow || inventory`).
+  const { bot, clock, open } = chest([{ slot: 20, name: "cobblestone", count: 5 }, { slot: 21, name: "cobblestone", count: 7 }]);
+  const container = await open();
+  bot.closeWindow(bot.currentWindow!);
+  const click = bot.clickWindow.bind(bot);
+  let clicks = 0;
+  bot.clickWindow = async () => {
+    if (++clicks > 1_000) throw new Error("spin: 1000 clicks on a closed window");
+  };
+
+  const result = await container.compact();
+
+  assert.equal(result.kind, "failed");
+  assert.match(String(result.kind === "failed" && result.cause), /window closed under it.*reopen the container/);
+  assert.equal(clicks, 0);
+  bot.clickWindow = click;
+  const reopened = await open();
+  assert.equal((await clock.settle(reopened.compact(), CLICK_WALL_MS * 3)).kind, "completed");
+});

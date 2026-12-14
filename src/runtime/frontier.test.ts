@@ -4,6 +4,10 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../bot-data/index.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { stateObservation } from "../navigation/index.js";
+import { blockClass } from "../navigation/mineflayer/world.js";
+import { materialSkyMarks, type SkyMark } from "../world/chunk-sky.js";
+import { treePartTest } from "../world/target-situation.js";
 import { attachSessionFrontier, RESCAN_AFTER_MS, SEEN_CAP, SEEN_MOVED, SEEN_TTL_MS, seenInWorld } from "./frontier.js";
 
 function temporaryBotData(): SqlBotData {
@@ -333,6 +337,221 @@ test("coalesces repeated chunk loads before scanning", async (t) => {
   assert.equal(directPaletteReads, 4096 * 2);
 });
 
+/** The readers a recorder builds once: a state's observation and its tree-part test, on the fake bot's registry. */
+const SKY_BOT = createFakeBot().bot;
+const SKY_TOP = 63;
+const SKY_SECTIONS = 4;
+
+/**
+ * Sections of a 64-high column (16 cells per section, palettes as Prismarine gives them) whose cells
+ * `stateAt(horizontalIndex, y)` names. Horizontal index 0 is x 0, z 0.
+ */
+function skySections(stateAt: (horizontalIndex: number, y: number) => number) {
+  return Array.from({ length: SKY_SECTIONS }, (_, section) => {
+    const cells = Array.from({ length: 4096 }, (_cell, index) => stateAt(index & 0xff, section * 16 + (index >> 8)));
+    return { data: { palette: [...new Set(cells)], get: (index: number) => cells[index]! } };
+  });
+}
+
+/** The chunk's world floor in these tests: the sections start at y 0. */
+const SKY_MIN_Y = 0;
+
+/**
+ * The sky walk of a chunk whose columns hold these stacks: `stacks[horizontalIndex]` lists state ids from the column's
+ * top (y 63) down; the cells above and beside the stacks are air.
+ */
+function skyWalkOf(stacks: Record<number, number[]>, materials: string[]) {
+  return materialSkyMarks(
+    skySections((horizontalIndex, y) => {
+      const stack = stacks[horizontalIndex];
+      const depth = SKY_TOP - y;
+      return stack !== undefined && depth >= 0 && depth < stack.length ? stack[depth]! : AIR;
+    }),
+    (stateId: number) => REGISTRY.blocksByStateId[stateId]?.name,
+    (stateId: number) => stateObservation(SKY_BOT, stateId),
+    treePartTest(SKY_BOT),
+    materials,
+    SKY_MIN_Y,
+  );
+}
+
+/** The marks of a chunk whose columns hold these stacks (see `skyWalkOf`). */
+function skyMarksOf(stacks: Record<number, number[]>, materials: string[]): Map<string, SkyMark> {
+  return skyWalkOf(stacks, materials).marks;
+}
+
+const LOG_STACK = [AIR, stateOf("oak_leaves"), stateOf("oak_log"), stateOf("stone")];
+
+test("one column's marks: a log under its leaves is open, under stone roofed, under water under_water with the stone too, and a material no walk meets roofed", () => {
+  assert.equal(skyMarksOf({ 0: LOG_STACK }, ["oak_log"]).get("oak_log"), "open");
+  assert.equal(skyMarksOf({ 0: [stateOf("stone"), AIR, stateOf("oak_log"), stateOf("stone")] }, ["oak_log"]).get("oak_log"), "roofed");
+  const wet = skyMarksOf({ 0: [stateOf("water"), stateOf("water"), stateOf("oak_log"), stateOf("stone")] }, ["oak_log", "stone"]);
+  assert.equal(wet.get("oak_log"), "under_water");
+  assert.equal(wet.get("stone"), "under_water");
+  const unmet = skyMarksOf({ 0: LOG_STACK }, ["oak_log", "birch_log", "stone"]);
+  assert.equal(unmet.get("oak_log"), "open");
+  assert.equal(unmet.get("birch_log"), "roofed");
+});
+
+test("the best mark wins over the chunk's columns: open > under_water > roofed", () => {
+  const roofed = [stateOf("stone"), AIR, stateOf("oak_log"), stateOf("stone")];
+  const wet = [stateOf("water"), AIR, stateOf("oak_log"), stateOf("stone")];
+  assert.equal(skyMarksOf({ 0: LOG_STACK, 1: wet }, ["oak_log"]).get("oak_log"), "open", "open in A, under water in B");
+  assert.equal(skyMarksOf({ 0: wet, 1: roofed }, ["oak_log"]).get("oak_log"), "under_water", "under water in A, roofed in B");
+  assert.equal(skyMarksOf({ 0: LOG_STACK, 1: roofed }, ["oak_log"]).get("oak_log"), "open", "open in A, roofed in B");
+  // Same depth, the open column is met after the wet one: a first-mark-wins walk would answer under_water here.
+  assert.equal(skyMarksOf({ 0: wet, 1: LOG_STACK }, ["oak_log"]).get("oak_log"), "open", "under water in A, open in B");
+});
+
+test("a waterlogged slab over a log marks it under_water, and lava over a log leaves it open, lava itself roofed", () => {
+  const waterloggedSlab = blockClass(SKY_BOT).fromProperties(REGISTRY.blocksByName.oak_slab!.id, { type: "bottom", waterlogged: "true" }, 0).stateId;
+  const wet = skyMarksOf({ 0: [waterloggedSlab, stateOf("oak_log"), stateOf("stone")] }, ["oak_slab", "oak_log"]);
+  assert.equal(wet.get("oak_log"), "under_water");
+  assert.equal(wet.get("oak_slab"), "under_water");
+  assert.equal(skyMarksOf({ 0: [stateOf("lava"), stateOf("oak_log"), stateOf("stone")] }, ["oak_log"]).get("oak_log"), "open");
+  // Lava cells are passed unmarked: a lava material reads roofed (a data-dictionary note says so).
+  assert.equal(skyMarksOf({ 0: [stateOf("lava"), stateOf("stone")] }, ["lava"]).get("lava"), "roofed");
+});
+
+test("a section of passable blocks a material names is walked, not skipped", () => {
+  // Poppies are passable and no tree part: a section holding only them and air would be skipped if the material did not count.
+  assert.equal(skyMarksOf({ 0: [stateOf("poppy")] }, ["poppy"]).get("poppy"), "open");
+});
+
+/** A stack from y 63 down that fills one whole section with `top` and puts `below` in the next one. */
+const acrossSections = (top: number, ...below: number[]): number[] => [...Array.from({ length: 16 }, () => top), ...below];
+const everyColumn = (stack: number[]): Record<number, number[]> =>
+  Object.fromEntries(Array.from({ length: 256 }, (_, column) => [column, stack]));
+
+test("water and stone in a higher section carry down the column", () => {
+  assert.equal(skyMarksOf(everyColumn(acrossSections(stateOf("water"), stateOf("oak_log"))), ["oak_log"]).get("oak_log"), "under_water");
+  assert.equal(skyMarksOf({ 0: acrossSections(stateOf("stone"), stateOf("oak_log")) }, ["oak_log"]).get("oak_log"), "roofed");
+});
+
+test("a section of tree parts only is walked", () => {
+  const canopy = everyColumn(Array.from({ length: 16 }, () => stateOf("oak_leaves")));
+  assert.equal(skyMarksOf(canopy, ["oak_leaves"]).get("oak_leaves"), "open");
+});
+
+test("a rescan writes sky", async (t) => {
+  const { events, bot, column, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  const skyOf = (material: string) =>
+    data.read("SELECT sky FROM frontier_chunk_materials WHERE chunk_key = 'overworld|-2|4' AND material = ?", material)[0]?.sky;
+  assert.equal(skyOf("oak_log"), "roofed", "the log sits in a section the walk never reaches");
+
+  // The top section becomes logs: the rescan reads them open to the sky.
+  column.sections[4]!.data = { value: stateOf("oak_log"), get: () => stateOf("oak_log") };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.equal(skyOf("oak_log"), "open");
+});
+
+/** The window's columns (local x and z 3..12) as horizontal indexes (z * 16 + x), row by row. */
+const WINDOW_COLUMNS = Array.from({ length: 100 }, (_, position) => (3 + Math.floor(position / 10)) * 16 + 3 + (position % 10));
+
+/** Stacks for the window's 100 columns: `stackOf(position)` for each, in row order (0..99). Other columns are air. */
+const windowStacks = (stackOf: (position: number) => number[]): Record<number, number[]> =>
+  Object.fromEntries(WINDOW_COLUMNS.map((column, position) => [column, stackOf(position)]));
+
+/** A stack from y 63 down to the ground at `y`: air above it, the ground block at `y`. */
+const grassAt = (y: number): number[] => [...Array.from({ length: SKY_TOP - y }, () => AIR), stateOf("grass_block")];
+
+test("a flat window: ground_y one above the ground, spread 0, no wet, lava or tree columns", () => {
+  const ground = skyWalkOf(windowStacks(() => [stateOf("grass_block")]), []).ground;
+  assert.deepEqual(ground, { groundY: 64, spread: 0, wet: 0, lava: 0, trees: 0 });
+});
+
+test("wet, tree and lava columns count apart from the dry ground, and each keeps its own ground", () => {
+  const cases = [
+    // A pond: its sand is not the ground.
+    { name: "a pond", stackOf: (position: number) => (position < 20 ? [stateOf("water"), stateOf("water"), stateOf("water"), stateOf("sand")] : [stateOf("grass_block")]),
+      expected: { groundY: 64, spread: 0, wet: 20, lava: 0, trees: 0 } },
+    // Trees: their ground is under them.
+    { name: "trees", stackOf: (position: number) => (position < 10 ? [stateOf("oak_leaves"), stateOf("oak_log"), stateOf("grass_block")] : grassAt(61)),
+      expected: { groundY: 62, spread: 0, wet: 0, lava: 0, trees: 10 } },
+    { name: "lava", stackOf: (position: number) => (position < 3 ? [stateOf("lava"), stateOf("stone")] : [stateOf("grass_block")]),
+      expected: { groundY: 64, spread: 0, wet: 0, lava: 3, trees: 0 } },
+  ];
+  for (const { name, stackOf, expected } of cases) {
+    assert.deepEqual(skyWalkOf(windowStacks(stackOf), []).ground, expected, name);
+  }
+});
+
+test("a stepped window: the lower median of the dry grounds, and the spread between them", () => {
+  // Equal shares: 25 columns each on grounds 60, 61, 62 and 63, in row order.
+  const ground = skyWalkOf(windowStacks((position) => grassAt(60 + Math.floor(position / 25))), []).ground;
+  assert.deepEqual(ground, { groundY: 62, spread: 3, wet: 0, lava: 0, trees: 0 });
+});
+
+test("columns outside the window do not count: a pillar at local x 0 would make a spread of 3", () => {
+  const pillar = Array.from({ length: 10 }, () => stateOf("stone"));
+  const stacks = { ...windowStacks(() => grassAt(60)), [5 * 16]: pillar };
+  assert.deepEqual(skyWalkOf(stacks, []).ground, { groundY: 61, spread: 0, wet: 0, lava: 0, trees: 0 });
+});
+
+test("the window's bounds: a pillar on local x or z 3 or 12 counts, one on 2 or 13 does not", () => {
+  // The window's other columns stand on 60 (stop cell): one ten-block pillar stops at 63 and widens the spread to 3 only inside.
+  const pillar = Array.from({ length: 10 }, () => stateOf("stone"));
+  const cases: readonly (readonly [string, number, number])[] = [
+    ["x 2, outside", 5 * 16 + 2, 0],
+    ["x 3, inside", 5 * 16 + 3, 3],
+    ["x 12, inside", 5 * 16 + 12, 3],
+    ["x 13, outside", 5 * 16 + 13, 0],
+    ["z 2, outside", 2 * 16 + 5, 0],
+    ["z 3, inside", 3 * 16 + 5, 3],
+    ["z 12, inside", 12 * 16 + 5, 3],
+    ["z 13, outside", 13 * 16 + 5, 0],
+  ];
+  // Every mismatch is listed, so one red run shows each side of both bounds.
+  const wrong = cases.flatMap(([name, column, spread]) => {
+    const got = skyWalkOf({ ...windowStacks(() => grassAt(60)), [column]: pillar }, []).ground?.spread;
+    return got === spread ? [] : [`${name}: spread ${got}, expected ${spread}`];
+  });
+  assert.deepEqual(wrong, []);
+});
+
+test("a window with no stopped column has no ground", () => {
+  assert.equal(skyWalkOf({}, []).ground, null);
+});
+
+test("a rescan replaces the chunk's ground row", async (t) => {
+  const { events, bot, column, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  const groundRows = () =>
+    data.read("SELECT ground_y, ground_spread, wet_columns, lava_columns, tree_columns FROM frontier_chunk_ground WHERE chunk_key = 'overworld|-2|4'");
+  // The fixture's water lies above stone at y -2 (its bot's floor is -64): 50 window columns wet, the rest dry at -2.
+  assert.deepEqual(groundRows(), [{ ground_y: -1, ground_spread: 0, wet_columns: 50, lava_columns: 0, tree_columns: 0 }]);
+
+  // The top section becomes stone: every window column stands on y 15 now, none wet.
+  column.sections[4]!.data = { value: stateOf("stone"), get: () => stateOf("stone") };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(groundRows(), [{ ground_y: 16, ground_spread: 0, wet_columns: 0, lava_columns: 0, tree_columns: 0 }]);
+
+  // Every section becomes air: no window column stops, so the rescan leaves the chunk no ground row.
+  for (const section of column.sections) section.data = { value: AIR, get: () => AIR };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(groundRows(), [], "a rescan with no stopped window column deletes the old row");
+});
+
 test("stops recording when the session frontier closes", (t) => {
   const { events, bot, data } = fixture();
   const frontier = attachSessionFrontier(bot, data);
@@ -386,13 +605,13 @@ test("an item is as seen as the most-seen block it is gathered from: loaded bloc
   const chunks: Record<string, number> = { oak_log: 12 };
   const frontier = { chunksWithMaterial: (material: string) => chunks[material] ?? 0 };
   const seen = seenInWorld(seeingBot({ stone: 500 }), frontier);
-  assert.equal(seen("oak_log"), 12);
+  assert.deepEqual(seen("oak_log"), { count: 12, nearest: null });
   // Near blocks are counted up to the cap.
-  assert.equal(seen("cobblestone"), SEEN_CAP);
-  assert.equal(seen("pale_oak_log"), 0);
+  assert.equal(seen("cobblestone").count, SEEN_CAP);
+  assert.deepEqual(seen("pale_oak_log"), { count: 0, nearest: null });
   // Deepslate is neither near nor recorded: cobbled_deepslate is unseen, though stone is common.
-  assert.equal(seen("cobbled_deepslate"), 0);
-  assert.equal(seenInWorld(seeingBot({ deepslate: 5 }), frontier)("cobbled_deepslate"), 5);
+  assert.equal(seen("cobbled_deepslate").count, 0);
+  assert.equal(seenInWorld(seeingBot({ deepslate: 5 }), frontier)("cobbled_deepslate").count, 5);
 });
 
 test("the planner's repeated questions scan the loaded blocks once while the bot stays put, and again after the TTL or a move", () => {
@@ -400,10 +619,10 @@ test("the planner's repeated questions scan the loaded blocks once while the bot
   const bot = seeingBot({ oak_log: 3 }, scans);
   let clock = 1_000;
   const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 }, () => clock);
-  assert.equal(seen("oak_log"), 3);
+  assert.equal(seen("oak_log").count, 3);
   const afterFirst = scans.count;
   assert.ok(afterFirst > 0);
-  for (let call = 0; call < 20; call += 1) assert.equal(seen("oak_log"), 3);
+  for (let call = 0; call < 20; call += 1) assert.equal(seen("oak_log").count, 3);
   assert.equal(scans.count, afterFirst, "answers are kept");
 
   clock += SEEN_TTL_MS + 1;
@@ -416,9 +635,64 @@ test("the planner's repeated questions scan the loaded blocks once while the bot
   assert.ok(scans.count > afterTtl, "scanned again after a move");
 });
 
-test("a scan for a block kind absent from every loaded section reads no block", () => {
-  const bot = seeingBot({ oak_log: 3 });
-  assert.equal(seenInWorld(bot, { chunksWithMaterial: () => 0 })("pale_oak_log"), 0);
+test("nearest is the scan's distance from floored feet", () => {
+  const { bot, world } = createFakeBot({ position: new Vec3(8.9, 8.5, 8.1), groundY: null, loadedColumns: [[0, 0]] });
+  world.setCell(new Vec3(11, 12, 8), "stone");
+  assert.equal(seenInWorld(bot, { chunksWithMaterial: () => 0 })("cobblestone").nearest, 5);
+});
+
+test("seen counts in 3D at the surface and underground", () => {
+  for (const row of [
+    { y: 70, near: "stone", far: "deepslate", nearY: 66, farY: -8, nearItem: "cobblestone", farItem: "cobbled_deepslate", distance: 75 },
+    { y: -30, near: "deepslate", far: "stone", nearY: -34, farY: 6, nearItem: "cobbled_deepslate", farItem: "cobblestone", distance: 36 },
+  ]) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, row.y, 8), groundY: null, loadedColumns: [[0, 0]] });
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 0; y < 4; y++) {
+      world.setCell(new Vec3(x, row.nearY + y, z), row.near);
+      world.setCell(new Vec3(x, row.farY + y, z), row.far);
+    }
+    const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+    assert.deepEqual(seen(row.nearItem), { count: SEEN_CAP, nearest: 1 });
+    assert.deepEqual(seen(row.farItem), { count: 0, nearest: row.distance });
+  }
+});
+
+test("seen counts include the 3D radius edge but not beyond it", () => {
+  for (const [y, count] of [[8, 1], [7, 0]] as const) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, 40, 8), groundY: null, loadedColumns: [[0, 0]] });
+    world.setCell(new Vec3(8, y, 8), "deepslate");
+    assert.deepEqual(seenInWorld(bot, { chunksWithMaterial: () => 0 })("cobbled_deepslate"), { count, nearest: 40 - y });
+  }
+});
+
+test("unloaded and light-only columns do not cache answers", () => {
+  for (const loadedColumns of [[], [[0, 0]]] as Array<Array<[number, number]>>) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, 70, 8), groundY: null, loadedColumns });
+    let scans = 0;
+    const listColumns = bot.world.getColumns.bind(bot.world);
+    Object.assign(bot.world, { getColumns: () => { scans++; return listColumns(); } });
+    const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+    assert.deepEqual(seen("cobblestone"), { count: 0, nearest: null });
+    const first = scans;
+    seen("cobblestone");
+    assert.ok(scans > first);
+    world.setCell(new Vec3(8, 69, 8), "stone");
+    assert.deepEqual(seen("cobblestone"), { count: 1, nearest: 1 });
+    const loaded = scans;
+    seen("cobblestone");
+    assert.equal(scans, loaded);
+  }
+});
+
+test("a dimension change rescans", () => {
+  const scans = { count: 0 };
+  const bot = seeingBot({ stone: 3 }, scans);
+  const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+  seen("cobblestone");
+  const before = scans.count;
+  bot.game.dimension = "the_nether";
+  seen("cobblestone");
+  assert.ok(scans.count > before);
 });
 
 type RingMember = "C" | "N" | "E" | "S" | "W";

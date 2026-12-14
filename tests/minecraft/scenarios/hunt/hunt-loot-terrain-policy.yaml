@@ -1,0 +1,58 @@
+template: ../../templates/flat-single-action.yaml
+name: hunt-loot-terrain-policy
+tags: [regression]
+description: >-
+  One fixture kill leaves cod loot behind a two-high glass wall. Every hunt pickup
+  respects denied digging and placing, settles the finite school, and releases a dry walk.
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -6 59 -6 20 68 16 air"
+setup:
+  - "fill -6 59 -6 20 64 16 stone"
+  - "fill 3 65 -3 9 66 3 glass"
+  - "fill 4 60 -2 8 66 2 air"
+  - "fill 4 60 -2 8 62 2 water"
+entities:
+  - { type: cod, pos: [5.5, 61, -1.5], nbt: '{PersistenceRequired:1b}' }
+  - { type: cod, pos: [7.5, 61, -1.5], nbt: '{PersistenceRequired:1b}' }
+  - { type: cod, pos: [5.5, 61, 1.5], nbt: '{PersistenceRequired:1b}' }
+  - { type: cod, pos: [7.5, 61, 1.5], nbt: '{PersistenceRequired:1b}' }
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, 65, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hunt-loot-terrain-policy.ts]
+  env:
+    MINE_AI_SCENARIO_EVIDENCE: "1"
+params:
+  wallMin: [3, 65, -3]
+  wallMax: [9, 66, 3]
+  poolMin: [4, 60, -2]
+  poolMax: [8, 63, 2]
+  responseWithinTicks: 200
+  observeTicks: 1120
+  destination: { x: 0, y: 65, z: 10, range: 0, dig: false, scaffold: false }
+goal:
+  kind: all
+  # Six authoritative driver spans: 609..645 server ticks (20/10 tps); 2x645 rounded up is 1300 ticks.
+  timeout: 66
+  stillTicks: 1300
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: reach, who: Actor, pos: [0.5, 65, 10.5], radius: 1 }

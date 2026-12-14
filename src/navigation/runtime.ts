@@ -13,14 +13,17 @@ import { readNavigationPolicy } from "../survival/state/navigation-policy.js";
 import type { RouteOutcomes } from "./route-outcomes.js";
 import { Diving } from "./diving.js";
 import { botEyesInWater } from "../world/eyes-in-water.js";
+import { elapsedSince, monotonicNow } from "../utils/monotonic-clock.js";
 import type { Bot } from "mineflayer";
 import { breakBlockInPlace, type BreakBlockInPlace } from "./execution/in-place-break.js";
-import { MineflayerBot, installNetherVinePhysics, mineflayerBotSurface } from "./mineflayer/bot.js";
+import { MineflayerBot, installNetherVinePhysics, mineflayerBotSurface, type MineflayerBotSurface } from "./mineflayer/bot.js";
 import { createMineflayerMovementPolicy, type MineflayerMovementPolicyOptions } from "./mineflayer/movement-policy.js";
 import { MineflayerWorldView } from "./mineflayer/world.js";
-import type { WorldView } from "./world/world.js";
+import { isWater } from "./world/block-geometry.js";
+import { openWaterSurface } from "./world/swimming.js";
+import { blockPosition, type WorldView } from "./world/world.js";
 import type { MovementPolicy } from "./movements/policy.js";
-import type { Navigate, NavigationResult } from "./navigate.js";
+import type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
 import { navigateAroundDragonBreath } from "./navigate-around-dragon-breath.js";
 import { createNavigator, type Navigator } from "./orchestration/navigator.js";
 import { waterStancesHeld } from "./steering/hold-water-position.js";
@@ -94,20 +97,20 @@ export interface NavigationRuntimeOptions {
  * Ends the route and the dive when the bot dies, changes dimension (a portal respawn unloads every chunk and moves
  * the position, so a route in flight has nothing left to stand on) or loses its connection. Returns the unwatch.
  */
-function endNavigationWhenBotIsLost(bot: Bot, diving: Diving, navigator: Navigator): () => void {
+function endNavigationWhenBotIsLost(bot: Bot, cancelRequest: (reason: string) => void, navigator: Navigator): () => void {
   const botDied = () => {
-    diving.cancel("bot died");
+    cancelRequest("bot died");
     navigator.terminateActive("bot died");
   };
   // Mineflayer already reports the new dimension by the time "respawn" fires.
   let dimension = bot.game.dimension;
   const botRespawned = () => {
     if (bot.game.dimension === dimension) return;
-    diving.cancel("dimension changed");
+    cancelRequest("dimension changed");
     dimension = bot.game.dimension;
     navigator.terminateActive(`dimension changed to ${dimension}`);
   };
-  const botEnded = () => { diving.cancel("connection ended"); navigator.terminateActive("connection ended"); };
+  const botEnded = () => { cancelRequest("connection ended"); navigator.terminateActive("connection ended"); };
   bot.on("death", botDied);
   bot.on("respawn", botRespawned);
   bot.on("end", botEnded);
@@ -168,65 +171,125 @@ async function settledWithin(pending: Promise<unknown>, ms: number): Promise<boo
   return settled;
 }
 
-/** Build the navigation runtime for one connected Mineflayer bot. */
-export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOptions = {}): NavigationRuntime {
-  const releaseWaitMs = options.releaseWaitMs ?? 5_000;
-  const { routes } = options;
-  // Built in dependency order: the world view, the bot port over it, and the
-  // navigator that looks at and acts on the bot through that port.
-  const world = new MineflayerWorldView(bot);
-  const cover = new CoverWatch(coveredCellReader(bot, world));
-  const diving = new Diving(bot, world, (state) => telemetry.emit({ kind: "dive", runId: "dive", atMs: Date.now(), state }));
-  let selectedTool: ((itemType: number | null) => void) | undefined;
-  const surface = mineflayerBotSurface(bot);
-  const releaseNetherVinePhysics = installNetherVinePhysics(surface);
-  const navigationBot = new MineflayerBot(surface, world, () => diving.owned, () => selectedTool);
-  const listeners = new Set<(event: NavigationEvent) => void>();
-  const telemetry = createNavigationTelemetry(bot, diving, cover, options.foreground, listeners);
-  const navigator = createNavigator({ world, bot: navigationBot, telemetry });
+/** The dive owns its preflight and swim-back controls. A guarded request can only own a supported walk. */
+async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, world: WorldView, navigate: Navigate, request: NavigateOptions,
+  cancelled: AbortSignal): Promise<NavigationResult> {
+  const started = monotonicNow();
+  request.signal?.throwIfAborted();
+  const stopSignal = AbortSignal.any([cancelled, ...(request.stopSignal ? [request.stopSignal] : [])]);
+  if (stopSignal.aborted) return { status: "stopped", reason: String(stopSignal.reason), elapsedMs: elapsedSince(started) };
+  const { isInWater, position } = surface.entity;
+  const feet = blockPosition(position);
+  const read = (x: number, y: number, z: number) => world.blockAt(x, y, z);
+  if (isInWater || isWater(read(feet.x, feet.y, feet.z)) || botEyesInWater(bot) || openWaterSurface(read, feet)) {
+    return { status: "stopped", reason: "route_refused: The guarded walk requires dry footing at admission.",
+      elapsedMs: elapsedSince(started), routeRefused: true, routeFailed: true };
+  }
+  try {
+    return await navigate({ ...request, stopSignal });
+  } catch (error) {
+    request.signal?.throwIfAborted();
+    if (cancelled.aborted) return { status: "stopped", reason: String(cancelled.reason), elapsedMs: elapsedSince(started) };
+    throw error;
+  }
+}
 
-    const activeRouteSlot: { current: Promise<NavigationResult> | null } = { current: null };
-  /** The one route request that owns navigation, and whether it was cancelled (by its caller or this runtime). */
-  let activeNavigation: { readonly pending: Promise<NavigationResult>; readonly signal: AbortSignal | undefined; cancelled: boolean } | null = null;
-  const markCancelled = () => {
-    if (activeNavigation !== null) activeNavigation.cancelled = true;
+/** Owns the request even between engine runs, when cancelling the current navigator handle is insufficient. */
+function createNavigationRequests({ bot, surface, world, diving, navigator, navigate, requireOpen, activeRoute, routes, releaseWaitMs }: {
+  bot: Bot; surface: MineflayerBotSurface; world: WorldView; diving: Diving; navigator: Navigator; navigate: Navigate;
+  requireOpen: () => void;
+  activeRoute: { current: Promise<NavigationResult> | null }; routes: RouteOutcomes | undefined; releaseWaitMs: number;
+}) {
+  let active: {
+    readonly pending: Promise<NavigationResult>;
+    readonly signal: AbortSignal | undefined;
+    readonly onToolSelected: NavigateOptions["onToolSelected"];
+    readonly guardedStop: AbortController | undefined;
+    cancelled: boolean;
+  } | null = null;
+  const escapes = new EscapeHolds();
+  const cancel = (reason: string): void => {
+    active?.guardedStop?.abort(reason);
+    diving.cancel(reason);
   };
   /**
    * The slot held by a cancelled request is waited for, then abandoned: "busy" never outlives the owner (run 14b: a
    * stalled navigate waited for a tick for good and every later route was refused busy). A live one is still busy.
    */
   const releaseCancelled = async (): Promise<void> => {
-    const held = activeNavigation;
+    const held = active;
     if (held === null) return;
     if (!held.cancelled && !held.signal?.aborted) throw new Error("Navigation is busy with another request.");
     const settled = await settledWithin(held.pending, releaseWaitMs);
-    if (activeNavigation !== held) {
-      if (activeNavigation !== null) throw new Error("Navigation is busy with another request.");
+    if (active !== held) {
+      if (active !== null) throw new Error("Navigation is busy with another request.");
       return;
     }
     if (!settled) {
-      diving.cancel("abandoned: its owner stopped it and it did not settle");
+      cancel("abandoned: its owner stopped it and it did not settle");
       navigator.abandonActive("abandoned: its owner stopped it and it did not settle");
-      activeRouteSlot.current = null;
-      activeNavigation = null;
+      activeRoute.current = null;
+      active = null;
     }
   };
+  return {
+    get pending() { return active?.pending; },
+    get guarded() { return active?.guardedStop !== undefined; },
+    get onToolSelected() { return active?.onToolSelected; },
+    routesAsEscape: () => escapes.hold(),
+    cancel,
+    markCancelled() { if (active) active.cancelled = true; },
+    run: async (options: NavigateOptions) => {
+      requireOpen();
+      await releaseCancelled();
+      requireOpen();
+      if (active !== null) throw new Error("Navigation is busy with another request.");
+      const request = escapes.active ? { ...options, escape: true } : options;
+      const guardedStop = request.supportedWalkGuard ? new AbortController() : undefined;
+      // Register the guarded request before it can notify observers during route startup.
+      const run = guardedStop
+        ? Promise.resolve().then(() => runGuardedNavigation(bot, surface, world, navigate, request, guardedStop.signal))
+        : diving.run(request, navigate);
+      const pending = run.then((result) => routes?.note(result) ?? result);
+      const held = { pending, signal: options.signal, onToolSelected: options.onToolSelected, guardedStop, cancelled: false };
+      active = held;
+      try { return await pending; }
+      finally { if (active === held) active = null; }
+    },
+  };
+}
+
+/** Build the navigation runtime for one connected Mineflayer bot. */
+export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOptions = {}): NavigationRuntime {
+  // Built in dependency order: the world view, the bot port over it, and the
+  // navigator that looks at and acts on the bot through that port.
+  const world = new MineflayerWorldView(bot);
+  const cover = new CoverWatch(coveredCellReader(bot, world));
+  const diving = new Diving(bot, world, (state) => telemetry.emit({ kind: "dive", runId: "dive", atMs: Date.now(), state }));
+  const surface = mineflayerBotSurface(bot);
+  const releaseNetherVinePhysics = installNetherVinePhysics(surface);
+  const navigationBot = new MineflayerBot(surface, world, () => diving.owned, () => requests.onToolSelected);
+  const listeners = new Set<(event: NavigationEvent) => void>();
+  const telemetry = createNavigationTelemetry(bot, diving, cover, options.foreground, listeners);
+  const navigator = createNavigator({ world, bot: navigationBot, telemetry });
+  const activeRoute: { current: Promise<NavigationResult> | null } = { current: null };
   let closed = false;
-  const escapes = new EscapeHolds();
-
-  const stopWatchingBot = endNavigationWhenBotIsLost(bot, diving, navigator);
-
   const requireOpen = (): void => {
     if (closed) throw new Error("This navigation runtime is closed.");
   };
+  const navigate: Navigate = (options) =>
+    navigateAroundDragonBreath({ bot, navigator, listeners, isClosed: () => closed, requireOpen, activeRoute }, options);
+  const requests = createNavigationRequests({ bot, surface, world, diving, navigator, navigate, requireOpen, activeRoute,
+    routes: options.routes, releaseWaitMs: options.releaseWaitMs ?? 5_000 });
+  const stopWatchingBot = endNavigationWhenBotIsLost(bot, requests.cancel, navigator);
 
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    diving.cancel("navigation runtime closed");
+    requests.cancel("navigation runtime closed");
     navigator.terminateActive("navigation runtime closed");
-    if (activeNavigation) await activeNavigation.pending.catch(() => undefined);
-    if (activeRouteSlot.current) await activeRouteSlot.current.catch(() => undefined);
+    if (requests.pending) await requests.pending.catch(() => undefined);
+    if (activeRoute.current) await activeRoute.current.catch(() => undefined);
     navigationBot.clearOwnedControls();
     stopWatchingBot();
     releaseNetherVinePhysics();
@@ -234,35 +297,18 @@ export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOpti
     listeners.clear();
   };
 
-  const navigate: Navigate = (options) =>
-    navigateAroundDragonBreath({ bot, navigator, listeners, isClosed: () => closed, requireOpen, activeRoute: activeRouteSlot }, options);
   return {
     world,
     coverExit: () => cover.snapshot(),
     clearCoverExit: () => cover.clear(),
     diveBackstop: () => diving.backstop(),
-    navigate: async (options) => {
-      requireOpen();
-      await releaseCancelled();
-      requireOpen();
-      selectedTool = options.onToolSelected;
-      const pending = diving.run(escapes.active ? { ...options, escape: true } : options, navigate).then((result) => routes?.note(result) ?? result);
-      const held = { pending, signal: options.signal, cancelled: false };
-      activeNavigation = held;
-      try { return await pending; }
-      finally {
-        if (activeNavigation === held) {
-          activeNavigation = null;
-          selectedTool = undefined;
-        }
-      }
-    },
-    routesAsEscape: () => escapes.hold(),
+    navigate: requests.run,
+    routesAsEscape: requests.routesAsEscape,
     breakBlockInPlace: (options) => breakInPlaceWithinDive({ bot, world, navigationBot, diving, requireOpen }, options),
     setStepFieldProvider: (provider) => navigator.setStepFieldProvider(provider),
     setRouteAdmissionProvider: (provider) => navigator.setRouteAdmissionProvider(provider),
     get active() {
-      return diving.active || navigator.active !== null;
+      return requests.guarded || diving.active || navigator.active !== null;
     },
     get steering() { return this.active || waterStancesHeld(bot) > 0; },
     onEvent(listener) {
@@ -270,13 +316,13 @@ export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOpti
       return () => listeners.delete(listener);
     },
     cancel(reason = "cancelled") {
-      markCancelled();
-      diving.cancel(reason);
+      requests.markCancelled();
+      requests.cancel(reason);
       navigator.cancelActive(reason);
     },
     releaseForTakeover(reason) {
-      markCancelled();
-      diving.cancel(reason);
+      requests.markCancelled();
+      requests.cancel(reason);
       navigator.terminateActive(reason);
     },
     close,

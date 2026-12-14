@@ -13,18 +13,22 @@ import {
   declaredEntitiesArranged,
   declaredStart,
   openRuntime,
+  waitForScenarioChunks,
   wearArmor,
 } from "../../src/runtime.ts";
 import type { MineAiScenario, MineAiScenarioContext } from "../../src/scenario-client.ts";
 import type { Runtime } from "../../src/runtime.ts";
 import { observe } from "./hazards/pit.ts";
-import { confirmArrival, navigateWithOneReturn, releaseThreats } from "./fortress-common.ts";
+import { confirmArrival, navigateWithOneReturn } from "./fortress-common.ts";
+import { fortressPreparationSpawnerSchema, releaseFortressPreparation } from "./fortress-spawner-preparation.ts";
 import { isSafeHuntRefusal, judgeFortressHunt } from "./fortress-judge.ts";
 import { readReflexOutcomes } from "../../flat/combat/reflex.ts";
 import { z } from "zod";
 import { recordSourceIdentity } from "../../src/source-identity.ts";
 import { judgeDrops } from "../../src/game-rate.ts";
 import { serverPacedElapsed, waitForServerPaced } from "../../../src/world/server-paced.ts";
+import { raceSignal } from "../../../src/utils/race-signal.ts";
+import { FORTRESS_BODY_WITHIN_TICKS, fortressRestoreSchema, observeFortressBody, restoreFortressBody, type BodyReadiness } from "./fortress-body-readiness.ts";
 
 const collectionSchema = z.strictObject({
   drops: z.number().int().positive().default(12),
@@ -32,6 +36,8 @@ const collectionSchema = z.strictObject({
   camp_spawner: z.boolean().default(false),
   observe_for_ms: z.number().int().positive().default(720_000),
   handBack: z.tuple([z.number(), z.number(), z.number()]),
+  restoration: fortressRestoreSchema,
+  preparationSpawner: fortressPreparationSpawnerSchema,
 });
 
 /** The outer hunt's observing phase also covers camp return travel, whose own phase has precedence. */
@@ -121,12 +127,13 @@ async function reportReflexOutcomes(context: MineAiScenarioContext, runtime: Run
 }
 
 /** Confirm equipment and the surveyed fortress before attaching runtime defence. */
-async function prepareFortress(context: MineAiScenarioContext, spawner: Vec3): Promise<void> {
+async function prepareFortress(context: MineAiScenarioContext, spawner: Vec3): Promise<BodyReadiness> {
   const { bot } = context;
   const start = declaredStart(context);
   // Spectator inventory clicks are rejected by vanilla. Equip while still
   // in survival, then require the server's equipment slots before teleporting.
-  await wearArmor(context);
+  context.signal.throwIfAborted();
+  await raceSignal(wearArmor(context), context.signal);
   const boots = bot.inventory.slots[8]?.name;
   if (boots !== "diamond_boots" && boots !== "golden_boots") throw new Error("Unexpected fortress boots");
   let equipped = false;
@@ -138,11 +145,12 @@ async function prepareFortress(context: MineAiScenarioContext, spawner: Vec3): P
     bot.chat(
       `/execute if items entity @s armor.head diamond_helmet if items entity @s armor.chest diamond_chestplate if items entity @s armor.legs diamond_leggings if items entity @s armor.feet ${boots} run tellraw @s "FORTRESS_ARMOR_CONFIRMED"`,
     );
-    await observe(bot, () => equipped, "server-confirmed expedition armour");
+    await observe(bot, () => equipped, "server-confirmed expedition armour", context.signal);
   } finally {
     bot.off("messagestr", confirm);
   }
-  await bot.waitForChunksToLoad();
+  await waitForScenarioChunks(context);
+  context.signal.throwIfAborted();
   if (bot.blockAt(spawner)?.name !== "spawner" || bot.blockAt(start.offset(0, -1, 0))?.name !== "nether_bricks")
     throw new Error("The surveyed live fortress spawner/floor changed.");
   for (const p of [start, start.offset(0, 1, 0)])
@@ -152,12 +160,19 @@ async function prepareFortress(context: MineAiScenarioContext, spawner: Vec3): P
       throw new Error(`Initial blaze body intersects generated terrain at ${position}.`);
   }
   await declaredEntitiesArranged(context);
+  context.signal.throwIfAborted();
   const rodId = bot.registry.itemsByName.blaze_rod!.id;
   if (bot.inventory.count(rodId, null) !== 0) throw new Error("Fortress hunt must start with no rods.");
   // Finish arrangement before attaching the runtime. Otherwise its idle
   // defence can claim the body while we await the native-AI acknowledgement,
   // and the single measured hunt is refused before it ever starts.
-  await releaseThreats(context);
+  const readiness = await restoreFortressBody(context, { withinTicks: FORTRESS_BODY_WITHIN_TICKS,
+    record: row => context.log(`FORTRESS BODY READINESS ${JSON.stringify(row)}`) }, context.signal);
+  try {
+    await releaseFortressPreparation({ ...context, signal: readiness.signal });
+    readiness.assertReady();
+    return readiness;
+  } catch (cause) { readiness.close(); throw cause; }
 }
 
 /** Read the same native-combat evidence for periodic, incident and final observations. */
@@ -278,28 +293,53 @@ async function handBackAfterHunt(context: MineAiScenarioContext, runtime: Runtim
 
 /** The driver supplies the task; all combat, recovery, and movement remain production actions. */
 export const run: MineAiScenario = async (context) => {
-  await recordSourceIdentity();
+  const preparation = observeFortressBody(context.bot, context.signal,
+    row => context.log(`FORTRESS PREPARATION ${JSON.stringify(row)}`));
+  let readiness: BodyReadiness | undefined;
+  let runtime: Runtime | undefined;
+  try {
+    await raceSignal(recordSourceIdentity(), preparation.signal);
+    const collection = collectionSchema.parse(context.scenario.params ?? {});
+    const spawner = new Vec3(...collection.preparationSpawner.position);
+    readiness = await prepareFortress({ ...context, signal: preparation.signal }, spawner);
+    readiness.assertReady();
+    runtime = await openRuntime(context, "fortress-twelve-rods");
+    readiness.assertReady();
+    return await collectPreparedFortress(context, { collection, spawner, runtime, readiness, preparation });
+  } finally {
+    try { readiness?.close(); } finally {
+      try { preparation.close(); } finally { await runtime?.close(); }
+    }
+  }
+};
+
+/** Observe combat only after the uninterrupted preparation lease admitted this runtime. */
+async function collectPreparedFortress(context: MineAiScenarioContext, prepared: {
+  collection: z.output<typeof collectionSchema>; spawner: Vec3; runtime: Runtime; readiness: BodyReadiness;
+  preparation: ReturnType<typeof observeFortressBody>;
+}): ReturnType<MineAiScenario> {
   const { bot, log } = context;
-  const collection = collectionSchema.parse(context.scenario.params ?? {});
-  const spawner = new Vec3(-28, 82, 357);
+  const { collection, spawner, runtime, readiness, preparation } = prepared;
   const died = new AbortController();
   const signal = AbortSignal.any([context.signal, died.signal]);
-  await prepareFortress(context, spawner);
   const rodId = bot.registry.itemsByName.blaze_rod!.id;
   const started = monotonicNow();
   const startAge = bot.time?.age ?? null;
   if (startAge === null) return { status: "failed", detail: "Fortress setup failed: no world age heard" };
-  const runtime = await openRuntime(context, "fortress-twelve-rods");
   const observation = observeFortress(context, runtime, spawner, rodId, started, died);
   const { state, snapshot } = observation;
   const attempts: unknown[] = [];
   try {
     using progress = declareFortressProgress(runtime.asyncActions, bot, context.progress, signal);
-    const result = await runFortressHunt(
+    readiness.assertReady();
+    const hunt = runFortressHunt(
       runtime, bot,
       { mob_name: "blaze", drop_name: "blaze_rod", count: collection.drops, observe_for_ms: collection.observe_for_ms, camp_spawner: collection.camp_spawner },
       progress, signal,
     );
+    readiness.close();
+    preparation.close();
+    const result = await hunt;
     attempts.push(result);
     log(`FORTRESS HUNT ${JSON.stringify(result)}`);
     const volley = bot.inventory.count(rodId, null) >= collection.drops ? await observeLastVolley(bot, signal) : null;
@@ -344,6 +384,5 @@ export const run: MineAiScenario = async (context) => {
     log(`FORTRESS FINAL ${JSON.stringify({ deaths: state.deaths, minimumHealth: state.minimumHealth,
       shieldBlocks: state.shieldBlocks, fireballs: state.fireballs, final: snapshot() })}`);
     observation.close();
-    await runtime.close();
   }
-};
+}

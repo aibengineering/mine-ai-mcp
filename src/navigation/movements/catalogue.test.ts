@@ -21,19 +21,22 @@ interface GenerateOptions {
   readonly protectedFeet?: GenerationContext["protectedFeet"];
   readonly stepField?: StepField | null;
   readonly routeFeet?: ReadonlySet<number>;
+  readonly refusedDrop?: GenerationContext["refusedDrop"];
+  readonly hurtDrops?: 0 | 1;
 }
 
 /** Everything the catalogue offers from `feet`, under the default policy unless the test says otherwise. */
 function generateFrom(world: MemoryWorld, feet: Cell, options: GenerateOptions = {}): GeneratedMovement[] {
   return createMovementCatalogue()
     .generate(
-      planningStart(feet, options.scaffolds ?? 0),
+      { ...planningStart(feet, options.scaffolds ?? 0), node: { ...planningStart(feet, options.scaffolds ?? 0).node, ...(options.hurtDrops && { hurtDrops: options.hurtDrops }) } },
       {
         world,
         policy: createMovementPolicy(options.policy),
         player: options.player ?? WELL_FED,
         protectedFeet: options.protectedFeet,
         stepField: options.stepField ?? null,
+        refusedDrop: options.refusedDrop,
       },
       { submergedAtEyes: false, onGround: options.onGround ?? true, aquaAffinity: false, effects: {} },
       options.routeFeet,
@@ -51,6 +54,68 @@ const breaksAt = (movement: GeneratedMovement, x: number, y: number) =>
 
 const SOLID = { stateId: 1 } as const;
 const AIR = { stateId: 0 } as const;
+
+test("an armed search offers a six-block dry landing", () => {
+  const world = new MemoryWorld();
+  for (let x = -1; x <= 2; x += 1) for (let z = -1; z <= 1; z += 1) {
+    for (let y = 55; y <= 65; y += 1) world.load({ x, y, z }, AIR);
+    world.load({ x, y: x <= 0 ? 62 : 56, z }, SOLID);
+  }
+  const target = to(1, 57, 0);
+  assert.equal(generateFrom(world, ORIGIN).some(target), false);
+  const drop = generateFrom(world, ORIGIN, { policy: {
+    hurtingDrop: { budget: 12, rule: { safe: 3, multiplier: 1 } },
+  } }).find(target);
+  assert.ok(drop);
+  assert.deepEqual(drop.step.hurtingDrop, { blocks: 6, damage: 3 });
+  assert.equal(drop.step.cost.hazardPenalty, 306);
+  assert.equal(generateFrom(world, ORIGIN, { hurtDrops: 1, policy: {
+    hurtingDrop: { budget: 12, rule: { safe: 3, multiplier: 1 } },
+  } }).some(target), false);
+});
+
+test("unsafe dry falls report their damage and stop at support", () => {
+  for (const [blocks, budget, damage] of [[6, 2, 3], [37, 12, 34]] as const) {
+    const world = new MemoryWorld();
+    for (let x = -1; x <= 2; x += 1) for (let z = -1; z <= 1; z += 1) {
+      for (let y = 62 - blocks; y <= 65; y += 1) world.load({ x, y, z }, AIR);
+      world.load({ x, y: x <= 0 ? 62 : 62 - blocks, z }, SOLID);
+    }
+    const refused: Parameters<NonNullable<GenerationContext["refusedDrop"]>>[0][] = [];
+    const movements = generateFrom(world, ORIGIN, { policy: { hurtingDrop: { budget, rule: { safe: 3, multiplier: 1 } } },
+      refusedDrop: (drop) => refused.push(drop) });
+    assert.equal(movements.some(to(1, 63 - blocks, 0)), false);
+    assert.deepEqual(refused.find((drop) => drop.landing.x === 1 && drop.landing.z === 0),
+      { blocks, damage, landing: { x: 1, y: 63 - blocks, z: 0 }, into: "ground" });
+    const prohibited: typeof refused = [];
+    generateFrom(world, ORIGIN, { policy: { hurtingDrop: { budget, rule: { safe: 3, multiplier: 1 } },
+      decideStep: () => ({ kind: "prohibited", reason: "closed" }) }, refusedDrop: (drop) => prohibited.push(drop) });
+    assert.deepEqual(prohibited, []);
+  }
+});
+
+test("ordinary successors preserve a spent drop allowance", () => {
+  const movements = generateFrom(flatWorld(), ORIGIN, { hurtDrops: 1 });
+  assert.ok(movements.length > 0);
+  assert.ok(movements.every((movement) => movement.state.node.hurtDrops === 1));
+});
+
+test("armed dry reach includes its boundary and spends even zero damage", () => {
+  for (const [blocks, expected] of [[3, "ordinary"], [4, "hurt"], [320, "hurt"], [321, "absent"]] as const) {
+    const world = new MemoryWorld();
+    for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) {
+      for (let y = -260; y <= 65; y++) world.load({ x, y, z }, AIR);
+      world.load({ x, y: x <= 0 ? 62 : 62 - blocks, z }, SOLID);
+    }
+    const movement = generateFrom(world, ORIGIN, { policy: { hurtingDrop: { budget: 1, rule: { safe: 3, multiplier: 0 } } } })
+      .find(to(1, 63 - blocks, 0));
+    if (expected === "absent") { assert.equal(movement, undefined); continue; }
+    assert.ok(movement);
+    assert.deepEqual(movement.step.hurtingDrop, expected === "hurt" ? { blocks, damage: 0 } : undefined);
+    assert.equal(movement.state.node.hurtDrops ?? 0, expected === "hurt" ? 1 : 0);
+    assert.equal(movement.step.cost.hazardPenalty, blocks);
+  }
+});
 
 test("transition hazards can refuse a jump without excluding level walking or changing other routes", () => {
   const world = flat([{ x: 1, y: 63, z: 0 }, SOLID]);

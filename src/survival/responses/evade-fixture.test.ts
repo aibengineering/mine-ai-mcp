@@ -34,12 +34,14 @@ export function abortedOrStopped(signal: AbortSignal | undefined): Promise<void>
 
 /** Shared game clock and body, with navigation stopping only at its signal or timeout. */
 export function reachFixture({ shooter = false, distance = 17, budget = 15_000, cover = false, ticksPerSecond = 20,
-  timePacketYet = true, slots }: { shooter?: boolean; distance?: number; budget?: number; cover?: boolean; ticksPerSecond?: number;
-  timePacketYet?: boolean; slots?: FakeBotOptions["slots"] } = {}) {
+  timePacketYet = true, slots, name }: { shooter?: boolean; distance?: number; budget?: number; cover?: boolean; ticksPerSecond?: number;
+  timePacketYet?: boolean; slots?: FakeBotOptions["slots"]; name?: string } = {}) {
+  /** The first threat's species: `name` when given, else the shooter's skeleton or the default zombie. */
+  const species = name ?? (shooter ? "skeleton" : "zombie");
   const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), slots,
     server: { ticksPerSecond, timePacketYet },
     position: new Vec3(0.5, 64, 0.5), groundY: 63,
-    entities: { 7: { name: shooter ? "skeleton" : "zombie", position: new Vec3(distance + 0.5, 64, 0.5) } } });
+    entities: { 7: { name: species, position: new Vec3(distance + 0.5, 64, 0.5) } } });
   swingReadiness(harness.bot); // Connection-owned observers precede response listener snapshots.
   if (shooter) harness.bot.entities[7]!.equipment[0] = itemOf(harness.bot.registry, "bow", 1);
   const world = new MemoryWorld();
@@ -75,7 +77,7 @@ export function reachFixture({ shooter = false, distance = 17, budget = 15_000, 
   const perception = new CombatPerception(harness.bot);
   after(() => perception[Symbol.dispose]());
   const context = { ...combatTestContext(harness.bot), perception, policy: { ...DEFAULT_COMBAT_POLICY, evade_timeout_ms: budget } };
-  const request = { kind: "evade" as const, threats: [{ id: 7, name: shooter ? "skeleton" : "zombie",
+  const request = { kind: "evade" as const, threats: [{ id: 7, name: species,
     position: { x: distance + 0.5, y: 64, z: 0.5 }, distance }], safeRange: 36, reason: "hurt" as const };
   const begin = (signal = new AbortController().signal) =>
     evade(harness.bot, navigation as unknown as NavigationRuntime, request, context, harness.bot.health, signal);

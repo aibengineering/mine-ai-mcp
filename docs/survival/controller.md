@@ -216,6 +216,7 @@ Each bite releases any shield use that intruder defence raised during that hold.
 | `unreachable`        | An approach, position or progress window ended with a concrete limitation. |
 | `capability_blocked` | Policy, materials, ranged equipment or recovery prevented continuation.    |
 | `defence_required`   | A different immediate hazard must own the body.                            |
+| `handed_over`        | Health fell under `critical_health` and the reflex's hide or evade takes over; the interrupted request waits. The receipt says `disengaged`. |
 | `cancelled`          | The owning signal ended the effect.                                        |
 | `failed`             | An execution or cleanup error occurred.                                    |
 

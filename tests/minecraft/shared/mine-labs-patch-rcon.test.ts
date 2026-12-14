@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.js";
 import { Rcon } from "../../../node_modules/mine-labs/src/server/rcon.ts";
 import * as mineLabs from "mine-labs";
+import { runVerificationTrial } from "../../../node_modules/mine-labs/src/trial/run.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,7 +83,7 @@ test("trials retain transport failures through arrangement, goal polling and los
       if (fail) assert.equal(result.transportFailure, "write failed");
       else assert.equal("transportFailure" in result, false);
     }
-    for (const mode of ["success", "failure", "lost"] as const) {
+    for (const run of [mineLabs.runScenarioTrial, runVerificationTrial]) for (const mode of ["success", "failure", "lost"] as const) {
       const abort = new AbortController();
       let polled = false;
       const server = new mineLabs.MinecraftServer(
@@ -105,7 +106,7 @@ test("trials retain transport failures through arrangement, goal polling and los
       server.rcon = rcon;
       const client = `const readline = require('node:readline'); readline.createInterface({input: process.stdin}).on('line', line => { const type = JSON.parse(line).type; if (type === 'init') console.log(JSON.stringify({type:'ready'})); if (type === 'arranged') console.log(JSON.stringify({type:'prepared'})); if (type === 'stop') process.exit(0); });`;
       const scenario = mineLabs.scenarioSchema.parse({ name: "rcon-goal", client: { command: process.execPath, args: ["-e", client] }, goal: { kind: "survive", seconds: 1 } });
-      const result = await mineLabs.runScenarioTrial({ server, scenario, runDir: root, log: () => {}, signal: abort.signal, arrangeSettleMs: 0 });
+      const result = await run({ server, scenario, runDir: root, log: () => {}, signal: abort.signal, arrangeSettleMs: 0 });
       assert.equal(polled, true, "the trial reached its goal poll");
       if (mode === "success") assert.equal("transportFailure" in result, false);
       else assert.equal(result.transportFailure, "goal poll write failed");

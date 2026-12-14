@@ -111,6 +111,7 @@ tick:
 # A zombie drops rotten flesh two times in three, so this is a defeat goal, as
 # the blaze fixtures are; the loot is recorded, not required.
 params:
+  allow_below_margin: true
   mob_name: zombie
   drop_name: rotten_flesh
   count: 1

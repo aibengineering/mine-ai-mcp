@@ -4,6 +4,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { packKey } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
+import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import { createFakeClock } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { observation } from "../../../test-support/navigation.js";
@@ -724,6 +725,212 @@ test("a dig that came out just before the abort threw is counted in the progress
   const resumed = await build(bot, { ...physics, cells: cells([[2, 64, 0]]), removeWrongBlocks: true }, false, progress);
   assert.equal(resumed.status, "complete");
   assert.equal(resumed.dug, 1, "the resumed attempt reports the whole request's dig, once");
+});
+
+/** A break answered `broken` that changes nothing, as for a liquid (stall of run 54); ends a spin at its 1,000th call. */
+function unchangingBreak() {
+  const state = { calls: 0 };
+  const breakInPlace: BuildRequest["breakInPlace"] = async () => {
+    state.calls += 1;
+    if (state.calls >= 1_000) throw new Error("spin");
+    return { status: "broken" };
+  };
+  return { state, breakInPlace };
+}
+
+for (const [row, holds] of [
+  ["an air cell holding water is refused once and the build returns", "water"],
+  ["an air cell holding a light block the dig leaves in place is refused once and the build returns", "light"],
+] as const) {
+  test(`${row}; the same build again after that refusal returns with the same refusal`, async () => {
+    const { bot, put, physics } = structureWorld();
+    put(new Vec3(2, 64, 0), holds);
+    const { state, breakInPlace } = unchangingBreak();
+    const request: BuildRequest = { ...physics, breakInPlace, cells: cells([[2, 64, 0]], "air"), removeWrongBlocks: true };
+    const result = await build(bot, request);
+    assert.equal(state.calls, 1);
+    assert.equal(result.dug, 0);
+    assert.deepEqual(result.cells[0]!.state, {
+      kind: "refused", cause: "placement", reason: `${holds} there could not be cleared: the dig left it in place`,
+    });
+    const again = await build(bot, request);
+    assert.equal(state.calls, 2);
+    assert.equal(again.status, "stopped");
+    assert.deepEqual(again.cells, result.cells);
+  });
+}
+
+test("a dig whose block changed is credited, a change of state only included", async () => {
+  const { bot, put, physics } = structureWorld();
+  put(new Vec3(2, 64, 0), "snow", { layers: 3 });
+  let calls = 0;
+  const result = await build(bot, {
+    ...physics,
+    cells: cells([[2, 64, 0]], "air"),
+    removeWrongBlocks: true,
+    // A stand-in (unverified in game): pins the state-id half; the in-place break answers `broken` on any state change.
+    breakInPlace: async (request) => {
+      calls += 1;
+      if (calls > 1) return physics.breakInPlace(request);
+      put(new Vec3(2, 64, 0), "snow", { layers: 2 });
+      return { status: "broken" };
+    },
+  });
+  assert.equal(result.status, "complete");
+  assert.equal(result.dug, 2);
+});
+
+test("an abort after only the block's state changed counts no dig", async () => {
+  const { bot, put, physics } = structureWorld();
+  put(new Vec3(2, 64, 0), "snow", { layers: 3 });
+  const progress = new BuildProgress();
+  const cut = new AbortController();
+  await assert.rejects(build(bot, {
+    ...physics,
+    cells: cells([[2, 64, 0]], "air"),
+    removeWrongBlocks: true,
+    signal: cut.signal,
+    // A stand-in (unverified in game): the block is still there, in another state, when the reflex cuts in.
+    breakInPlace: async () => {
+      put(new Vec3(2, 64, 0), "snow", { layers: 2 });
+      cut.abort(new Error("[HUNGER] reflex"));
+      throw cut.signal.reason;
+    },
+  }, false, progress), /HUNGER/);
+  assert.equal(progress.dug, 0);
+});
+
+test("refused cells admitted again that fail again do not end the build before a fresh cell is worked", async () => {
+  const { bot, put, physics } = structureWorld();
+  const stale: [number, number, number][] = [[2, 64, 0], [2, 64, 1], [2, 64, -1], [3, 64, 0]];
+  const all: [number, number, number][] = [...stale, [2, 65, 0]];
+  for (const [x, y, z] of all) put(new Vec3(x, y, z), "dirt");
+  const progress = new BuildProgress();
+  for (const [x, y, z] of stale) progress.refused.set(packKey(x, y, z), { reason: "no path", cause: "route", stamp: "a" });
+  const result = await build(bot, {
+    ...physics,
+    cells: cells(all, "air"),
+    removeWrongBlocks: true,
+    routeObservation: () => "b",
+    breakInPlace: async (request) =>
+      request.position.y === 64 ? { status: "failed", reason: "no" } : physics.breakInPlace(request),
+  }, false, progress);
+  assert.equal(result.dug, 1);
+});
+
+/** Fifty cells holding dirt, every one within reach of a bot at `0,64,0`. */
+function fiftyDirtCells(put: ReturnType<typeof structureWorld>["put"]): BuildCell[] {
+  const list: [number, number, number][] = [[1, 66, 0], [-1, 66, 0]];
+  for (let x = -2; x <= 2; x += 1)
+    for (let z = -2; z <= 2; z += 1) if (x !== 0 || z !== 0) list.push([x, 64, z], [x, 65, z]);
+  for (const [x, y, z] of list) put(new Vec3(x, y, z), "dirt");
+  return cells(list, "air");
+}
+
+test("fifty at-once digs take turns", async () => {
+  const { bot, put, physics, routes } = structureWorld();
+  let at = 0;
+  let turns = 0;
+  const result = await build(bot, {
+    ...physics,
+    cells: fiftyDirtCells(put),
+    removeWrongBlocks: true,
+    turnYield: { now: () => (at += 1), turn: async () => void (turns += 1) },
+  });
+  assert.equal(result.status, "complete");
+  assert.equal(result.dug, 50);
+  assert.deepEqual(routes, [], "all in reach: one in-reach loop did the work");
+  assert.ok(turns >= 6, `turns: ${turns}`);
+});
+
+test("a cell refused again ends the in-reach loop, and the cell left is still worked", async () => {
+  const { bot, put, physics, routeCalls } = structureWorld();
+  put(new Vec3(2, 64, 0), "dirt");
+  put(new Vec3(3, 64, 0), "dirt");
+  const progress = new BuildProgress();
+  progress.refused.set(packKey(2, 64, 0), { reason: "no path", cause: "route", stamp: "a" });
+  const tried: number[] = [];
+  const result = await build(bot, {
+    ...physics,
+    cells: cells([[2, 64, 0], [3, 64, 0]], "air"),
+    removeWrongBlocks: true,
+    // A new observation admits the refused cell again; its dig then fails and refuses it under the same key.
+    routeObservation: () => "b",
+    breakInPlace: async (request) => {
+      tried.push(request.position.x);
+      return request.position.x === 2 ? { status: "failed", reason: "no" } : physics.breakInPlace(request);
+    },
+  }, false, progress);
+  assert.deepEqual(tried, [2, 3]);
+  assert.equal(routeCalls.length, 1, "the loop ended on the iteration that changed nothing; a route took up the rest");
+  assert.equal(result.status, "stopped");
+  assert.equal(result.dug, 1);
+  assert.deepEqual(result.cells[0]!.state, { kind: "refused", cause: "placement", reason: "dirt there could not be cleared: no" });
+});
+
+/** Three dirt cells in reach, each dig 10 ms on the yield's clock, so a turn is due before the second one. */
+function cutDuringTurn(cut: AbortController) {
+  const world = structureWorld();
+  const list: [number, number, number][] = [[2, 64, 0], [3, 64, 0], [2, 64, 1]];
+  for (const [x, y, z] of list) world.put(new Vec3(x, y, z), "dirt");
+  const digs = { count: 0 };
+  let at = 0;
+  const request: BuildRequest = {
+    ...world.physics,
+    cells: cells(list, "air"),
+    removeWrongBlocks: true,
+    turnYield: { now: () => at, turn: async () => cut.abort(new Error("[HUNGER] reflex")) },
+    breakInPlace: async (options) => {
+      digs.count += 1;
+      at += 10;
+      return world.physics.breakInPlace(options);
+    },
+  };
+  return { ...world, request, digs };
+}
+
+test("a cancel during a turn throws the abort and keeps the credit; the next attempt digs the rest", async () => {
+  const cut = new AbortController();
+  const { bot, request, digs } = cutDuringTurn(cut);
+  const progress = new BuildProgress();
+  await assert.rejects(build(bot, { ...request, signal: cut.signal }, false, progress), /HUNGER/);
+  assert.equal(digs.count, 1);
+  assert.equal(progress.dug, 1);
+  const resumed = await build(bot, request, false, progress);
+  assert.equal(resumed.status, "complete");
+  assert.equal(resumed.dug, 3);
+});
+
+test("a policy stop during a turn stops the build before the next dig", async () => {
+  const stop = new AbortController();
+  const { bot, request, digs } = cutDuringTurn(stop);
+  const result = await build(bot, { ...request, stopSignal: stop.signal });
+  assert.equal(result.status, "stopped");
+  assert.match(result.reason ?? "", /HUNGER/);
+  assert.equal(result.dug, 1);
+  assert.equal(digs.count, 1);
+});
+
+test("a block no longer carried after a turn is not placed", async () => {
+  const { bot, harness, physics } = structureWorld({ carried: { cobblestone: 2 } });
+  let at = 0;
+  const result = await build(bot, {
+    ...physics,
+    cells: cells([[2, 64, 0], [3, 64, 0]]),
+    removeWrongBlocks: false,
+    // The inventory changes while the event loop has its turn, as a death or a drop would change it.
+    turnYield: {
+      now: () => at,
+      turn: async () => setCarriedCount(harness.inventory, bot.registry, bot.registry.itemsByName.cobblestone!.id, 0),
+    },
+    place: async (placement) => {
+      at += 10;
+      return physics.place(placement);
+    },
+  });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.placed, 1);
+  assert.deepEqual(kinds(result), ["correct", "not_carried"]);
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T4: the 250 ms cache of cell states is a window, so it counts monotonic time.

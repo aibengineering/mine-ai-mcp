@@ -1,0 +1,39 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-bed-wake-at-dawn
+tags:
+  - contract
+  - exclusive
+description: "A night bed with the sleeping share above 100 (playersSleepingPercentage 101): one sleeper alone is still asleep 200 server ticks on, and she wakes at the end of the bed's window, the dawn, with the day running on past it and no jump. Contract check tests/minecraft/contract/checks/bed-wake-at-dawn.ts, also run on the fake bot at 20 and 10 tps (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: bed-wake-at-dawn
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - gamerule doDaylightCycle true
+  - gamerule playersSleepingPercentage 101
+  - time set 23000
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  # wall: a hang bound for the whole run only. The 200-tick sleep and the wait to the window's end are paced by server ticks in the check
+  # (answerArrivesWhileMoving on the world age); the longest run measured is 47 s at 10 tps (plan 2026-11-08-p4-10-upkeep-purpose-a7 T1).
+  timeout: 120
+  goals:
+    - kind: completion
+      who: Actor

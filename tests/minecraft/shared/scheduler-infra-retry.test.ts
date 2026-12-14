@@ -9,6 +9,7 @@ import { fixtureScenario } from "./scenario-fixture.ts";
 import { lanePlacement, SchedulerRig } from "./scheduler-rig.ts";
 import { Scheduler, type SubmissionEvent } from "./scheduler.ts";
 import { settlesWithin } from "./settles-within.ts";
+import { exitCodeOf } from "./submit-args.ts";
 import type { TrialRunInput } from "./trial.ts";
 
 interface Attempt {
@@ -53,9 +54,10 @@ async function retryRig(servers = 2) {
 }
 
 /** Resolves the runner's actual result, including the transport field Mine Labs records at its RCON boundary. */
-function finish(attempt: Attempt, outcome: RunResult["outcome"] = "pass", transportFailure?: string): void {
+function finish(attempt: Attempt, outcome: RunResult["outcome"] = "pass", transportFailure?: string,
+  evidence: Pick<RunResult, "clientTransportFailure" | "cleanupFailure"> = {}): void {
   attempt.result.resolve({ scenario: "a", outcome, elapsedMs: 1, goal: { state: outcome === "pass" ? "passed" : "failed", detail: outcome },
-    goalText: "", ...(transportFailure === undefined ? {} : { transportFailure }) });
+    goalText: "", ...(transportFailure === undefined ? {} : { transportFailure }), ...evidence });
 }
 
 /** The sampler confirms a dead java with two absent readings; no invented game packets. */
@@ -149,6 +151,86 @@ for (const second of ["death", "throw"] as const) {
     assert.equal(rig.factory.requests.length, 2);
   });
 }
+
+test("a client transport loss on the first attempt runs again, and a recovered pass keeps its cause", async () => {
+  const { rig, handle, attempts, events, written } = await retryRig();
+  const loss = "client 'Actor': Minecraft connection ended: I/O loss";
+  finish(attempts[0]!, "fail", undefined, { clientTransportFailure: loss });
+  await rig.settle();
+  assert.equal(attempts.length, 2, "a client loss is infra, so the trial is sent back once");
+  finish(attempts[1]!, "pass");
+  const summary = await handle.finished;
+  assert.deepEqual([summary.runs, summary.passed, summary.failed, summary.retried], [1, 1, 0, 1]);
+  const event = events.find(event => event.type === "result");
+  assert.equal(event?.type === "result" && event.class, "pass");
+  assert.equal(event?.type === "result" && event.retried, loss);
+  assert.equal(written.get(attempts[0]!.input.runDir)?.clientTransportFailure, loss, "the first run keeps its client evidence");
+});
+
+test("a client loss then a cleanup fault stays infra with the client loss as its cause", async () => {
+  const { rig, handle, attempts, events } = await retryRig();
+  const loss = "client 'Actor': first loss";
+  finish(attempts[0]!, "fail", undefined, { clientTransportFailure: loss });
+  await rig.settle();
+  finish(attempts[1]!, "fail", undefined, { cleanupFailure: "client stop failed" });
+  const summary = await handle.finished;
+  assert.deepEqual([summary.runs, summary.failed, summary.infra ?? 0], [1, 1, 1]);
+  const event = events.find(event => event.type === "result");
+  assert.equal(event?.type === "result" && event.class, "infra");
+  assert.equal(event?.type === "result" && event.cause, `${loss}; then client stop failed`, "the first transport cause is never replaced by cleanup detail");
+  assert.equal(event?.type === "result" && event.selfMade, false);
+});
+
+for (const [first, second, wantCause] of [
+  ["client", "client", "client 'Actor': second loss"],
+  ["rcon", "client", "client 'Actor': second loss"],
+] as const) {
+  test(`a ${first} transport loss then a ${second} loss stays infra and counts one failed infra trial`, async () => {
+    const { rig, handle, attempts, events } = await retryRig();
+    const firstEvent = first === "client" ? { clientTransportFailure: "client 'Actor': first loss" } : {};
+    finish(attempts[0]!, "fail", first === "rcon" ? "first" : undefined, firstEvent);
+    await rig.settle();
+    assert.equal(attempts.length, 2);
+    finish(attempts[1]!, "fail", undefined, { clientTransportFailure: wantCause });
+    const summary = await handle.finished;
+    assert.deepEqual([summary.runs, summary.failed, summary.infra ?? 0, summary.passed], [1, 1, 1, 0]);
+    const event = events.find(event => event.type === "result");
+    assert.equal(event?.type === "result" && event.class, "infra");
+    assert.equal(event?.type === "result" && event.cause, wantCause);
+    assert.equal(event?.type === "result" && event.selfMade, false);
+    assert.equal(attempts.length, 2);
+  });
+}
+
+test("the session exit code follows the final counts: a recovered client loss exits 0, two client losses exit 3", async () => {
+  const recovered = await retryRig();
+  finish(recovered.attempts[0]!, "fail", undefined, { clientTransportFailure: "client 'Actor': first loss" });
+  await recovered.rig.settle();
+  finish(recovered.attempts[1]!, "pass");
+  const passed = await recovered.handle.finished;
+  assert.equal(exitCodeOf({ type: "done", ...passed } as Parameters<typeof exitCodeOf>[0]), 0);
+
+  const lost = await retryRig();
+  finish(lost.attempts[0]!, "fail", undefined, { clientTransportFailure: "client 'Actor': first loss" });
+  await lost.rig.settle();
+  finish(lost.attempts[1]!, "fail", undefined, { clientTransportFailure: "client 'Actor': second loss" });
+  const failed = await lost.handle.finished;
+  assert.equal(exitCodeOf({ type: "done", ...failed } as Parameters<typeof exitCodeOf>[0]), 3);
+});
+
+test("a cleanup fault on a failed attempt is a bench error, retained on the persisted evidence", async () => {
+  const { rig, handle, attempts, events, written } = await retryRig();
+  finish(attempts[0]!, "fail", undefined, { cleanupFailure: "client stop failed" });
+  await rig.settle();
+  assert.equal(attempts.length, 2, "a bench error is infra and runs again once");
+  finish(attempts[1]!, "pass");
+  await handle.finished;
+  assert.equal(written.get(attempts[0]!.input.runDir)?.cleanupFailure, "client stop failed");
+  assert.equal(rig.pool.readings().find(server => server.id === attempts[0]!.input.server.id)?.status, "sick",
+    "the server whose cleanup failed stays unhealthy, so no later trial reuses it");
+  const event = events.find(event => event.type === "result");
+  assert.equal(event?.type === "result" && event.retried, "client stop failed");
+});
 
 test("a retry leaves both the sample's ledger and its young client reserve intact", async () => {
   const { rig, scheduler, handle, attempts, sample } = await retryRig();

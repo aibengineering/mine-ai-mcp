@@ -11,6 +11,7 @@ import { liveBlockReader, observeMineflayerBlock } from "../../mineflayer/world.
 import { DIG_REACH } from "../../movements/excavation.js";
 import { isSafeSupport, isWater } from "../../world/block-geometry.js";
 import { admitsDive, openWaterSurface } from "../../world/swimming.js";
+import { waterMiningStance } from "../../world/water.js";
 import { CAST_REACH } from "./cast-obsidian.js";
 import { WORKING_OFFSETS } from "./drowned-target.js";
 import type { MineAnticipatedDropTarget, MineBlockTarget, MineDropTarget,
@@ -31,6 +32,24 @@ export function targetInSight(bot: Bot, eye: Vec3, position: BlockPosition): boo
     block !== null &&
     visibleBlockAim(bot.world, eye, position, DIG_REACH, observeMineflayerBlock(block).collisionShapes) !== null
   );
+}
+
+/**
+ * Whether an in-place dig of the target can start where the body is: carried by ground or water, in a working cell, with
+ * a face in sight. Working cells may be reached by swimming, so requiring ground would leave a swimmer arrived for ever.
+ */
+export function breaksFromHere(bot: Bot, target: MineBlockTarget, movements: MovementPolicy): boolean {
+  if (!bot.entity.onGround && Reflect.get(bot.entity, "isInWater") !== true) return false;
+  const feet = bot.entity.position.floored();
+  return workingCells(bot, target, movements).some((cell) => cellKey(cell) === cellKey(feet)) &&
+    targetInSight(bot, bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0), target.position);
+}
+
+/** Whether the body stands in water it cannot mine from, so even a target the route may break is worked in place. */
+export function waterStanceNeedsPreparation(bot: Bot): boolean {
+  const feet = bot.entity.position.floored();
+  const read = liveBlockReader(bot);
+  return isWater(read(feet.x, feet.y, feet.z)) && !waterMiningStance(read, feet, bot.entity.onGround);
 }
 
 /** A stable target identity for refresh notifications and route revalidation. */

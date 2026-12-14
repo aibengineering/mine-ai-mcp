@@ -1,11 +1,16 @@
 import { huntMobResultSchema } from "@aibengineering/mine-ai-mcp";
+import { z } from "zod";
 import { declaredEntitiesArranged, openRuntime } from "../../../src/runtime.ts";
 import type { MineAiScenario } from "../../../src/scenario-client.ts";
 import { arrange, canopy } from "./pit.ts";
 import { watch } from "./observe.ts";
+import { waitServerTicks } from "../../../../tests/minecraft/drivers/server-ticks.ts";
+
+const paramsSchema = z.strictObject({ allow_below_margin: z.boolean().default(false) });
 
 export const run: MineAiScenario = async (context) => {
   const { bot, signal } = context;
+  const params = paramsSchema.parse(context.scenario.params);
   await arrange(context, canopy);
   await declaredEntitiesArranged(context);
   const target = Object.values(bot.entities).find((e) => e.name === "enderman")!;
@@ -18,14 +23,14 @@ export const run: MineAiScenario = async (context) => {
     try {
       // All administration ends here: only the ordinary hunt and return own movement/combat.
       const huntAction = runtime.actions.find((a) => a.name === "collect_mob_drop")!;
-      const hunt = await runtime.run(huntAction, { mob_name: "enderman", drop_name: "ender_pearl", count: 1 }, signal);
+      const hunt = await runtime.run(huntAction, { mob_name: "enderman", drop_name: "ender_pearl", count: 1, allow_below_margin: params.allow_below_margin }, signal);
       const navigate = runtime.actions.find((a) => a.name === "navigate")!;
       const recovery = await runtime.run(
         navigate,
         { x: canopy.refuge.x, y: canopy.refuge.y, z: canopy.refuge.z, range: 1 },
         signal,
       );
-      await bot.waitForTicks(100);
+      if (await waitServerTicks(bot, 100, { signal }) !== "moved") throw new Error("Server clock stopped during the return dwell.");
       const result = huntMobResultSchema.safeParse(hunt.result);
       const gained = bot.inventory.count(pearlId, null) - initialPearls;
       const evidence = observation.evidence();

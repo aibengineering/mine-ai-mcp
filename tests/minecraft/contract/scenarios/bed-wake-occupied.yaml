@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-bed-wake-occupied
+tags:
+  - contract
+  - exclusive
+description: "Measure the order of a sleeper's wake and the bed's occupied flag clearing on each half: the night at 23000 with the sleeping share at 101, so no skip wakes her and the check wakes her itself with bot.wake(); the check's assertions come after the measurement (plan 2026-12-07-l4b-bed-take-back T1)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: bed-wake-occupied
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - gamerule doDaylightCycle true
+  - gamerule playersSleepingPercentage 101
+  - time set 23000
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  # wall: whole-trial hang detector; each observation is bounded in server ticks in the contract.
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { waterLandingAimActive } from "../../world/water-landing-aim.js";
 import type { CombatEngagement } from "../control/combat/contract.js";
 import { endermanGazeRisk } from "../perception/combat/gaze.js";
 
@@ -6,6 +7,7 @@ import { endermanGazeRisk } from "../perception/combat/gaze.js";
 export function attachEndermanGazeControl(bot: Bot, engagement: () => CombatEngagement | null): Disposable {
   const look = bot.look;
   const safePitch = (yaw: number, pitch: number) => {
+    if (waterLandingAimActive(bot)) return pitch;
     const active = engagement();
     const selected = active?.kind === "mob" ? active.targetId : undefined;
     const unsafe = (candidate: number) => endermanGazeRisk(bot, bot.entity.position, yaw, candidate, selected);

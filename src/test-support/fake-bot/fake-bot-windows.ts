@@ -22,7 +22,11 @@ type Plugin = (scratch: object, options: { hideErrors: boolean }) => void;
 type WindowApi = Pick<
   Bot,
   "clickWindow" | "consume" | "closeWindow" | "putAway" | "putSelectedItemRange" | "transfer" | "moveSlotItem" | "openBlock" | "openContainer" | "openChest" | "openDispenser" | "openFurnace" | "updateHeldItem"
->;
+> & {
+  /** `inventory.js`'s own steps `craft.js` calls (patched, outside the public types): the block use without its look, and the full window sync. */
+  _sendBlockUse: (block: unknown) => void;
+  _syncWindow: (window: unknown, signal?: AbortSignal) => Promise<void>;
+};
 
 /**
  * Install `inventory.js` (windows, clicks, transfers; its `activateBlock` serves `openBlock` and is not put on the bot: using other blocks is not answered here), `chest.js` and `furnace.js` on a scratch object that borrows the
@@ -71,6 +75,16 @@ function installWindowPlugins(bot: FakeBot): WindowApi {
     },
     set currentWindow(window: Bot["currentWindow"]) {
       bot.currentWindow = window;
+    },
+    // The patch's close record (`closeWindow` writes `bot.cursorHeldAtClose` with the server's age) lives on the bot, as on the real one.
+    get time() {
+      return bot.time;
+    },
+    get cursorHeldAtClose() {
+      return bot.cursorHeldAtClose;
+    },
+    set cursorHeldAtClose(record: Bot["cursorHeldAtClose"]) {
+      bot.cursorHeldAtClose = record;
     },
     get usingHeldItem() {
       return bot.usingHeldItem;
@@ -156,6 +170,8 @@ export function attachFakeWindows(
     openDispenser: async (...args) => predicted(await api().openDispenser(...args)),
     openFurnace: async (...args) => predicted(await api().openFurnace(...args)),
     updateHeldItem: () => api().updateHeldItem(),
+    _sendBlockUse: (block) => api()._sendBlockUse(block),
+    _syncWindow: (window, signal) => api()._syncWindow(window, signal),
   };
   Object.assign(bot, forwarded);
   /** A window handed to the caller closes as a prediction (its `close` is the plugin's, set after `windowOpen`). */

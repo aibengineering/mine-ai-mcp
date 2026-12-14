@@ -10,6 +10,7 @@ import {
   incomingDragonFireballs,
   observeDragonEscape,
   perchedDragonContact,
+  readDragonBreathHazards,
   readDragonCloudHazards,
   readDragonClouds,
 } from "./dragon-hazards.js";
@@ -51,6 +52,70 @@ test("1.21.4 Mineflayer dragon particle names identify breath without classifyin
     3: cloudEntity(new Vec3(2, 64, 3), 5, "entity_effect"),
   });
   assert.deepEqual(readDragonClouds(bot), [{ id: 2, x: 2, y: 64, z: 3, radius: 5 }]);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a waiting breath cloud without radius warns at ${ticksPerSecond} tps`, () => {
+    const metadata: unknown[] = [];
+    const { bot } = createFakeBot({ server: { ticksPerSecond }, entities: {
+      2: { name: "area_effect_cloud", position: new Vec3(0, 64, 0), metadata },
+    }, position: new Vec3(0, 64, 0) });
+    const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+    const observed = metadataOf(bot.entities[2]!);
+    observed[keys.indexOf("waiting")] = true;
+    observed[keys.indexOf("particle")] = { type: "dragon_breath" };
+    assert.deepEqual(readDragonClouds(bot), []);
+    assert.equal(readDragonCloudHazards(bot)[0]?.radius, 7);
+    assert.equal(dragonDanger(bot), true);
+    assert.equal(observeDragonEscape(bot).clearAt(bot.entity.position), false);
+    const snapshot = observeDragonEscape(bot);
+    const radiusKey = keys.indexOf("radius");
+    for (const radius of [3, 3.1]) {
+      observed[radiusKey] = radius;
+      assert.equal(readDragonClouds(bot)[0]?.radius, radius);
+      assert.equal(observeDragonEscape(bot).revision, snapshot.revision);
+    }
+    delete bot.entities[2];
+    assert.equal(dragonDanger(bot), false);
+    assert.equal(snapshot.clearAt(bot.entity.position), false);
+  });
+}
+
+test("only absent radius receives a fallback and only confirmed valid breath is classified", () => {
+  const { bot } = endBot({ 2: cloudEntity(new Vec3(0, 64, 0), 3) });
+  const entity = bot.entities[2]!;
+  const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+  const radiusKey = keys.indexOf("radius"), particleKey = keys.indexOf("particle");
+  for (const radius of [0, -1, NaN, null]) {
+    metadataOf(entity)[radiusKey] = radius;
+    assert.deepEqual(readDragonClouds(bot), []);
+    assert.deepEqual(readDragonCloudHazards(bot), []);
+  }
+  for (const [radius, expected] of [[4.99, 7], [5, 5], [5.01, 7], [7, 7], [8, 8]] as const) {
+    metadataOf(entity)[radiusKey] = radius;
+    assert.equal(readDragonClouds(bot)[0]?.radius, radius);
+    assert.equal(readDragonCloudHazards(bot)[0]?.radius, expected);
+  }
+  delete metadataOf(entity)[radiusKey];
+  for (const particle of [undefined, { type: "entity_effect" }]) {
+    metadataOf(entity)[particleKey] = particle;
+    assert.deepEqual(readDragonCloudHazards(bot), []);
+  }
+  metadataOf(entity)[particleKey] = { type: "dragon_breath" };
+  entity.isValid = false;
+  assert.deepEqual(readDragonCloudHazards(bot), []);
+});
+
+test("a partial phase-five cloud preserves the estimated head warning", () => {
+  const { bot } = endBot({ 42: dragonEntity({ phase: 5 }), 43: cloudEntity(new Vec3(0, 64, 9), 5) });
+  const cloud = bot.entities[43]!;
+  delete metadataOf(cloud)[8];
+  assert.deepEqual(readDragonBreathHazards(bot).map(c => c.id), [43, 42]);
+  metadataOf(cloud)[8] = 5;
+  assert.deepEqual(readDragonBreathHazards(bot).map(c => c.id), [43]);
+  delete metadataOf(cloud)[8];
+  metadataOf(bot.entities[42]!)[16] = 7;
+  assert.deepEqual(readDragonBreathHazards(bot).map(c => c.id), [43, 42]);
 });
 
 test("breath is a short cylinder: overhead and underground bodies are outside it", () => {

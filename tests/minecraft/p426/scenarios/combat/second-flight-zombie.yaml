@@ -1,0 +1,65 @@
+template: ../../../templates/flat-single-action.yaml
+name: p426-second-flight-zombie
+tags: [reliability]
+description: Independent P4-26 second-flight endpoint evidence and successor request. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/hurt-no-food.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -60 -64 80 -40 64 air"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+setup: [difficulty normal]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    health: 6
+    op: true
+    equipment: { mainhand: iron_sword }
+    inventory: [{ item: dirt, count: 32 }]
+params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
+  mode: second_flight
+  # One pursuer that keeps contact through two short flights, at 20 and 10 tps. Measured 2026-12-06 with the trace patch: the old
+  # fixture (two default zombies, 5000 ms flights) left the zombies 24 blocks behind at 20 tps and `separated` at 10 tps, 3/3 red
+  # each. Runs per line (passes of runs, 20 tps then 10 tps), taken before repursuits and the judge's any-earlier-flight witness:
+  # - evade_timeout_ms 5000: 0/4, 0/4; 2500: 0/4, 2/4 (one flight and a fight, or a separation; before slowness); 1000: the fixture.
+  # - evade_clear_range 36: the default 16 ended the 10 tps flight `separated` 3/3 (the zombie had not yet moved).
+  # - speed 0.8: the game's speed 5/8, 0/8 (the bot outruns a zombie 2.4 times faster at 10 tps); 1.2 was worse.
+  # - attack_damage 0.5: the game's damage killed the 6-health bot 2 of 2 in a first trial (not re-measured with this fixture).
+  # - no_knockback: without it 6/8, 6/8. slowness 3: without it 6/10, 8/10. A hit or a step's momentum carries the bot over a
+  #   cell edge between two flights, and the answered record is keyed by the cell (`responseScope`).
+  # - repursuits 2: a fight that witnessed nothing is followed by a new pursuer, up to twice.
+  # A tree without the P4-26 trace patch (`nopatch10`, 2026-12-06, reports/2026-12-06-second-flight-zombie-trace-analysis.md):
+  # 10 tps 0 of 15 passed, every run a stall (the driver waits for a trace sample); the driver now fails such a tree at its seam.
+  # With the patch, on the final code: 20 tps 7/8, 10 tps 7/8 (red-sfz, 567a3e61), then 15/15 and 15/15 (seam gate,
+  # 5d7e6b73; plan 2026-11-28-p4-26-hurt-no-food-2-a2 T2, reports/2026-12-06-p426-seam-gate.md): 20 tps 22/23, 10 tps 22/23.
+  # The earlier batches (20 tps 19, 20, 19; 10 tps 20, 19, 18, observe_ticks 700 in the last pair) ran before Tasks A-C of plan
+  # 2026-12-06-p4-level4-addendum-fixes: not counted here.
+  # The reds are a bot that crossed a cell edge between flights (judged red on purpose).
+  no_knockback: true
+  slowness: 3
+  repursuits: 2
+  hide_policy: never
+  mobs: [{ type: zombie, at: [-3.5, -60, 0.5], speed: 0.8, attack_damage: 0.5 }]
+  # Two times the measured maximum, 320 ticks from admission to the last row at 20 and 10 tps (80 passing runs), rounded up to 100.
+  observe_ticks: 700
+  evade_timeout_ms: 1000
+  evade_clear_range: 36
+  target: [48, -60, 0]
+  next_target: [8, -60, 8]
+  # All six new scenes at 20/10 tps, max 340 ticks; two times that measured maximum (this scene: 240, 20 tps, so the budget is above it).
+  successor_ticks: 680
+  foreground_ticks: 1100
+goal:
+  kind: completion
+  who: Actor
+  timeout: 360
+  stillTicks: 920 # two times measured max 454, rounded up to 20

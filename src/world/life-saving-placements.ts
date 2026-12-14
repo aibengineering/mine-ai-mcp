@@ -140,6 +140,7 @@ async function approachPlacement(bot: Bot, cell: Vec3, signal: AbortSignal): Pro
         return removalAim(bot, cell, inThisNode ? new Vec3(position.x, position.y, position.z) : new Vec3(node.feet.x + 0.5, node.feet.y, node.feet.z + 0.5)) !== null;
       }),
       signal: AbortSignal.any([signal, route.signal]),
+      darkCost: false,
     });
     if (result.status === "stopped") return `no route to the placement: ${result.reason}`;
     return removalAim(bot, cell) ? null : "the route ended outside removal reach";

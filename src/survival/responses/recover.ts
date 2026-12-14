@@ -6,7 +6,7 @@ import { PhysicsStoppedError } from "../../utils/physics-ticks.js";
 import { REGENERATION_HUNGER } from "../../world/food.js";
 import { serverPacedWallMs, serverTickDeadline, ticksOnTime } from "../../world/world-age.js";
 import { carriedCount } from "../../world/inventory-count.js";
-import { recoveryScope } from "../control/combat/scopes/recovery.js";
+import { protectiveHoldScope, recoveryScope } from "../control/combat/scopes/recovery.js";
 import { fireContactCells, isInFire, isInLava } from "../perception/body.js";
 import { selectPolicyFood } from "../perception/food.js";
 import { hasRegeneration } from "../perception/combat/recovery.js";
@@ -36,6 +36,8 @@ export interface CoveredRecoveryOptions {
   readonly isProtected: () => boolean;
   /** A shelter can contain knockback without making it safe to open yet. */
   readonly holdWhile?: () => boolean;
+  /** Keep the shelter closed for these threats, without eating or waiting for healing. */
+  readonly protective?: { readonly near: () => boolean };
   /**
    * Digs a fire out of a cell of the bot's own shell. Given only by a caller that may dig there: `blocked` leaves the
    * fire, and the recovery is exposed. Without it a fire is a hazard like lava.
@@ -69,9 +71,7 @@ async function eatInHold(
         ate,
         end: held(
           "unavailable",
-          selection.withheld
-            ? `nothing carried may be eaten: only uncooked ${selection.withheld.name} is carried and ${selection.verdict.reason}`
-            : `nothing carried can restore it: no food, and hunger ${bot.food} is below the regeneration bar`,
+          unavailableRecoveryText(bot, selection),
         ),
       };
     return { ate, end: options.holdWhile?.() ? null : "leave" };
@@ -146,7 +146,12 @@ async function waitOneTick(
     return null;
   } catch (cause) {
     if (!(cause instanceof PhysicsStoppedError)) throw cause;
-    return held("unavailable", `client physics stopped: ${cause.message}, so the hold could not wait for health ${bot.health} (required ${options.recoverTo}); try again once the body ticks again`, false);
+    const noHealing = options.protective ? `${unavailableRecoveryText(bot, selectPolicyFood(bot, options.policy().food))}; ` : "";
+    const stopped = `client physics stopped: ${cause.message}`;
+    const aim = options.protective
+      ? "could not keep the shell closed while the threat is near"
+      : `could not wait for health ${bot.health} (required ${options.recoverTo})`;
+    return held("unavailable", `${noHealing}${stopped}, so the hold ${aim}; try again once the body ticks again`, false);
   }
 }
 
@@ -157,19 +162,8 @@ function endOfProhibitedRecovery(bot: Bot, options: CoveredRecoveryOptions, ate:
     : { kind: "held", stop: "prohibited", ate, reason: `Defence ended at health ${bot.health}; required ${options.recoverTo}, but recovery is prohibited.` };
 }
 
-/**
- * Eat and recover only while the owning position remains usable. Construction
- * and weapons belong to callers.
- *
- * A hold ends the moment it can no longer change the health bar. Below
- * eighteen hunger vanilla regenerates nothing, so a bot with nothing to eat is
- * waiting for nothing; on 2026-09-09 seven such holds cost a bot at two health
- * ninety seconds apiece, ten minutes in which the model heard nothing and
- * could do nothing. Saying so at once hands the body back sealed in, which is
- * the only thing the hold had left to offer.
- */
-export async function recoverUnderCover(bot: Bot, options: CoveredRecoveryOptions): Promise<CoveredRecovery> {
-  let ate: string | null = null;
+/** Read exposure, clearing only fires the shelter's owner is authorized to dig. */
+function coveredHazards(bot: Bot, options: CoveredRecoveryOptions) {
   const hazardNow = (): Hazard | null => {
     if (!options.isProtected()) return "open";
     if (isInFire(bot)) return "fire";
@@ -189,29 +183,45 @@ export async function recoverUnderCover(bot: Bot, options: CoveredRecoveryOption
     }
     return bot.health > 0 ? hazardNow() : null;
   };
+  return { hazardNow, unlessCleared };
+}
+
+/** Eat and heal, or protect without healing, while the owning position remains usable. */
+export async function recoverUnderCover(bot: Bot, options: CoveredRecoveryOptions): Promise<CoveredRecovery> {
+  let ate: string | null = null;
+  const { hazardNow, unlessCleared } = coveredHazards(bot, options);
   options.signal.throwIfAborted();
   const openingCause = await unlessCleared();
+  if (options.protective) options.signal.throwIfAborted();
+  if (options.protective && bot.health <= 0) return recoveryDeath(ate);
   if (openingCause) return { kind: "exposed", ate, cause: openingCause };
   const survival = options.survival;
   const policy = options.policy;
-  const scope = recoveryScope(bot, policy, options.recoverTo);
+  const scope = options.protective ? protectiveHoldScope(bot, policy) : recoveryScope(bot, policy, options.recoverTo);
   const answered = survival.answered.find(scope.capability, scope.scope);
   if (answered) return { kind: "held", stop: "answered", ate, reason: answered.failure.why };
-  if (policy().combat.recover === "never" && !options.holdWhile)
+  if (!options.protective && policy().combat.recover === "never" && !options.holdWhile)
     return { kind: "held", stop: "prohibited", ate, reason: "Recovery is prohibited." };
   using clock = startHoldClock(bot, options, scope.scope);
   const held = (stop: "exhausted" | "unavailable" | "eating_failed", reason: string, remember = true): CoveredRecovery => {
     options.signal.throwIfAborted();
-    if (bot.health <= 0) return { kind: "held", stop: "death", ate, reason: "The bot died during recovery." };
+    if (bot.health <= 0) return recoveryDeath(ate);
     if (remember) survival.answered.remember(scope, { kind: stop, why: reason });
     return { kind: "held", stop, ate, reason };
   };
-  while ((bot.health < options.recoverTo || (policy().combat.recover !== "never" && bot.food < REGENERATION_HUNGER) || options.holdWhile?.()) && bot.health > 0 && !clock.spent()) {
+  while (needsCoveredHold(bot, options) && bot.health > 0 && !clock.spent()) {
     options.signal.throwIfAborted();
     await options.defendIntruder();
+    if (options.protective) options.signal.throwIfAborted();
     const cause = await unlessCleared();
     if (cause) return { kind: "exposed", ate, cause };
     if (bot.health <= 0) break;
+    if (options.protective) {
+      if (!options.protective.near()) break;
+      const stopped = await waitOneTick(bot, options, held);
+      if (stopped) return stopped;
+      continue;
+    }
     // Defensive cover can finish without healing. Keep the shell closed
     // through the attack, then hand back only if the caller's health floor is
     // met; never eat or wait for regeneration against an explicit prohibition.
@@ -234,10 +244,33 @@ export async function recoverUnderCover(bot: Bot, options: CoveredRecoveryOption
   }
   const endCause = await unlessCleared();
   if (endCause) return { kind: "exposed", ate, cause: endCause };
+  if (options.protective) return options.protective.near()
+    ? held("exhausted", `the ${Math.round(options.maximumMs / 1000)}-second hold ran out; the threat still prevents leaving cover`)
+    : held("unavailable", unavailableRecoveryText(bot, selectPolicyFood(bot, options.policy().food)), false);
   return bot.health >= options.recoverTo && !options.holdWhile?.()
     ? { kind: "recovered", ate }
     : held(
         "exhausted",
         `the ${Math.round(options.maximumMs / 1000)}-second hold ran out at health ${bot.health}; required ${options.recoverTo}${options.holdWhile?.() ? "; the threat still prevents leaving cover" : ""}`,
       );
+}
+
+/** Protection follows threats only; the existing healing hold follows health, hunger and its caller's guard. */
+function needsCoveredHold(bot: Bot, options: CoveredRecoveryOptions): boolean {
+  return options.protective ? options.protective.near() :
+    bot.health < options.recoverTo || (options.policy().combat.recover !== "never" && bot.food < REGENERATION_HUNGER) || !!options.holdWhile?.();
+}
+
+/** Explain current healing limits without inventing missing supplies after a protective wait. */
+function unavailableRecoveryText(bot: Bot, selection: ReturnType<typeof selectPolicyFood>): string {
+  if (selection.withheld)
+    return `nothing carried may be eaten: only uncooked ${selection.withheld.name} is carried and ${selection.verdict.reason}`;
+  if (!selection.food && bot.food < REGENERATION_HUNGER && !hasRegeneration(bot))
+    return `nothing carried can restore it: no food, and hunger ${bot.food} is below the regeneration bar`;
+  return `the protective hold ended at health ${bot.health} and hunger ${bot.food}; choose the next action from cover`;
+}
+
+/** Death is never an answer about whether this cell can protect or heal a living bot. */
+function recoveryDeath(ate: string | null): CoveredRecovery {
+  return { kind: "held", stop: "death", ate, reason: "The bot died during recovery." };
 }

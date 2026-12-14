@@ -7,6 +7,8 @@ import { BenchState } from "./bench-canary.ts";
 import { ClientsAhead } from "./client-ahead.ts";
 import { loadScenarioServerConfig, portBlockOf, type PortBlock, type ScenarioServerConfig } from "./config.ts";
 import { sampleLine } from "./daemon-lines.ts";
+import { daemonListens } from "./daemon-client.ts";
+import { acquireDaemonOwnership, type DaemonOwnership } from "./daemon-ownership.ts";
 import { serveSocket } from "./daemon-socket.ts";
 import { GameruleDefaultsCache } from "./gamerule-defaults.ts";
 import { LabsServerFactory } from "./labs-server.ts";
@@ -31,6 +33,7 @@ import { LaneWorldTemplates } from "./world-template-use.ts";
 
 export interface DaemonOptions {
   readonly socketPath: string;
+  readonly generationRoot?: string;
   readonly config: ScenarioServerConfig;
   /** Servers' worlds, the pid file; `.tmp/scenario-server` of the checkout that started the daemon. */
   readonly stateDir: string;
@@ -144,6 +147,42 @@ async function serverParts(options: DaemonOptions): Promise<{
 }
 
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
+  const ownership = await acquireDaemonOwnership(options.socketPath);
+  try {
+    if (await daemonListens(options.socketPath)) throw new Error(`another daemon already listens on ${options.socketPath}`);
+    const daemon = await startOwnedDaemon(options, ownership);
+    return {
+      stopped: daemon.stopped.finally(() => ownership.release()),
+      stop: () => daemon.stop().finally(() => ownership.release()),
+    };
+  } catch (error) {
+    await ownership.release();
+    throw error;
+  }
+}
+
+/** Independent cleanup still finishes when an earlier resource or logger rejects; keep the first error. */
+async function finishDaemonCleanup(steps: readonly (() => unknown)[]): Promise<void> {
+  let failure: { error: unknown } | undefined;
+  for (const step of steps) {
+    try { await step(); } catch (error) { failure ??= { error }; }
+  }
+  if (failure) throw failure.error;
+}
+
+/** A post-bind failure has no returned handle, so roll it back before propagating its original error. */
+async function finishDaemonStartup(options: DaemonOptions, sample: () => Promise<void>, daemon: Daemon): Promise<Daemon> {
+  try {
+    options.log(`daemon listening on ${options.socketPath}, ports ${options.portBlock.first}-${options.portBlock.last}`);
+    void sample();
+    return daemon;
+  } catch (error) {
+    await Promise.allSettled([daemon.stop(), daemon.stopped]);
+    throw error;
+  }
+}
+
+async function startOwnedDaemon(options: DaemonOptions, ownership: DaemonOwnership): Promise<Daemon> {
   const { config, log, socketPath } = options;
   const now = () => Math.round(monotonicNow());
   const { factory, templateBuilds, ram, worldMbFor } = await serverParts(options);
@@ -199,26 +238,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     requestStop: () => { stopRequested = true; void templateBuilds?.stop(); },
     isStopping: () => stopRequested || stopping !== undefined,
     touch: () => { lastActivityAt = now(); },
-  });
+    cleanupFailed: error => log(`socket cleanup failed: ${error instanceof Error ? error.message : String(error)}`),
+  }, ownership, options.generationRoot);
   const timer = setInterval(() => { void sample(); }, config.sampleEveryMs);
-  void sample();
-  log(`daemon listening on ${socketPath}, ports ${options.portBlock.first}-${options.portBlock.last}`);
-
-  const stop = (): Promise<void> => stopping ??= (async () => {
-    clearInterval(timer);
-    scheduler.cancelAll("daemon stopping");
-    const drainUntil = now() + 2 * config.restoreBoundMs + 1_000;
-    while (scheduler.runningCount > 0 && now() < drainUntil) await new Promise(done => setTimeout(done, SHUTDOWN_DRAIN_POLL_MS));
-    await templateBuilds?.stop();
-    await pool.stopAll();
-    // Every server is stopped, so every RAM root is removed; the dir itself goes too, so a stopped daemon holds no RAM.
-    await ram?.remove().catch((error: unknown) => log(`removing the RAM worlds dir failed: ${error instanceof Error ? error.message : String(error)}`));
-    if (mirror) await settleAndPruneMirror(mirror, log);
-    await socket.close();
-    log("daemon stopped");
-    stopped.resolve();
-  })();
-  return { stopped: stopped.promise, stop };
+  const stop = (): Promise<void> => stopping ??= finishDaemonCleanup([
+    () => clearInterval(timer),
+    () => scheduler.cancelAll("daemon stopping"),
+    async () => {
+      const drainUntil = now() + 2 * config.restoreBoundMs + 1_000;
+      while (scheduler.runningCount > 0 && now() < drainUntil) await new Promise(done => setTimeout(done, SHUTDOWN_DRAIN_POLL_MS));
+    },
+    () => templateBuilds?.stop(),
+    () => pool.stopAll(),
+    () => ram?.remove().catch((error: unknown) => log(`removing the RAM worlds dir failed: ${error instanceof Error ? error.message : String(error)}`)),
+    () => mirror && settleAndPruneMirror(mirror, log),
+    () => socket.close(),
+    () => log("daemon stopped"),
+  ]).then(() => stopped.resolve(), (error: unknown) => { stopped.reject(error); throw error; });
+  return finishDaemonStartup(options, sample, { stopped: stopped.promise, stop });
 }
 
 /** `bun daemon.ts [--socket <path>] [--port <base>]`, started by `submit`. */

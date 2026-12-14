@@ -173,11 +173,15 @@ export const blockKindSchema = z.strictObject({
   solid: z.boolean(),
   /** Whether the block fills its whole cell (dirt, planks), unlike stairs, slabs, panes or doors; from the runtime's own geometry. */
   full_cube: z.boolean(),
+  /** Whether the block falls when nothing holds it up (sand, gravel), from the runtime's own traits (`traits.falling`). */
+  falls: z.boolean(),
   harvest: z.array(z.string()).nullable(),
   /** The registry's `hardness`, a unitless number (dirt 0.5, obsidian 50; the break time also depends on the tool, unmeasured); null when the block cannot be dug (`diggable` false, hardness below 0 or missing). */
   hardness: z.number().nonnegative().nullable(),
   /** Whether the block holds a fluid in its default state: water, lava, a water plant or a waterlogged state (navigation's `holdsWater` plus `isLiquid`). */
   fluid: z.boolean(),
+  /** The light the block gives (game data: a torch 14, glowstone 15, stone 0); 0 for a block that gives none. */
+  emit_light: z.number().int().min(0).max(15),
 });
 
 /**

@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: spent-ranged-flight-a3-cover
+tags: [regression, reliability]
+description: "A hurt actor whose first evade runs out under a shooting skeleton and who is then below engage health takes cover; the next navigate completes after the shooter is gone."
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/spent-ranged-flight-a3.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -60 -64 80 -50 64 air"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 14, op: true, inventory: [] }
+params:
+  arm: cover
+  # A real bow skeleton in the open, east of the actor: the shooter follows and keeps the actor in sight.
+  shooter: [5.5, -60, 0.5]
+  shooter_speed: 0.6
+  # A skeleton drops its target beyond its follow range (16 by default); the flight must stay in its sight past evade_safe_range (36).
+  shooter_follow_range: 64
+  # Drained by the driver to food 4 (no sufficient hunger, so no recovery source: the cover class of a2 decision version 3).
+  drain_food: 4
+  # The foreground navigate runs west, away from the shooter (integer coordinates: a fraction is INVALID_ARGUMENTS).
+  target: [-40, -60, 0]
+  # The successor walk: x and z are a step from where the actor stands then, y the floor level.
+  next_step: [-10, -60, 8]
+  damage_in_flight: 4
+  observe_ticks: 800
+  foreground_ticks: 1100
+  successor_ticks: 680
+  release_ticks: 2400
+goal:
+  kind: all
+  timeout: 400
+  # S1: twice the longest passing quiet span, 141 server ticks at 20 tps and 122 at 10 (30 passing runs), rounded up to 20.
+  stillTicks: 300
+  goals:
+    - { kind: completion, who: Actor }

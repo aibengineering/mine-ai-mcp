@@ -7,7 +7,6 @@ import {
   createMovements,
   exactBlockGoal,
   nearXzGoal,
-  packKey,
   type Goal,
   type NavigationRuntime,
 } from "../../../navigation/index.js";
@@ -25,7 +24,7 @@ import {
   perchedDragonContact,
   readDragonBreathHazards,
 } from "../../../world/dragon-hazards.js";
-import { entityHealth, dragonPhase, isDragonLanding, isDragonPerched, observedDragonLandingCenter, perchAttackCell, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
+import { dragonPhase, isDragonLanding,isDragonPerched, observedDragonLandingCenter, perchAttackCell, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
 import { nearestBodyPoint } from "../../../world/entity-geometry.js";
 import { REGENERATION_HUNGER } from "../../../world/food.js";
 import { hasItemFamily } from "../../../world/item-families.js";
@@ -62,6 +61,7 @@ import {
 } from "../../weapons/equipment.js";
 import { CombatItemUse } from "../../weapons/item-use.js";
 import { drawUntilFull } from "../../weapons/draw-progress.js";
+import { createTurnYield } from "../../../utils/turn-yield.js";
 import { attackAndRestart } from "../../weapons/swing-readiness.js";
 import {
   canMeleeTarget,
@@ -71,9 +71,15 @@ import {
   meleeDistance,
 } from "../../weapons/melee.js";
 import { FootingRecovery } from "../footing.js";
+import { crystalOpeningAttempt, inCrystalFiringBand } from "./crystal-openings.js";
+import { crystalReturnMovements } from "./crystal-return-policy.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
+import { createPerchDiagnostics, point } from "./perch-diagnostics.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
+import { supportedPerchDescent } from "./perch-descent.js";
+import { perchEntranceIsClear, selectPerchEntrance } from "./perch-entrance.js";
+import { perchPassageStairs, perchRouteMovements } from "./perch-passage.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -81,6 +87,7 @@ export interface EndCombatResult {
   readonly healthBefore: number | null;
   readonly healthAfter: number | null;
   readonly reason: string | null;
+  readonly blockingCloudIds?: readonly number[];
   readonly crystal?: CrystalEvidence;
   readonly bow?: DragonShotObservation["evidence"];
   readonly perch?: {
@@ -90,13 +97,9 @@ export interface EndCombatResult {
     readonly timing?: PerchObservation["timing"];
   };
 }
-type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string };
+type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string; blockingCloudIds?: readonly number[] };
 /** Health points held back beyond the blast estimate before an exposed swing. */
 const CRYSTAL_BLAST_MARGIN = 2;
-
-// Vanilla ServerLevel sends explosion packets only when distance squared is
-// below 4096. Beyond this range a destroyed crystal can vanish without a receipt.
-const EXPLOSION_RECEIPT_RANGE = 64;
 
 /** The combat controller delegates End mechanics here while retaining body ownership. */
 export class EndCombat {
@@ -292,8 +295,10 @@ export class EndCombat {
     };
     const aim = () => aimDragonBow(bot, observation, this.eyePosition().offset(0, -0.1, 0));
     const use = new CombatItemUse(bot, async ticks => { for (let i = 0; i < ticks; i++) await this.tick(signal); });
+    const turn = createTurnYield("execute shootDragon", this.threatContext.turnYield);
     try {
       for (;;) {
+        await turn();
         signal.throwIfAborted();
         if (observation.died) return finish("dragon_died");
         if (!observation.loaded) return finish("stopped", "Selected dragon is no longer loaded in the original dimension; disappearance is not a kill.");
@@ -486,7 +491,7 @@ export class EndCombat {
         movements,
         signal,
         stopSignal: stop.signal,
-        stepField: null,
+        stepField: null, darkCost: false,
         ...(maximumMs !== undefined ? { timeoutMs: Math.max(1, maximumMs) } : {}),
       });
       signal.throwIfAborted();
@@ -499,6 +504,18 @@ export class EndCombat {
     } finally {
       this.bot.off("physicsTick", watch);
     }
+  }
+
+  /** Find hints and walk the live goal under the same approach ownership. */
+  private moveToCrystalOpening(
+    target: Vec3, targetId: number, signal: AbortSignal, obsolete: () => boolean, eligible: (cell: Vec3) => boolean,
+  ): Promise<EndMoveResult> {
+    return this.phase("approach", async () => {
+      const result = await crystalOpeningAttempt({ bot: this.bot, world: this.navigation.world, target,
+        revision: `crystal-shot:${targetId}`, signal, eligible, settle: () => this.settle(signal), interrupted: obsolete,
+        obsolete: () => obsolete() || !this.supported || this.footing.needed });
+      return result.kind === "ready" ? this.moveBody(result.goal, signal, obsolete, this.movements()) : result;
+    });
   }
 
   async crystal(targetId: number, signal: AbortSignal, observation: CrystalObservation): Promise<EndCombatResult> {
@@ -540,13 +557,16 @@ export class EndCombat {
     if (!this.policy().combat.bow)
       return this.crystalResult(observation, "stopped", "[COMBAT_CONSTRAINED] Bow use is prohibited.");
     const aim = target.position.offset(0, 1.75, 0);
+    const targetChanged = () => observation.destroyed || bot.game.dimension !== observation.dimension ||
+      bot.entities[targetId] !== target || !target.isValid;
+    const settleChangedTarget = () => observation.destroyed ? this.observeCrystalShot(observation, signal) :
+      this.crystalResult(observation, "stopped", bot.game.dimension !== observation.dimension
+        ? "Dimension changed during this crystal request." : "Selected crystal is no longer observed");
     // A power-six crystal explosion reaches twelve blocks. Keep the firing
     // body beyond that radius rather than relying on unverified blast cover.
     const canShoot = (feet: Vec3) => {
-      const distance = feet.distanceTo(target.position);
       if (
-        distance < 13 ||
-        distance >= EXPLOSION_RECEIPT_RANGE ||
+        !inCrystalFiringBand(feet.distanceSquared(target.position)) ||
         dragonExposure(bot, feet) > 0 ||
         perchedDragonContact(bot, feet)
       )
@@ -581,11 +601,11 @@ export class EndCombat {
     // whose actual arrival lost the narrow cage sightline so the next search
     // must choose a different firing stance instead of returning there forever.
     const unusableStances = new Set<string>();
+    const eligible = (cell: Vec3) => !unusableStances.has(cell.toString()) && canShoot(cell.offset(0.5, 0, 0.5));
     try {
       for (;;) {
         signal.throwIfAborted();
-        if (observation.destroyed) return this.observeCrystalShot(observation, signal);
-        if (!target.isValid) return this.crystalResult(observation, "stopped", "Selected crystal is no longer observed");
+        if (targetChanged()) return settleChangedTarget();
         const response = decideEndResponse(this.policy().combat, this.danger, "crystal");
         if (response.kind === "constrained") return this.crystalResult(observation, "stopped", response.reason);
         if (!rangedAvailable()) {
@@ -606,33 +626,9 @@ export class EndCombat {
         const foodFailure = await this.eatForRegeneration(signal);
         if (foodFailure) return this.crystalResult(observation, "stopped", foodFailure);
         while (!canShoot(bot.entity.position)) {
-          // Give navigation actual firing openings to approach, rather than
-          // the tower itself. Reachability remains the pathfinder's decision.
-          const openings = bot.findBlocks({
-            matching: block => block.boundingBox === "block",
-            useExtraInfo: block => {
-              const feet = block.position.offset(0, 1, 0);
-              return !unusableStances.has(`${feet.x},${feet.y},${feet.z}`) &&
-                standingCell(this.navigation.world, feet) && canShoot(feet.offset(0.5, 0, 0.5));
-            },
-            // Include the far side of the target's observable firing area,
-            // even when the bot starts across the island from this tower.
-            maxDistance: bot.entity.position.distanceTo(target.position) + EXPLOSION_RECEIPT_RANGE, count: 32,
-          }).map(floor => floor.offset(0, 1, 0));
-          const goal: Goal = {
-            resolve: () => ({
-              kind: "active",
-              revision: `crystal-shot:${targetId}`,
-              // With no sampled opening, keep searching reachable cells.
-              heuristic: ({ feet }) => openings.length === 0 ? 0 : Math.min(...openings.map(cell =>
-                Math.hypot(feet.x - cell.x, feet.y - cell.y, feet.z - cell.z))),
-              isSatisfied: ({ feet }) =>
-                !unusableStances.has(`${feet.x},${feet.y},${feet.z}`) &&
-                canShoot(new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5)),
-            }),
-          };
-          const stopped = await this.move(goal, signal, () => this.danger || !target.isValid || observation.destroyed);
-          if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
+          const stopped = await this.moveToCrystalOpening(target.position, targetId, signal,
+            () => this.danger || targetChanged(), eligible);
+          if (targetChanged()) return settleChangedTarget();
           if (stopped.kind !== "arrived") {
             if (this.danger) {
               const escaped = await this.evade(signal);
@@ -641,14 +637,15 @@ export class EndCombat {
           }
           await this.tick(signal);
           if (stopped.kind === "arrived" && !canShoot(bot.entity.position)) {
-            const feet = bot.entity.position.floored();
-            unusableStances.add(`${feet.x},${feet.y},${feet.z}`);
+            unusableStances.add(bot.entity.position.floored().toString());
           }
         }
         const loadout = permittedRangedLoadout(bot, readCombatItems(bot), this.policy().combat);
         if (!loadout) continue;
         await equipCombatLoadout(bot, loadout);
-        if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
+        signal.throwIfAborted();
+        if (targetChanged()) return settleChangedTarget();
+        if (this.danger || !canShoot(bot.entity.position)) continue;
         const trajectory = bowTrajectory(bot.entity.position.offset(0, 1.52, 0), aim);
         if (!trajectory)
           return this.crystalResult(observation, "stopped", "No full-charge arrow trajectory reaches this crystal");
@@ -656,10 +653,8 @@ export class EndCombat {
         const drawn = await this.phase("shoot", async () => {
           using draw = use.drawBow();
           const progress = await drawUntilFull(bot, draw, async () => {
-            if (!target.isValid || observation.destroyed) return "destroyed";
-            if (this.danger || !canShoot(bot.entity.position)) {
-              return "interrupted";
-            }
+            if (targetChanged()) return "target_changed";
+            if (this.danger || !canShoot(bot.entity.position)) return "interrupted";
             await bot.look(
               Math.atan2(-trajectory.velocity.x, -trajectory.velocity.z),
               Math.atan2(trajectory.velocity.y, Math.hypot(trajectory.velocity.x, trajectory.velocity.z)),
@@ -667,9 +662,8 @@ export class EndCombat {
             );
             return "continue";
           }, signal, () => this.tick(signal));
-          if (progress === "destroyed") return this.observeCrystalShot(observation, signal);
+          if (progress === "target_changed" || targetChanged()) return settleChangedTarget();
           interrupted = progress === "interrupted";
-          if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
           if (!interrupted && (this.danger || !canShoot(bot.entity.position))) interrupted = true;
           if (!interrupted) {
             observation.phase = "aiming";
@@ -761,19 +755,13 @@ export class EndCombat {
       );
   }
 
-  private crystalResult(
-    observation: CrystalObservation,
-    outcome: EndCombatResult["outcome"],
-    reason: string | null = null,
-  ): EndCombatResult {
+  private crystalResult(observation: CrystalObservation, outcome: EndCombatResult["outcome"], reason: string | null = null): EndCombatResult {
     return {
       ...this.result(outcome, reason),
       attacks: observation.attacks,
       crystal: {
-        weapon: observation.weapon,
-        approach: observation.approach,
-        usedWeapon: observation.usedWeapon,
-        phase: observation.phase,
+        weapon: observation.weapon, approach: observation.approach,
+        usedWeapon: observation.usedWeapon, phase: observation.phase,
         melee: observation.meleeEvidence(),
       },
     };
@@ -783,8 +771,7 @@ export class EndCombat {
     observation.beginMelee();
     if (!this.policy().combat.melee)
       return this.crystalResult(observation, "stopped", "[COMBAT_CONSTRAINED] Melee is prohibited.");
-    const bot = this.bot,
-      crystal = observation.target;
+    const bot = this.bot, crystal = observation.target;
     if (!crystal || (!crystal.isValid && !observation.destroyed && !observation.shot))
       return this.crystalResult(observation, "stopped", "Selected crystal is no longer observed");
     const start = (observation.meleeReturn ??= bot.entity.position.floored());
@@ -793,15 +780,37 @@ export class EndCombat {
     // places the declared staircase, so supply estimates exclude hidden routes.
     // The pillar approach is the exception: its route is the scaffolding, and
     // the descent digs back through it. The tower stays protected either way.
-    const pillar = observation.approach === "pillar";
-    const movements = () => createMovements(bot, {
-      allowDigging: this.policy().combat.terrain.dig, scaffolding: pillar && this.policy().combat.terrain.place,
-      protectedCells: new Set([packKey(pedestal.x, pedestal.y, pedestal.z),
-        ...(observation.staircase?.tower.map(p => packKey(p.x, p.y, p.z)) ?? []),
-        ...(observation.staircase?.cells.filter(cell => cell.blockName !== "air")
-          .map(({ position: p }) => packKey(p.x, p.y, p.z)) ?? [])]),
+    const movements = () => crystalReturnMovements(bot, this.policy(), {
+      approach: observation.approach, pedestal, staircase: observation.staircase,
     });
+    const stopped = await this.strikeCrystal(observation, signal, crystal, movements);
+    if (stopped) return stopped;
+    const receipt = await this.observeCrystalShot(observation, signal);
+    if (receipt.outcome !== "crystal_destroyed") return receipt;
+    observation.beginReturn();
+    for (;;) {
+      if (this.danger) {
+        const escape = await this.evade(signal);
+        if (escape.outcome !== "evaded") {
+          observation.fail("dragon_contact");
+          return this.crystalResult(observation, "stopped", `Crystal destroyed; return interrupted: ${escape.reason}`);
+        }
+      }
+      const descended = await this.move(crystalReturnGoal(start), signal, () => this.danger, movements());
+      if (descended.kind === "changed") continue;
+      observation.finishReturn(descended.kind === "arrived");
+      return descended.kind === "arrived"
+        ? this.crystalResult(observation, "crystal_destroyed")
+        : this.crystalResult(observation, "stopped", `Crystal destroyed; return route failed: ${descended.reason}`);
+    }
+  }
+
+  /** Reach a safe melee stance and release the selected crystal's swing, retaining the approach on interruption. */
+  private async strikeCrystal(observation: CrystalObservation, signal: AbortSignal, crystal: Bot["entity"], movements: () => MovementPolicy): Promise<EndCombatResult | null> {
+    const bot = this.bot;
+    const turn = createTurnYield("execute strikeCrystal", this.threatContext.turnYield);
     while (!observation.destroyed && !observation.shot) {
+      await turn();
       signal.throwIfAborted();
       if (this.danger) {
         const escape = await this.evade(signal);
@@ -814,13 +823,14 @@ export class EndCombat {
       if (foodFailure) return this.crystalResult(observation, "stopped", foodFailure);
       try { observation.staircase ??= planCrystalStaircase(bot, crystal.position); }
       catch (error) { return this.crystalResult(observation, "stopped", String(error)); }
-      if (pillar) {
+      if (observation.approach === "pillar") {
         const short = pillarShortfall(bot, this.policy(), observation.staircase);
         if (short) return this.crystalResult(observation, "stopped", short);
       } else {
         const built = await this.buildCrystalApproach(observation, signal);
         if (built.kind === "changed") continue;
-        if (built.kind === "failed") return this.crystalResult(observation, "stopped", built.reason);
+        if (built.kind === "failed") return { ...this.crystalResult(observation, "stopped", built.reason),
+          ...(built.blockingCloudIds ? { blockingCloudIds: built.blockingCloudIds } : {}) };
       }
       const moved = await this.move(exactBlockGoal(observation.staircase.stance), signal,
         () => this.danger || !crystal.isValid, movements());
@@ -868,26 +878,7 @@ export class EndCombat {
       observation.beginBlastObservation();
       attackAndRestart(bot, crystal);
     }
-    const receipt = await this.observeCrystalShot(observation, signal);
-    if (receipt.outcome !== "crystal_destroyed") return receipt;
-    observation.beginReturn();
-    for (;;) {
-      if (this.danger) {
-        const escape = await this.evade(signal);
-        if (escape.outcome !== "evaded") {
-          observation.fail("dragon_contact");
-          return {
-            ...this.crystalResult(observation, "stopped", `Crystal destroyed; return interrupted: ${escape.reason}`),
-          };
-        }
-      }
-      const descended = await this.move(crystalReturnGoal(start), signal, () => this.danger, movements());
-      if (descended.kind === "changed") continue;
-      observation.finishReturn(descended.kind === "arrived");
-      return descended.kind === "arrived"
-        ? this.crystalResult(observation, "crystal_destroyed")
-        : this.crystalResult(observation, "stopped", `Crystal destroyed; return route failed: ${descended.reason}`);
-    }
+    return null;
   }
 
   private async buildCrystalApproach(observation: CrystalObservation, signal: AbortSignal): Promise<EndMoveResult> {
@@ -902,7 +893,7 @@ export class EndCombat {
       if (stop.signal.aborted) return { kind: "changed" };
       const failure = await this.phase("approach", () => buildCrystalStaircase(this.bot, this.navigation,
         this.policy(), observation.staircase!, AbortSignal.any([signal, stop.signal]), () => enclosedInPlace(this.bot)));
-      return failure ? { kind: "failed", reason: failure } : { kind: "arrived" };
+      return failure ? { kind: "failed", ...failure } : { kind: "arrived" };
     } catch (error) {
       signal.throwIfAborted();
       if (stop.signal.aborted) return { kind: "changed" };
@@ -919,7 +910,9 @@ export class EndCombat {
   async preparePerch(targetId: number, signal: AbortSignal, observation: PerchObservation): Promise<EndCombatResult> {
     this.perchPreparation.restore(observation);
     const dragon = this.bot.entities[targetId];
+    const turn = createTurnYield("execute preparePerch", this.threatContext.turnYield);
     for (;;) {
+      await turn();
       signal.throwIfAborted();
       if (this.bot.game.dimension !== observation.dimension || !dragon?.isValid || dragon.name !== "ender_dragon" || dragon !== observation.target)
         return this.perchResult(observation, "stopped", "Selected dragon or its dimension is no longer observed.");
@@ -979,7 +972,6 @@ export class EndCombat {
       candidates.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position) - b.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position));
       observation.preparationTarget = candidates[0]!;
     }
-    this.perchPreparation.retain(observation);
     observation.stage = "preparing";
     observation.blockedBy = "Preparing a low passage before the head is available.";
     const clouds = readDragonBreathHazards(this.bot);
@@ -992,18 +984,19 @@ export class EndCombat {
     const center = observedDragonLandingCenter(this.bot);
     if (!center)
       return { kind: "failed", reason: "[END_FOUNTAIN_NOT_OBSERVED] The exit fountain left loaded view before its staging sightline was opened." };
-    // Open the small rim above the notch, including one extra row toward the
-    // fountain. Native avoidance shifted the bot across that inner edge before
-    // first scan; the adjacent roof then hid an otherwise prepared stance.
+    // Include the fountain-facing rim row: native avoidance shifted the stance
+    // under that roof before its first scan (T25ai, 2026-11-28).
     const notch = observation.preparationTarget;
     const innerX = Math.sign(Math.floor(center.x) - notch.x);
     const innerZ = Math.sign(Math.floor(center.z) - notch.z);
-    const outwardX = -innerX, outwardZ = -innerZ;
-    const travel = this.perchMovements(clouds);
-    // Cut from the surface downward, leaving the preceding tread available
-    // for escape instead of dropping into a shaft before building its exit.
-    const stairs = [3, 2, 1, 0].map(step => notch.offset(outwardX * step, step, outwardZ * step));
-    const descent = stairs.every(cell => standingCell(this.navigation.world, cell)) ? [notch] : stairs;
+    const ascent = perchPassageStairs(notch, center), top = ascent.at(-1)!;
+    observation.passage = ascent;
+    this.perchPreparation.retain(observation);
+    const travel = this.perchMovements(observation, clouds);
+    // Re-enter on observed support; the ordinary ascent repairs the upper tread (T25ai, 2026-11-28).
+    const stairs = ascent.toReversed();
+    const descent = stairs.every(cell => standingCell(this.navigation.world, cell)) ? [notch] : supportedPerchDescent(this.navigation.world, stairs);
+    if (descent.length === 0) return { kind: "failed", reason: "[PERCH_DESCENT_UNSUPPORTED] No retained tread has observed safe support. Reload or inspect the passage before preparing this site again." };
     for (const destination of descent) {
       const clouded = this.cloudedPassage(destination, clouds);
       if (clouded) return { kind: "failed", reason: clouded };
@@ -1035,9 +1028,8 @@ export class EndCombat {
     }
     // Create an outward staircase from the low notch to head height. A shaft
     // with a viewing opening alone does not provide a reusable sword approach.
-    for (let step = 1; step <= 3; step++) {
+    for (const destination of ascent.slice(1)) {
       observation.blockedBy = "Preparing the short ascent from the staging notch.";
-      const destination = notch.offset(outwardX * step, step, outwardZ * step);
       const clouded = this.cloudedPassage(destination);
       if (clouded) {
         observation.blockedBy = clouded;
@@ -1047,7 +1039,6 @@ export class EndCombat {
       if (moved.kind !== "arrived") return moved;
     }
     const walking = { ...travel, allowDigging: false, allowPlacing: false, scaffold: null };
-    const top = notch.offset(outwardX * 3, 3, outwardZ * 3);
     for (const destination of [notch, top, notch]) {
       observation.blockedBy = "Verifying the short ascent and return without excavation or scaffolding.";
       const moved = await this.move(exactBlockGoal(destination), signal, approachChanged, walking, 4000);
@@ -1062,14 +1053,10 @@ export class EndCombat {
     return { kind: "arrived" };
   }
 
-  /** Perch structures must also be usable as dragon-resistant shelter. */
-  private perchMovements(clouds: ReturnType<typeof readDragonBreathHazards> = []): MovementPolicy {
-    const base = this.movements(clouds);
-    const resistant = createMovements(this.bot, {
-      protectedScaffoldNames: this.policy().navigation.scaffold_blocks.filter(name => !DRAGON_PROTECTION_BLOCKS.includes(name)),
-      scaffolding: this.policy().combat.terrain.place,
-    });
-    return { ...base, get scaffold() { return resistant.scaffold; } };
+  /** Perch structures must also be usable as dragon-resistant shelter, and stay out of the prepared passage. */
+  private perchMovements(observation: PerchObservation, clouds: ReturnType<typeof readDragonBreathHazards> = []): MovementPolicy {
+    return perchRouteMovements(this.bot, this.movements(clouds), { passage: observation.passage,
+      scaffoldNames: this.policy().navigation.scaffold_blocks, scaffolding: this.policy().combat.terrain.place });
   }
 
   private perchResult(observation: PerchObservation, outcome: EndCombatResult["outcome"], reason: string | null = null): EndCombatResult {
@@ -1085,23 +1072,24 @@ export class EndCombat {
     };
   }
 
-  private surfaceEntrance(pocket: Vec3): Vec3 | null {
-    const candidates: Vec3[] = [];
-    // Preparation can leave an open vertical shaft. Its centre no longer has
-    // a surface block; inspect the adjoining lip instead of accepting the
-    // underground pocket as its own entrance.
-    for (let x = pocket.x - 2; x <= pocket.x + 2; x++)
-      for (let z = pocket.z - 2; z <= pocket.z + 2; z++)
-        for (let y = pocket.y + 16; y > pocket.y; y--) {
-          const floor = new Vec3(x, y, z);
-          if (this.bot.blockAt(floor)?.boundingBox !== "block") continue;
-          if (this.bot.blockAt(floor.offset(0, 1, 0))?.boundingBox === "empty" &&
-              this.bot.blockAt(floor.offset(0, 2, 0))?.boundingBox === "empty")
-            candidates.push(floor.offset(0, 1, 0));
-          break;
-        }
-    candidates.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position) - b.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position));
-    return candidates[0] ?? null;
+  /** Walk to a surface sightline only while its cell stays supported and breath-clear, from admission to arrival. */
+  private async moveToPerchEntrance(
+    observation: PerchObservation, dragon: Bot["entity"], signal: AbortSignal,
+    report: (reason: string, details: Facts) => void,
+  ): Promise<EndMoveResult> {
+    const clouds = readDragonBreathHazards(this.bot);
+    const entrance = selectPerchEntrance(this.bot, this.navigation.world, observation.preparationTarget!, clouds);
+    if (!entrance) return { kind: "failed", reason: "[PERCH_ENTRANCE_UNAVAILABLE] No loaded, supported, breath-clear entrance is observed beside the prepared passage. Request the perch attack again once a surface cell there is loaded and clear of breath, or move to an exposed position so the strafing dragon can see you." };
+    observation.stage = "waiting";
+    observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
+    report(this.bot.entity.position.floored().equals(entrance) ? "waiting_for_perched_head" : "moving_to_surface_entrance",
+      { destination: { x: entrance.x, y: entrance.y, z: entrance.z } });
+    const moved = await this.move(exactBlockGoal(entrance), signal,
+      () => this.danger || dragonPhase(this.bot, dragon) !== 1 ||
+        !perchEntranceIsClear(this.navigation.world, entrance, readDragonBreathHazards(this.bot)),
+      this.perchMovements(observation, clouds));
+    return moved.kind === "failed"
+      ? { kind: "failed", reason: `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}` } : moved;
   }
 
   /** Excavating a sightline must yield just like walking when breath, falling
@@ -1185,41 +1173,15 @@ export class EndCombat {
       return finish("stopped", "Dimension changed during this perch request.");
     if (!dragon?.isValid || dragon.name !== "ender_dragon" || dragon !== observation.target)
       return finish("stopped", "Selected dragon is not loaded");
-    // Report branch decisions, plus a heartbeat while an awaited route/dig is
-    // pending. These observations never participate in movement decisions.
-    let diagnostic = { reason: "starting", decidedAtMs: Date.now(), details: {} as Facts };
-    let reportedReason: string | null = null, reportedAt = 0;
-    const point = (p: Vec3) => ({ x: p.x, y: p.y, z: p.z });
-    const emitDiagnostic = () => {
-      const now = monotonicNow();
-      if (reportedReason === diagnostic.reason && now - reportedAt < 2000) return;
-      [reportedReason, reportedAt] = [diagnostic.reason, now];
-      const head = perchedDragonHead(bot, dragon);
-      this.recordDecision({ boundary: "dragon_perch", targetId, atMs: Date.now(),
-        ...diagnostic, stage: observation.stage, lastBlockerText: observation.blockedBy,
-        feet: point(bot.entity.position), grounded: bot.entity.onGround, health: bot.health,
-        nativePhase: dragonPhase(bot, dragon), dragonHealth: entityHealth(bot, dragon), dragonPosition: point(dragon.position),
-        estimatedHead: head ? point(head.position) : null,
-        selectedPart: selectedPart ? { id: selectedPart.id, name: selectedPart.name ?? null, position: point(selectedPart.position),
-          eyeDistance: meleeDistance(bot, selectedPart) } : null,
-        fallbackReason: targeting.blockedHeadRoute?.reason ?? null,
-        eyeToHeadDistance: head ? meleeDistance(bot, head) : null,
-        maximumStrikeY: head ? head.position.y - 2.8 : null,
-        cooldownReady: observation.ready, heldItem: bot.heldItem?.name ?? null,
-        digPermitted: this.policy().combat.terrain.dig,
-        clouds: readDragonBreathHazards(bot).map(c => ({ ...c })),
-        currentCloudExposure: dragonExposure(bot, bot.entity.position),
-        currentContact: perchedDragonContact(bot, bot.entity.position),
-        incomingFireballIds: incomingDragonFireballs(bot).map(e => e.id),
-      });
-    };
-    const report = (reason: string, details: Facts = {}) => {
-      diagnostic = { reason, decidedAtMs: Date.now(), details };
-      emitDiagnostic();
-    };
+    const { emit: emitDiagnostic, report } = createPerchDiagnostics({
+      bot, dragon, targetId, observation, policy: this.policy, record: this.recordDecision,
+      choice: () => ({ part: selectedPart, fallbackReason: targeting.blockedHeadRoute?.reason ?? null }),
+    });
     bot.on("physicsTick", emitDiagnostic);
+    const turn = createTurnYield("execute perchWindow", this.threatContext.turnYield);
     try {
       for (;;) {
+        await turn();
         signal.throwIfAborted();
         observation.refresh();
         if (observation.died) return finish("dragon_died");
@@ -1268,7 +1230,7 @@ export class EndCombat {
             report("returning_to_prepared_notch", { destination: point(observation.preparationTarget!) });
             const moved = await this.move(exactBlockGoal(observation.preparationTarget!), signal,
               () => this.danger || !dragon.isValid || perchedDragonHead(bot, dragon) !== null,
-              { ...this.perchMovements(), allowDigging: false, allowPlacing: false, scaffold: null });
+              { ...this.perchMovements(observation), allowDigging: false, allowPlacing: false, scaffold: null });
             if (moved.kind === "failed") {
               observation.blockedBy = `[PERCH_ACCESS_BLOCKED] Cannot return along the prepared passage: ${moved.reason}`;
             }
@@ -1278,15 +1240,8 @@ export class EndCombat {
           // physical fight indefinitely. Reuse its surface entrance for this
           // phase, retaining ordinary fireball evasion and the low passage.
           if (dragonPhase(bot, dragon) === 1 && observation.preparationTarget) {
-            const entrance = this.surfaceEntrance(observation.preparationTarget);
-            if (!entrance) return finish("stopped", "[PERCH_ENTRANCE_NOT_OBSERVED] No loaded surface entrance beside the prepared passage; move to an exposed position so the strafing dragon can see you.");
-            observation.stage = "waiting";
-            observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
-            report(bot.entity.position.floored().equals(entrance) ? "waiting_for_perched_head" : "moving_to_surface_entrance",
-              { destination: point(entrance) });
-            const moved = await this.move(exactBlockGoal(entrance), signal, () => this.danger || dragonPhase(bot, dragon) !== 1,
-              this.perchMovements(readDragonBreathHazards(bot)));
-            if (moved.kind === "failed") return finish("stopped", `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}`);
+            const moved = await this.moveToPerchEntrance(observation, dragon, signal, report);
+            if (moved.kind === "failed") return finish("stopped", moved.reason);
           }
           report("waiting_for_perched_head");
           await this.tick(signal);
@@ -1370,7 +1325,7 @@ export class EndCombat {
               isSatisfied: ({ feet }) => usable(new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5)),
             }),
           };
-          const approach = this.perchMovements(routeClouds);
+          const approach = this.perchMovements(observation, routeClouds);
           const routeCeiling = Math.max(Math.floor(bot.entity.position.y), maximumStrikeY);
           observation.blockedBy = `Approaching safe sword reach of ${targeting.blockedHeadRoute ? "another dragon part" : "the head"}.`;
           report(targeting.blockedHeadRoute ? "navigating_to_body" : "navigating_to_head", { candidates,
@@ -1458,7 +1413,7 @@ export class EndCombat {
           if (!this.cloudedPassage(notch, clouds) && observeDragonEscape(this.bot).clearAt(destination)) {
             const moved = await this.move(exactBlockGoal(notch), signal,
               () => this.cloudedPassage(notch) !== null,
-              { ...this.perchMovements(clouds), allowDigging: false, allowPlacing: false, scaffold: null },
+              { ...this.perchMovements(observation, clouds), allowDigging: false, allowPlacing: false, scaffold: null },
               Math.min(4000, deadline - monotonicNow()));
             if (moved.kind === "arrived" && !this.danger) continue;
           }

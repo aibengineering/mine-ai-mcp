@@ -33,6 +33,20 @@ function observeFightBody(
   if (effectsActive) weapons.aimGuardBeforeMovement();
 }
 
+/** A caller stop wakes the existing safe boundary even when physics has stopped. */
+function observePursuit(scene: FightScene, cover: CoverFight, effectsActive: () => boolean): () => void {
+  const pursuit = scene.pursuit;
+  if (!pursuit) return () => {};
+  const observeStop = () => scene.observeQuarryStop(cover.recovering);
+  pursuit.signal.addEventListener("abort", observeStop);
+  const stopActivity = pursuit.observeActivity(() => effectsActive() && scene.pursuitActive(cover.recovering));
+  observeStop();
+  return () => {
+    pursuit.signal.removeEventListener("abort", observeStop);
+    stopActivity();
+  };
+}
+
 /** Packet and movement evidence stays active until this fight finishes releasing the body. */
 export function observeFight(
   scene: FightScene,
@@ -70,6 +84,7 @@ export function observeFight(
     if (hit !== scene.targetId && (!entity || !isThreat(scene.bot, entity, scene.perception))) return;
     scene.execution.progress.confirmedHit(hit === scene.targetId);
     if (hit === scene.targetId) {
+      scene.pursuit?.confirmedDamage();
       scene.protectedProgress.confirmedTargetDamage();
       scene.endermanProgress.confirmedTargetDamage(scene.targetId);
       scene.quarryProgress.confirmedTargetDamage();
@@ -89,9 +104,12 @@ export function observeFight(
   scene.bot._client.on("explosion", onExplosion);
   scene.bot._client.on("damage_event", onTargetDamage);
   scene.bot._client.on("entity_status", onStatus);
+  const stopPursuit = observePursuit(scene, cover, () => effectsActive);
   return {
     stopEffects() {
+      if (!effectsActive) return;
       effectsActive = false;
+      stopPursuit();
       scene.bot.off("health", scene.observeBoundary);
       scene.bot.off("entityDead", onDeath);
       scene.bot.off("entityGone", onGone);

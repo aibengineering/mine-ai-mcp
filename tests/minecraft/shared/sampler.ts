@@ -4,6 +4,7 @@ import { parseTickQuery } from "./health.ts";
 import type { MachineReading, Scheduler } from "./scheduler.ts";
 import type { ServerPool } from "./pool.ts";
 import type { ScenarioServer } from "./scenario-server.ts";
+import { withTrialCommandSource } from "../../../node_modules/mine-labs/src/trial/command-source.ts";
 
 export interface SamplerDeps {
   readonly pool: ServerPool;
@@ -30,7 +31,8 @@ async function readServerHealth(deps: SamplerDeps, id: string, server: ScenarioS
   queryOutstanding.add(server);
   deps.pool.asked(id, deps.now());
   // No bound of our own: RCON times each command out at 10 s, and an answer that comes late still shows the server alive.
-  const answer = await server.command("tick query").catch(() => null).finally(() => queryOutstanding.delete(server));
+  const answer = await withTrialCommandSource(server, { kind: "ancillary", operation: "server-health" }, () => server.command("tick query"))
+    .catch(() => null).finally(() => queryOutstanding.delete(server));
   if (answer === null) {
     deps.pool.markLate(id);
     return;

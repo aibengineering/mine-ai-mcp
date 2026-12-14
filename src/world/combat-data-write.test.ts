@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { gameVersionArgument, mergeCombatData, parseMeasuredLines } from "./combat-data-write.js";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gameVersionArgument, mergeArmourOnly, mergeCombatData } from "./combat-data-write.js";
 
 const MOBS = {
   mobs: {
@@ -19,8 +20,49 @@ const MOBS_MORE = {
 };
 const ITEMS = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { iron_sword: { attackDamage: 6, attackSpeed: 1.6 } } };
 const ITEMS_MORE = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { diamond_axe: { attackDamage: 9, attackSpeed: 1 } } };
+const ARMOUR = { armour: { iron_chestplate: { slot: "torso" as const, armor: 6, toughness: 0 } } };
 
-const log = (part: unknown) => `[12:00:01] some line\nAssertionError [ERR_ASSERTION]: MEASURED ${JSON.stringify(part)}\n    at run (check.ts:10:3)\n`;
+test("mergeArmourOnly refuses no armour part and two different armour parts", () => {
+  const shipped = mergeCombatData("1.21.4", [MOBS, ITEMS], {});
+  assert.throws(() => mergeArmourOnly(shipped, []), /one armour part expected, got 0/u);
+  const other = { armour: { iron_chestplate: { ...ARMOUR.armour.iron_chestplate, armor: 5 } } };
+  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, other]), /one armour part expected, got 2/u);
+  const missingPiece = { armour: {} };
+  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, missingPiece]), /one armour part expected, got 2/u);
+});
+
+test("mergeArmourOnly accepts identical repeats regardless of JSON property order and preserves other sections", () => {
+  const shipped = { ...mergeCombatData("1.21.4", [MOBS, ITEMS], { mob_attack: { scaling: "always" } }),
+    armour: { old_piece: { slot: "head" as const, armor: 1, toughness: 0 } } };
+  const repeat = { armour: { iron_chestplate: { toughness: 0, armor: 6, slot: "torso" as const } } };
+  assert.deepEqual(mergeArmourOnly(shipped, [ARMOUR, MOBS, repeat]), { ...shipped, ...ARMOUR });
+});
+
+test("the CLI's --armour mode writes the shipped file back", () => {
+  const dir = mkdtempSync(join("/dev/shm", "armour-writer-"));
+  try {
+    const script = join(dir, "combat-data-write.ts");
+    cpSync(new URL("./combat-data-write.ts", import.meta.url), script);
+    cpSync(new URL("./measured-lines.ts", import.meta.url), join(dir, "measured-lines.ts"));
+    cpSync(new URL("./damage-types-extract.ts", import.meta.url), join(dir, "damage-types-extract.ts"));
+    cpSync(new URL("./jar-layout.ts", import.meta.url), join(dir, "jar-layout.ts"));
+    cpSync(new URL("./smelting-extract.ts", import.meta.url), join(dir, "smelting-extract.ts"));
+    const data = join(dir, "data/combat-data");
+    mkdirSync(data, { recursive: true });
+    const target = join(data, "1.21.4.json");
+    const shipped = { ...mergeCombatData("1.21.4", [MOBS, ITEMS], { mob_attack: { scaling: "always" } }),
+      armour: { old_piece: { slot: "head", armor: 1, toughness: 0 } } };
+    writeFileSync(target, JSON.stringify(shipped));
+    const logPath = join(dir, "measurement.log");
+    const measured = `all failed: ActorL1000 failed: combat-data-armour: shipped file differs: iron_chestplate. MEASURED ${JSON.stringify(ARMOUR)}; duration 4048.522156 ms`;
+    writeFileSync(logPath, `FAIL  combat-data-armour  8.5s\n  cause: ${measured}\n  goal: ${measured}\nsession: 0/1 passed, 1 failed, 0 infra, 0 cancelled\n`);
+    const run = spawnSync(process.execPath, [script, "--armour", "1.21.4", logPath], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { ...shipped, ...ARMOUR });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("the version argument reaches a file path, so only a game version is accepted", () => {
   assert.equal(gameVersionArgument("1.21.4"), "1.21.4");
@@ -36,16 +78,6 @@ test("the script itself refuses a path as its version: it exits non-zero and wri
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /not a game version/u);
   assert.equal(existsSync(outside), false);
-});
-
-test("every MEASURED line of a log is read, other lines left out", () => {
-  const text = `${log(MOBS)}noise\n${log(ITEMS)}`;
-  assert.deepEqual(parseMeasuredLines(text), [MOBS, ITEMS]);
-  assert.deepEqual(parseMeasuredLines("PASS contract-combat-data-mobs holds\n"), [], "a log of a passing check holds none");
-});
-
-test("a MEASURED line whose JSON is cut off is refused with its line, not skipped", () => {
-  assert.throws(() => parseMeasuredLines('MEASURED {"mobs":{"zombie":'), /MEASURED/u);
 });
 
 test("parts merge: mobs, items, varies and skipped united, keys sorted, the jar's damage types added", () => {

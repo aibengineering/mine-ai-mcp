@@ -1,0 +1,40 @@
+template: ../../templates/flat-single-action.yaml
+name: raised-step-fall-rescue-20
+tags: [regression, exclusive]
+description: A native TNT fall approaches a one-high step over lower support. Protect the actual landing, recover its water and walk to the raised destination.
+world:
+  gamerules: { naturalRegeneration: false, fallDamage: true }
+setup:
+  - "tick rate 20"
+reset:
+  - "tick rate 20"
+  - "fill -14 -60 -13 18 -12 13 air"
+geometry:
+  - fill: { block: stone, from: [-14, -61, -13], to: [18, -61, 13] }
+  - setblock: { block: glass, at: [0, -20, 0] }
+  - setblock: { block: glass, at: [-3, -20, 0] }
+  - fill: { block: obsidian, from: [8, -60, -3], to: [14, -60, 3] }
+players:
+  - name: Actor
+    pos: [0.23, -19, 0.5]
+    op: true
+    equipment: { head: diamond_helmet, chest: diamond_chestplate, legs: diamond_leggings, feet: diamond_boots, mainhand: water_bucket }
+tick: []
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/raised-step-fall-rescue.ts]
+params:
+  summon: [-2.77, -19, 0.5]
+  step: [8, -60, 0]
+  respawn: [1, -60, 4]
+  destination: { x: 11, y: -59, z: 0, range: 0, dig: false, scaffold: false }
+  # Inherit the existing sidewall observation allowance; qualification measures this new geometry.
+  observeTicks: 120
+goal:
+  kind: all
+  timeout: 10
+  goals:
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

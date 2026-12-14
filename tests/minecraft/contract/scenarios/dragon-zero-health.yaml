@@ -1,0 +1,14 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-dragon-zero-health
+tags: [contract]
+description: Observe zero health on the same tracked dragon before its removal.
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/bot-contract.ts, --without-runtime] }
+params: { check: dragon-zero-health }
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - difficulty easy
+entities: [{ type: ender_dragon, pos: [0.5, -60, 3.5], nbt: '{NoAI:1b,NoGravity:1b}' }]
+players: [{ name: Actor, pos: [0.5, -60, 0.5], op: true }]
+goal: { kind: all, timeout: 90, goals: [{ kind: completion, who: Actor }] }

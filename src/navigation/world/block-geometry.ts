@@ -396,10 +396,27 @@ export function isDryAir(block: BlockObservation): boolean {
  * layer is walked on at floor level), safe support below. Unloaded cells are never dry ground.
  */
 export function standsOnDryGround(read: WorldView["blockAt"], feet: BlockPosition): boolean {
+  return standsOnDryGroundWith(read, feet, { doors: false });
+}
+
+/**
+ * `standsOnDryGround` for a destination handed to the route: a closed door or fence gate in the feet or head cell counts
+ * as passable, because the route opens it (`catalogue.ts` settles an openable cell when `policy.allowDoors`, the default).
+ * Iron doors and trapdoors are not openable (`mineflayer/world.ts`), so they stay solid. A cell that can only be entered
+ * by opening a door has no openable support: the door's upper half stands on its lower half, which opening takes away.
+ */
+export function standsOnDryGroundThroughDoors(read: WorldView["blockAt"], feet: BlockPosition): boolean {
+  return standsOnDryGroundWith(read, feet, { doors: true });
+}
+
+function standsOnDryGroundWith(read: WorldView["blockAt"], feet: BlockPosition, { doors }: { readonly doors: boolean }): boolean {
   const body = read(feet.x, feet.y, feet.z);
   const head = read(feet.x, feet.y + 1, feet.z);
-  return isPassable(body) && isDry(body) && isHeadPassable(head) && isDry(head) &&
-    isSafeSupport(read(feet.x, feet.y - 1, feet.z));
+  const support = read(feet.x, feet.y - 1, feet.z);
+  const opens = (block: BlockObservation) => doors && block.kind === "loaded" && block.traits.openable;
+  if ((opens(body) || opens(head)) && support.kind === "loaded" && support.traits.openable) return false;
+  return (isPassable(body) || opens(body)) && isDry(body) && (isHeadPassable(head) || opens(head)) && isDry(head) &&
+    isSafeSupport(support);
 }
 
 export function isFalling(block: BlockObservation): boolean {

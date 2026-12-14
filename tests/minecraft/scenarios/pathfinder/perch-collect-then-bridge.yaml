@@ -1,0 +1,59 @@
+template: ../../templates/flat-single-action.yaml
+
+name: perch-collect-then-bridge
+tags: [regression]
+description: >-
+  A bot with an empty inventory on a three-plank bridge twenty blocks over grass, a ledge across a five-block gap and
+  a wall of three planks beside it. Three navigates and the pinned escape fail, the refusal names the planks in reach
+  of collect_block, the bot collects them without the bridge under it, and the next navigate bridges to the ledge.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+
+reset:
+  - "fill -8 -60 -8 14 -32 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [14, -61, 8] }
+  # The bridge the bot stands on, twenty blocks of air under it.
+  - fill: { block: oak_planks, from: [-2, -40, 0], to: [0, -40, 0] }
+  # The wall beside it rests on barrier (which drops nothing); the second barrier row keeps the wall's drops up there.
+  - fill: { block: barrier, from: [-3, -40, 1], to: [0, -40, 2] }
+  - fill: { block: oak_planks, from: [-2, -39, 1], to: [0, -39, 1] }
+  # A lip past the east end, two high so no jump tops it and no walkway is added: the east plank's drop slid off there
+  # (3 of 16 traced runs, 2026-12-05).
+  - fill: { block: barrier, from: [1, -39, 1], to: [1, -38, 2] }
+  # The ledge across a five-block gap (x 1..5), wider than any jump.
+  - fill: { block: stone, from: [6, -40, -1], to: [8, -40, 1] }
+
+players:
+  - name: PerchBot
+    pos: [0.5, -39, 0.5]
+    op: true # the driver reads the body and the bridge cell from the server.
+
+tick:
+  - "gamemode spectator @a[name=!PerchBot,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/perch-collect-then-bridge.ts]
+
+params:
+  pinnedWindowMs: 2000 # wall: the existing pinned watch measures stationary real time; the driver waits server ticks.
+  waitServerTicks: 70
+  target: [7, -39, 0]
+  block: oak_planks
+  count: 3
+  pinnedErrorContains: "No block carried to build with. In reach for collect_block: 3 oak_planks (nearest "
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: reach, who: PerchBot, pos: [7.5, -39, 0.5], radius: 1.0 }
+    - { kind: health, who: PerchBot, health: 20 }
+    - { kind: completion, who: PerchBot }

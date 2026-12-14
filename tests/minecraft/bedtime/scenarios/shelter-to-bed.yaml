@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-shelter-to-bed
+tags: [regression, exclusive]
+description: A chosen bedtime sleep waits for the active night shelter to climb out.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, bedtime/driver.ts, --without-runtime]
+params:
+  mode: shelter
+setup:
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 12099
+geometry:
+  - fill: { block: bedrock, from: [-6, -64, -6], to: [6, -64, 6] }
+  - fill: { block: dirt, from: [-3, -63, -3], to: [3, -60, 3] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+      - { item: dirt, count: 4 }
+goal:
+  kind: all
+  timeout: 180
+  # Longest still span 342 ticks (3 runs at 20 tps, 3 at 10 tps): 2 x 342 rounded up to 20.
+  stillTicks: 700
+  goals:
+    - { kind: completion, who: Actor }

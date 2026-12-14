@@ -8,8 +8,9 @@ import { observation } from "../../../test-support/navigation.js";
 import type { CombatLoadout } from "../../weapons/equipment.js";
 import type { EndermanFight } from "./enderman.js";
 import { FightMovement } from "./movement.js";
-import { runMeleeTurn } from "./melee-turn.js";
+import { prepareMeleeStance, runMeleeTurn } from "./melee-turn.js";
 import type { FightScene } from "./scene.js";
+import { assertWaitEnds } from "./stopped-physics-fixtures.test.js";
 import { FightWeapons } from "./weapons.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { serverPacedWallMs } from "../../../world/world-age.js";
@@ -17,21 +18,27 @@ import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import { CombatTactics } from "../../control/combat/tactics.js";
 import { CreeperClearance } from "../../perception/combat/creepers.js";
 import { runFightTurn } from "./turn.js";
+import type { CombatPolicy } from "../../policy/combat/contract.js";
+import type { CoverFight } from "./cover.js";
 
 /** Real readiness, guard holds and strikes; only the enclosing fight's lifecycle is controlled here. */
-function pacedMelee(rate: number) {
+function pacedMelee(rate: number, options: { ranged?: boolean; pursue?: boolean; target?: string; combat?: Partial<CombatPolicy> } = {}) {
   const harness = createFakeBot({
     clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
     slots: { 36: { name: "iron_sword" }, 37: { name: "iron_axe" } },
-    entities: { 7: { name: "zombie", position: new Vec3(0.5, 64, 2.5) } },
+    carried: options.ranged ? { bow: 1, arrow: 1 } : {},
+    entities: { 7: { name: options.target ?? "zombie", position: new Vec3(0.5, 64, 2.5) } },
   });
   const { bot } = harness;
   const stop = new AbortController();
   const lifecycle = { dead: false, cover: false };
   const scene = {
-    bot, target: bot.entities[7]!, targetId: 7, movement: "hold", holdsGround: false,
-    position: { plan: null }, policy: DEFAULT_SURVIVAL_POLICY, signal: stop.signal,
-    perception: { read: () => [], attackerIds: new Set<number>() },
+    bot, target: bot.entities[7]!, requestedTarget: bot.entities[7]!, targetId: 7,
+    movement: options.pursue ? "pursue" : "hold", holdsGround: false,
+    position: { plan: null }, policy: { ...DEFAULT_SURVIVAL_POLICY,
+      combat: { ...DEFAULT_SURVIVAL_POLICY.combat, ...options.combat } }, signal: stop.signal,
+    perception: { read: () => [], attackerIds: new Set<number>(), resolvedIds: new Set<number>() },
+    navigation: { world: { blockAt: liveBlockReader(bot) } },
     footingRecovery: { needed: false }, dead: new Set<number>(), attacks: 0, elapsedTicks: 0,
     stylesUsed: new Set(), weaponsUsed: new Set(), settled: () => lifecycle.dead,
     reportDecision: () => {}, result: (kind: string) => ({ kind }),
@@ -44,6 +51,62 @@ function pacedMelee(rate: number) {
   return { ...harness, stop, lifecycle, scene, weapons, loadout,
     turn: () => runMeleeTurn(scene, weapons, {} as FightMovement, roof, loadout) };
 }
+
+for (const rate of [20, 10]) test(`a preferred firing line answers the next contact with a full melee hit at ${rate} tps`, async () => {
+  const f = pacedMelee(rate, { ranged: true, pursue: true, combat: { prefer_ranged: true } });
+  using _timers = f.clock.install();
+  using _pace = serverTickPace(f.bot);
+  await f.clock.advance(4_000);
+  f.scene.target.position.z = 4.5;
+  assert.equal(f.weapons.currentLoadout().kind, "bow");
+  f.scene.target.position.z = 2.5;
+  const loadout = f.weapons.currentLoadout();
+  assert.equal(loadout.kind, "melee");
+  if (loadout.kind !== "melee") throw new Error("contact must select melee");
+  const added = listenersAddedSince(f.bot);
+  const healthKey = f.bot.registry.entitiesByName.zombie!.metadataKeys!.indexOf("health");
+  const started = f.server.gameTime;
+  const roof = { state: { kind: "idle" } } as unknown as EndermanFight;
+  await f.clock.settle(runMeleeTurn(f.scene, f.weapons, {} as FightMovement, roof, loadout), 5_000);
+  assert.equal(f.bot.entities[7]!.metadata[healthKey], 14);
+  assert.equal(f.server.gameTime - started, 13);
+  assert.equal(added("physicsTick"), 0);
+  await f.clock.advance(10_000);
+  assert.equal(f.clock.pendingGlobalTimers(), 0);
+});
+
+test("a bow excluded for an enderman cannot admit a turn when melee and shield are forbidden", async () => {
+  const f = pacedMelee(20, { ranged: true, target: "enderman", combat: { melee: false, shield: false, prefer_ranged: true } });
+  using _timers = f.clock.install();
+  const roof = { refresh: () => {}, maintain: async () => ({ kind: "outcome", outcome: { kind: "target_lost" } }) } as unknown as EndermanFight;
+  const outcome = await f.clock.settle(runFightTurn(f.scene, f.weapons, {} as FightMovement,
+    {} as CoverFight, roof, { kind: "act" }), 500);
+  assert.equal(outcome?.kind, "capability_blocked");
+  await f.clock.advance(10_000);
+  assert.equal(f.clock.pendingGlobalTimers(), 0);
+});
+
+for (const rate of [20, 10]) test(`a preferred ranged quarry never displaces a closer contact defender at ${rate} tps`, async () => {
+  const f = pacedMelee(rate, { ranged: true, pursue: true, combat: { prefer_ranged: true } });
+  using _timers = f.clock.install();
+  using _pace = serverTickPace(f.bot);
+  await f.clock.advance(4_000);
+  f.scene.target.position.z = 4.5;
+  assert.equal(f.weapons.currentLoadout().kind, "bow");
+  const defender = f.entities.spawn({ id: 8, name: "zombie", position: new Vec3(1.5, 64, 0.5) });
+  const healthKey = f.bot.registry.entitiesByName.zombie!.metadataKeys!.indexOf("health");
+  const locomotion = { positionEffect: async () => ({ kind: "completed", value: { kind: "ready" } }) } as unknown as FightMovement;
+  const roof = { state: { kind: "idle" }, refresh: () => {}, maintain: async () => ({ kind: "ready" }) } as unknown as EndermanFight;
+  const added = listenersAddedSince(f.bot);
+  const started = f.server.gameTime;
+  assert.equal(await f.clock.settle(runFightTurn(f.scene, f.weapons, locomotion, {} as CoverFight, roof, { kind: "act" }), 5_000), null);
+  assert.equal(defender.metadata[healthKey], 14);
+  assert.equal(f.scene.target.metadata[healthKey], 20, "the distant quarry waits for contact defence");
+  assert.equal(f.server.gameTime - started, 13);
+  assert.equal(added("physicsTick"), 0);
+  await f.clock.advance(10_000);
+  assert.equal(f.clock.pendingGlobalTimers(), 0);
+});
 
 for (const rate of [20, 10]) test(`every melee turn deals full sword damage at ${rate} tps; on-time hit times stay unchanged`, async () => {
   const fixture = pacedMelee(rate);
@@ -194,6 +257,7 @@ function guardedTurn(options: {
   };
   if (options.secondAttacker) entities[8] = { name: "zombie", position: new Vec3(0.5, 64, 2.5) };
   const harness = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }),
     position: new Vec3(0.5, 64, 0.5),
     cells: options.cells,
     entities,
@@ -233,9 +297,19 @@ function guardedTurn(options: {
     kind: "melee", weapon: itemOf(bot.registry, "diamond_sword"),
     shield: options.shield === false ? null : itemOf(bot.registry, "shield"), cooldownTicks: 10,
   };
-  return { scene, approaches, attacks, locomotion, world: harness.world,
+  return { scene, approaches, attacks, locomotion, world: harness.world, clock: harness.clock,
     turn: () => harness.clock.settle(runMeleeTurn(scene, weapons, locomotion, roof, loadout), 500) };
 }
+
+test("a melee stance wait ends when physics stops", async () => {
+  const fixture = guardedTurn({ cells: { "0,63,-2": "lava" } });
+  using _timers = fixture.clock.install();
+  const roof = { state: { kind: "idle" } } as unknown as EndermanFight;
+  // The first call remembers the stance as refused; the second would not wait.
+  assert.equal(await assertWaitEnds(fixture.scene.bot, fixture.clock,
+    () => prepareMeleeStance(fixture.scene, fixture.locomotion, roof, false, false),
+    { before: () => { fixture.scene.refusedStance = null; } }), null);
+});
 
 for (const secondAttacker of [false, true]) {
   test(secondAttacker ? "a second attacker's push toward lava routes to a stance first" : "an imminent hit beside lava routes to a stance first", async () => {

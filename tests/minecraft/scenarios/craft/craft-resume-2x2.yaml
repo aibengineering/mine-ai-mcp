@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-resume-2x2
+tags: [regression]
+description: >-
+  A zombie three blocks away makes the hostile reflex claim the body while a 2x2 craft of eight oak planks holds one log in the
+  grid and one on the cursor. The old call is released during the fight and writes nothing; the server returns both logs at the
+  close, the resumed request waits for that, plans with them and ends with exactly eight planks.
+world:
+  difficulty: normal
+  time: midnight # a zombie with no helmet burns in daylight
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: oak_log, count: 2 }
+      - { item: iron_sword, count: 1 }
+    op: true # the contact is summoned by command
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime-edges.ts]
+params: { mode: resume-2x2 }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: oak_planks, count: 8 }
+    - { kind: survive, who: Actor, seconds: 1 }

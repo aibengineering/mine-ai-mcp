@@ -29,7 +29,7 @@ import { senseHostile } from "./hostile-sense.js";
 import { ThreatChains } from "../state/threat-chains.js";
 import { RequestStalls } from "../state/request-stall.js";
 import { CoverObligations } from "../state/cover-obligation.js";
-import { describeResponse, responseContinuation, responseFailure } from "../control/combat/settlement.js";
+import { describeResponse, encounterReceipt, responseContinuation, responseFailure } from "../control/combat/settlement.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
 import { swingReadiness } from "../weapons/swing-readiness.js";
 import { serverPacedWallMs, waitForServerTicks } from "../../world/world-age.js";
@@ -820,5 +820,49 @@ for (const rate of [20, 10]) test(`a second fight whose journey is cancelled at 
   const second = await fixture.respond();
   assert.deepEqual([fixture.bot.time.age - startAge, fightResult(second), second.released, second.stall], [FIGHT_CEILING_TICKS, "died", undefined, null]);
   assert.equal(fixture.counted(), undefined);
+  fixture.assertNoListenersLeft();
+});
+
+// A response's evidence names the policy revision it was admitted under, whatever it settles as; the next response names the revision then current (plan 2026-11-08-p4-06d 2d0).
+// The stance change that cancels a live response runs through the policy watcher in hostile.test.ts (a reflex-owned fight).
+const ENDINGS = [
+  { name: "completed", kind: "completed" },
+  { name: "failed", kind: "failed" },
+  { name: "cancelled", kind: "cancelled" },
+  { name: "death", kind: "bot_died" },
+  { name: "navigation_bump", kind: "completed" },
+] as const;
+for (const rate of [20, 10]) for (const ending of ENDINGS) test(`a fight keeps the policy revision it was admitted under when it ends ${ending.name} (${rate} tps)`, async () => {
+  await using fixture = journeyFixture(rate);
+  await fixture.started();
+  const admitted = fixture.scene.policy.snapshot().revision;
+  const abort = new AbortController();
+  const calls = { engage: 0 };
+  const edit = (changes: Record<string, unknown>) => fixture.scene.policy.edit({ operation: "set",
+    expected_revision: fixture.scene.policy.snapshot().revision, changes, lifetime: { kind: "session" }, reason: `Exercise ${ending.name}` });
+  fixture.engage.run = async (targetId) => {
+    calls.engage += 1;
+    if (ending.name === "failed") throw new Error("engage failed");
+    if (ending.name === "cancelled") { abort.abort(new Error("stop")); return killed(targetId); }
+    if (ending.name === "death") fixture.combat.setHealth(0);
+    if (ending.name === "navigation_bump") await edit({ navigation: { hostile_avoidance_multiplier: 2 } });
+    return killed(targetId);
+  };
+  const settlement = await fixture.respond(fixture.directive(), abort.signal);
+  assert.equal(settlement.kind, ending.kind, `${ending.name}: the settlement kind`);
+  assert.equal(settlement.evidence.policyRevision, admitted, `${ending.name}: the evidence names the admitted revision`);
+  assert.equal(encounterReceipt(settlement).policyRevision, admitted, `${ending.name}: the receipt carries the admitted revision`);
+  fixture.assertNoListenersLeft();
+  // T6: past the old deadline the settled response fires nothing: no engage, no listener.
+  const engaged = calls.engage;
+  await fixture.clock.advance(2 * FIGHT_CEILING_TICKS * 1_000 / rate, 1_000);
+  assert.equal(calls.engage, engaged, `${ending.name}: nothing fires after the old deadline`);
+  fixture.assertNoListenersLeft();
+  const changed = fixture.scene.policy.snapshot().revision;
+  assert.equal(changed !== admitted, ending.name === "navigation_bump", `${ending.name}: only this test's edit moves the revision`);
+  if (ending.name !== "navigation_bump") return;
+  fixture.engage.run = async (targetId) => killed(targetId);
+  const next = await fixture.respond();
+  assert.equal(next.evidence.policyRevision, changed, `${ending.name}: the next response records the revision then current`);
   fixture.assertNoListenersLeft();
 });

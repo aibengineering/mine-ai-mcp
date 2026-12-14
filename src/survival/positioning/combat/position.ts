@@ -576,7 +576,7 @@ export class CombatPosition {
         goal: exactBlockGoal(cell),
         signal,
         stopSignal,
-        stepField: null,
+        stepField: null, darkCost: false,
         searchLimits: { maximumRadius: Math.max(4, Math.ceil(cell.distanceTo(this.bot.entity.position)) + 2) },
       });
       // A hit can arrive as navigation releases its successful route. Finish
@@ -620,7 +620,7 @@ export class CombatPosition {
         goal,
         signal,
         stopSignal,
-        stepField: null,
+        stepField: null, darkCost: false,
         searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
       });
       signal.throwIfAborted();

@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import { plugin as toolPlugin, type Tool } from "mineflayer-tool";
+import { collisionShapesAt } from "./world/block-offset.js";
 import { observeDamageRegistry } from "./world/damage-registry.js";
 import { installNativeDigClock } from "./navigation/index.js";
 
@@ -28,6 +29,7 @@ export const BOT_PHYSICS_OPTIONS = { maxCatchupTicks: 1 } as const;
 export function loadBotPlugins(bot: Bot): void {
   observeDamageRegistry(bot);
   installNativeDigClock(bot);
+  bot.collisionShapesAt = collisionShapesAt(bot);
   if (!botTool(bot)) bot.loadPlugin(toolPlugin);
 }
 

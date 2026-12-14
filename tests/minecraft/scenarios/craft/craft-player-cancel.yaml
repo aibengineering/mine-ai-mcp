@@ -1,0 +1,28 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-player-cancel
+tags: [regression]
+description: >-
+  A foreground cancel arrives while the 2x2 craft of oak planks holds logs on the cursor. The same player window object must
+  not give the old call its permission back: no click after the end, and the next 2x2 craft works.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: oak_log, count: 3 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: player-cancel }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: oak_planks, count: 4 }

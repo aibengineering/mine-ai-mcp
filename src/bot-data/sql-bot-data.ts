@@ -88,6 +88,7 @@ export class SqlBotData {
         validateExistingMetadata(database, metadata);
         migrateEventReadState(database);
         migrateBotStatus(database);
+        addColumnWhenMissing(database, "frontier_chunk_materials", "sky", "TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'))");
         migrateActionResponses(database);
         database.exec(BOT_DATA_SCHEMA);
         installAndValidateMetadata(database, metadata);
@@ -301,10 +302,21 @@ function migrateBotStatus(database: DatabaseSync): void {
 }
 
 function dropWhenMissingColumn(database: DatabaseSync, table: string, column: string): void {
+  if (tableMissingColumn(database, table, column)) database.exec(`DROP TABLE ${table}`);
+}
+
+/**
+ * Adds a column an older database lacks, keeping every row: the column is nullable with no default, so the rows read NULL
+ * ("not known") until the runtime writes them again. A fresh database has no such table yet: the schema script creates it.
+ */
+function addColumnWhenMissing(database: DatabaseSync, table: string, column: string, definition: string): void {
+  if (tableMissingColumn(database, table, column)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/** Whether the table exists and lacks the column. */
+function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {
   const columns = database.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[];
-  if (columns.length > 0 && !columns.some((existing) => existing.name === column)) {
-    database.exec(`DROP TABLE ${table}`);
-  }
+  return columns.length > 0 && !columns.some((existing) => existing.name === column);
 }
 
 function resolveSqlBotDataLocation(storage: BotDataStorage, identity: BotDataIdentity): SqlBotDataLocation {

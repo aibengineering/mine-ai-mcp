@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
 import { arenaPoint } from "../arena/params.ts";
+import { attributeBaseSetCommand } from "../contract/checks/attribute-keys.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { isBurning, isInLava } from "../../../src/survival/perception/body.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
@@ -13,7 +14,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const count = (name: string) => bot.inventory.items().filter(item => item.name === name).reduce((total, item) => total + item.count, 0);
   if (waterBucket && (count("water_bucket") !== 1 || count("bucket") !== 0))
     return { status: "failed", detail: "Expected one full water bucket and no empty bucket." };
-  bot.chat("/attribute @s minecraft:max_health base set 8");
+  bot.chat(`/${attributeBaseSetCommand("max_health", 8)}`);
   await context.waitForTicks(10);
   bot.chat(`/tp @s ${contact.join(" ")}`);
   let touched = false;

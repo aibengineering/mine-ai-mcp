@@ -50,6 +50,8 @@ interface ReachInput {
   readonly exposed: () => boolean;
   readonly shotInWindow: boolean;
   readonly policy: ReachPolicy;
+  /** Set when this threat hurts only by reaching the bot (it explodes by itself, from the combat data): its game-data follow range, or null when the data has none. Absent: no such claim. */
+  readonly contact?: { readonly followRange: number | null };
 }
 
 /** Judge the threat's own displacement; a constant gap can still mean pursuit. */
@@ -66,15 +68,24 @@ function threatAdvancing(input: ReachInput): boolean | null {
   return advance > EVADE_ADVANCE_TOLERANCE;
 }
 
-/** The first supported reason this threat cannot reach now, without assuming a species' follow range. */
+/** The first supported reason this threat cannot reach now; a follow range counts only when the caller read it from the game data (`contact`, `disengagedRange`). */
 function reachBasis(input: ReachInput, advancing: boolean | null): ReachBasis | null {
   if (input.dead) return "dead";
   if (input.distance >= input.policy.evade_safe_range) return "range";
-  if (!input.observed || input.threat.attack === "unmodelled" || advancing !== false) return null;
+  // A threat that hurts only by reaching the bot (`contact`) is judged by distance like a melee one although cover says nothing of it.
+  const unmodelled = input.threat.attack === "unmodelled" && input.contact === undefined;
+  if (!input.observed || unmodelled || advancing !== false) return null;
   if (coverHolds({ attack: input.threat.attack, distance: input.distance, policy: input.policy, exposed: input.exposed })) return "cover";
-  if (input.distance >= Math.min(input.policy.evade_clear_range, input.policy.evade_safe_range)
-    && (input.threat.attack === "melee" || !input.shotInWindow)) return "disengaged";
+  if (input.distance >= disengagedRange(input)
+    && (input.threat.attack === "melee" || input.contact !== undefined || !input.shotInWindow)) return "disengaged";
   return null;
+}
+
+/** The distance from which a threat that is not advancing has stopped following: the clear range, raised to the species' own follow range for a contact threat, never above the safe range. */
+function disengagedRange(input: ReachInput): number {
+  const { evade_clear_range: clear, evade_safe_range: safe } = input.policy;
+  const followRange = input.contact?.followRange ?? null;
+  return Math.min(safe, followRange === null ? clear : Math.max(clear, followRange));
 }
 
 /** Cover supports both a reach verdict and a wait only outside its minimum range. */

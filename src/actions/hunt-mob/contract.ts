@@ -5,7 +5,7 @@ import { registryNameSchema } from "../registry-name.js";
 
 export const COLLECT_MOB_DROP = "collect_mob_drop" as const;
 export const COLLECT_MOB_DROP_DESCRIPTION =
-  "Collect an observed inventory gain of one exact drop from loaded mobs of one exact type. Approaches the selected quarry, delegates fighting to the shared combat controller under the current combat policy, then collects observed drops. Arrow collection automatically disables bow use for the entire request, including defensive interruptions, so collected arrows are not spent. Other combat permissions are preserved. This resource objective does not grant weapon, terrain, recovery, or engagement-health permissions. Automatic defensive pursuit preferences do not remove the explicitly requested quarry. Hostile quarry is refused outright unless a shield is carried and permitted, or allow_without_shield is passed to accept unblocked hits; passive quarry is unaffected. Completion requires the requested inventory gain and an observed safe handoff. Results separate collection termination from safe, unsafe, or interrupted handoff, and name observed mobs and item entities, positions, and pickup evidence. Item sightings alone do not identify which mob dropped them; disappearance alone does not prove pickup or destruction. Use set_survival_policy to change combat permissions.";
+  "Collect an observed inventory gain of one exact drop from loaded mobs of one exact type. Approaches the selected quarry, delegates fighting to the shared combat controller under the current combat policy, then collects observed drops. Arrow collection automatically disables bow use for the entire request, including defensive interruptions, so collected arrows are not spent. Other combat permissions are preserved. This resource objective does not grant weapon, terrain, recovery, or engagement-health permissions. Automatic defensive pursuit preferences do not remove the explicitly requested quarry. Hostile quarry is refused outright unless a shield is carried and permitted, or allow_without_shield is passed to accept unblocked hits; passive quarry is unaffected. A species that outmatches the bot (its melee margin under fight_margin, or unknown) is refused before the first step and on each later target unless allow_below_margin is passed. Completion requires the requested inventory gain and an observed safe handoff. Results separate collection termination from safe, unsafe, or interrupted handoff, and name observed mobs and item entities, positions, and pickup evidence. Item sightings alone do not identify which mob dropped them; disappearance alone does not prove pickup or destruction. Use set_survival_policy to change combat permissions.";
 
 export const huntMobInputSchema = z
   .strictObject({
@@ -35,6 +35,9 @@ export const huntMobInputSchema = z
       .describe(
         "Fight a hostile species with no shield. Leave this out and a hostile quarry - skeleton, blaze, creeper, and every other mob in the hostile category, which includes hoglins, phantoms, slimes, magma cubes and ghasts - is refused before the first step unless a shield is carried and the combat policy permits shield use. Passing true is a deliberate choice to take unblocked hits for this request; it is not a fallback to retry with. Passive quarry such as chickens never needs it.",
       ),
+    allow_below_margin: z.boolean().default(false).describe(
+      "Fight a species that outmatches the bot: its melee margin under fight_margin, or unknown. Leave it out and such a hunt is refused before the first step and on each later target. Passing true is a deliberate choice for this request.",
+    ),
   })
   .refine((value) => !value.camp_spawner || value.observe_for_ms > 0, {
     message: "camp_spawner requires a positive observe_for_ms to bound each absence wait.",
@@ -49,6 +52,8 @@ export interface HuntMobRequest {
   readonly campSpawner: boolean;
   /** Consent to fight a hostile species unshielded; meaningless for passive quarry. */
   readonly allowWithoutShield: boolean;
+  /** Consent to fight below the policy's melee margin, or when it is unknown. */
+  readonly allowBelowMargin: boolean;
 }
 
 export function parseHuntMobRequest(input: unknown): HuntMobRequest {
@@ -60,6 +65,7 @@ export function parseHuntMobRequest(input: unknown): HuntMobRequest {
     observeForMs: value.observe_for_ms,
     campSpawner: value.camp_spawner,
     allowWithoutShield: value.allow_without_shield,
+    allowBelowMargin: value.allow_below_margin,
   };
 }
 
@@ -167,6 +173,7 @@ export const huntTerminationSchema = z.enum([
   "spawner_unreachable",
   "targets_unreachable",
   "shield_required",
+  "outmatched",
   "capability_blocked",
   "inventory_full",
   "inventory_changed",
@@ -190,6 +197,12 @@ export const huntMobAnnotations = {
 } satisfies ToolAnnotations;
 
 export const huntMobOutcomes = {
+  outmatched: (mob: string, margin: number, fightMargin: number, weapon: string | null, armor: number) =>
+    `[HUNT_OUTMATCHED] Refused before approaching: a fresh ${mob} leaves a melee margin of ${margin.toFixed(2)}, under fight_margin ${fightMargin}, with ${weapon ?? "bare hands"} and armour ${armor}; a better weapon or armour raises it.`,
+  outmatchedUnknown: (mob: string) =>
+    `[HUNT_OUTMATCHED] Refused before approaching: a ${mob}'s melee damage varies and none has been observed, so the margin is unknown.`,
+  outmatchedLater: (mob: string, margin: number | null, fightMargin: number, carried: number, count: number) =>
+    `[HUNT_OUTMATCHED] Refused to go on: the selected ${mob} leaves a melee margin of ${margin === null ? "unknown" : margin.toFixed(2)}, under fight_margin ${fightMargin}; ${carried} of ${count} carried.`,
   /**
    * A hostile hunt admitted with nothing to block with.
    *

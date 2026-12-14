@@ -6,12 +6,18 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock } from "../test-support/fake-bot/index.js";
+import { Vec3 } from "vec3";
+import { createFakeBot, createFakeClock, flush, listenersAddedSince } from "../test-support/fake-bot/index.js";
+import { flatWorld, onEvent } from "../test-support/navigation.js";
+import { watch } from "../test-support/pending.js";
 import { exactBlockGoal } from "./goals/index.js";
+import { MineflayerBot, mineflayerBotSurface } from "./mineflayer/bot.js";
+import { createMovementCatalogue } from "./movements/catalogue.js";
 import { createMovementPolicy } from "./movements/policy.js";
-import { runNavigation } from "./navigate.js";
-import type { NavigationRequest, Navigator } from "./orchestration/navigator.js";
+import { runNavigation, type NavigateOptions } from "./navigate.js";
+import { createNavigator, type NavigationRequest, type Navigator } from "./orchestration/navigator.js";
 import type { NavigationEvidence, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
+import type { NavigationEvent } from "./telemetry/index.js";
 
 const evidence = (unrestoredPassages: NavigationEvidence["unrestoredPassages"] = []) =>
   ({ unrestoredPassages }) as unknown as NavigationEvidence;
@@ -59,6 +65,55 @@ const whenStopped = (request: NavigationRequest) =>
 
 const request = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 6, y: 63, z: 0 }) };
 
+for (const exit of ["completed", "stopped", "busy", "cancelled"] as const) {
+  test(`navigation releases its deadline when ${exit}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const caller = new AbortController();
+    const { navigator } = fakeNavigator(() => {
+      if (exit === "cancelled") caller.abort(new Error("cancelled"));
+      return exit === "stopped" ? { kind: "stopped", reason: "done", evidence: evidence() } : { kind: "completed", evidence: evidence() };
+    }, exit === "busy" ? "other" : null);
+    const work = runNavigation(navigator, { ...request, timeoutMs: 100, signal: caller.signal });
+    if (exit === "busy" || exit === "cancelled") await assert.rejects(work, /busy|cancelled/);
+    else assert.equal((await work).status, exit);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+    await clock.advance(101);
+    const completed = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+    assert.equal((await runNavigation(completed.navigator, { ...request, timeoutMs: 100 })).status, "completed");
+    const next = await clock.settle(runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 200 }), 200);
+    assert.equal(next.status === "stopped" && next.reason, "TimeoutError");
+  });
+}
+
+for (const rate of [20, 10, "stopped"] as const) {
+  test(`navigation still stops at its wall deadline with server ${rate}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    const h = createFakeBot({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate } });
+    using _timers = clock.install();
+    if (rate === "stopped") h.server.stop();
+    const work = runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 2_000 });
+    const result = await clock.settle(work, 2_000);
+    assert.equal(result.status === "stopped" && result.reason, "TimeoutError");
+    assert.equal(h.bot.time.age, rate === "stopped" ? 24_000 : 24_000 + rate * 2);
+  });
+}
+
+test("the search and confirmed-break observations reach the navigator when the caller gives them, and are absent otherwise", async () => {
+  const searchSettled = () => {};
+  const breakConfirmed = () => {};
+  const given = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(given.navigator, { ...request, onSearchSettled: searchSettled, onBreakConfirmed: breakConfirmed });
+  assert.equal(given.requests[0]?.onSearchSettled, searchSettled);
+  assert.equal(given.requests[0]?.onBreakConfirmed, breakConfirmed);
+
+  // Existing callers say nothing of them: the request carries no key at all, so their results are unchanged.
+  const omitted = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(omitted.navigator, request);
+  assert.equal("onSearchSettled" in omitted.requests[0]!, false);
+  assert.equal("onBreakConfirmed" in omitted.requests[0]!, false);
+});
+
 test("every way a route may stop is composed into the one signal the engine takes, and only the action's is rethrown", async () => {
   // A stop signal's words survive as the reason.
   const stop = new AbortController();
@@ -70,12 +125,6 @@ test("every way a route may stop is composed into the one signal the engine take
     [byStop.status, byStop.status === "stopped" && byStop.reason],
     ["stopped", "the requested quantity is in the inventory"],
   );
-
-  // The wrapper's own patience arms a timeout the engine reads as one.
-  const { navigator: patient } = fakeNavigator(whenStopped);
-  const timedOut = await runNavigation(patient, { ...request, timeoutMs: 5 });
-  assert.equal(timedOut.status, "stopped");
-  if (timedOut.status === "stopped") assert.equal(timedOut.reason, "TimeoutError");
 
   // The action's own cancellation is not a route result: before the run it
   // never starts one, and during the run it is rethrown to the action runner.
@@ -94,12 +143,6 @@ test("every way a route may stop is composed into the one signal the engine take
 });
 
 test("a settled outcome becomes one result: failures in their own words, doorways left open appended, busy refused", async () => {
-  const completed = await runNavigation(
-    fakeNavigator(() => ({ kind: "completed", evidence: evidence() })).navigator,
-    request,
-  );
-  assert.equal(completed.status, "completed");
-
   const failed = await runNavigation(
     fakeNavigator(() => ({
       kind: "failed",
@@ -146,7 +189,6 @@ test("a settled outcome becomes one result: failures in their own words, doorway
     /Navigation cancelled\. Doorway at 1,63,2: still open/,
   );
 
-  await assert.rejects(runNavigation(fakeNavigator(whenStopped, "run-7").navigator, request), /busy with run run-7/);
 });
 
 test("a route ended by a failed break names the block, and only a break is named", async () => {
@@ -219,6 +261,237 @@ test("an escape request reaches the run as an escape, and a plain one does not",
   assert.deepEqual(requests.map((started) => started.escape), [true, undefined]);
 });
 
+test("the public route forwards hurting opt-out and preserves only observed landing and refusal evidence", async () => {
+  const drop = { blocks: 6, damage: 3 };
+  const refusedDrop = { blocks: 37, damage: 34, landing: { x: 1, y: 26, z: 0 }, into: "ground" as const };
+  for (const exit of ["completed", "stopped", "failed", "cancelled"] as const) {
+    const caller = new AbortController();
+    const { navigator, requests } = fakeNavigator(() => {
+      if (exit === "cancelled") caller.abort(new Error("cancel before takeoff"));
+      const observed = { ...evidence(), ...(exit !== "cancelled" && { hurtingDrops: [drop], escapeRelaxed: ["fall_damage"] }) };
+      return exit === "failed" ? { kind: "failed", failure: { kind: "no_path", refusedDrop, health: 18, criticalHealth: 6,
+        search: { visited: 1, generated: 1, computeMs: 0, queued: 0, slices: 1, farthestVisited: 0 },
+        closest: { position: { x: 0, y: 63, z: 0 }, heuristic: 1, routeCost: 0, basis: "best_heuristic_search_node" } }, evidence: observed }
+        : exit === "stopped" ? { kind: "stopped", reason: "stopped after landing", evidence: observed }
+          : { kind: "completed", evidence: observed };
+    });
+    const pending = runNavigation(navigator, { ...request, signal: caller.signal, hurtingDropRetry: false });
+    if (exit === "cancelled") await assert.rejects(pending, /cancel before takeoff/);
+    else {
+      const result = await pending;
+      assert.deepEqual(result.hurtingDrops, [drop], `${exit}: the wrapper lost the confirmed landing`);
+      if (result.status === "stopped") {
+        assert.deepEqual(result.refusedDrop, exit === "failed" ? refusedDrop : undefined);
+        assert.equal(result.health, exit === "failed" ? 18 : undefined);
+        assert.equal(result.criticalHealth, exit === "failed" ? 6 : undefined);
+      }
+    }
+    assert.equal(requests[0]!.hurtingDropRetry, false);
+  }
+  const defaults = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  const plain = await runNavigation(defaults.navigator, request);
+  assert.equal(defaults.requests[0]!.hurtingDropRetry, undefined);
+  assert.equal(plain.hurtingDrops, undefined, "no receipt before takeoff");
+});
+
+/** Exercise the public wrapper and actual navigator on a supported floor. */
+function supportedNavigation(observe?: (event: NavigationEvent, bot: ReturnType<typeof createFakeBot>["bot"]) => void) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot } = createFakeBot({ clock, position: new Vec3(0.5, 63, 0.5), simulatePhysics: true });
+  const world = flatWorld();
+  const port = mineflayerBotSurface(bot);
+  const events: NavigationEvent[] = [];
+  const policies = new Set<ReturnType<typeof createMovementPolicy>>();
+  const catalogue = createMovementCatalogue();
+  const navigator = createNavigator({
+    world, bot: new MineflayerBot(port, world), telemetry: onEvent((event) => {
+      events.push(event);
+      observe?.(event, bot);
+    }),
+    catalogue: { generate: (...args) => { policies.add(args[1].policy); return catalogue.generate(...args); } },
+  });
+  const goal = exactBlockGoal({ x: 2, y: 63, z: 0 });
+  const start = (supportedWalkGuard?: NavigateOptions["supportedWalkGuard"], lifetime?: Pick<NavigateOptions, "signal" | "timeoutMs">) =>
+    runNavigation(navigator, { ...request, ...lifetime, goal, ...(supportedWalkGuard && { supportedWalkGuard }) });
+  const left = listenersAddedSince(bot);
+  return { clock, bot, port, world, navigator, events, policies, start, left };
+}
+
+test("knockback before the guarded preparation look retains admission until landing", async () => {
+  let noteImpulse!: () => void;
+  let knockedBack = false;
+  const impulse = new Promise<void>((resolve) => { noteImpulse = resolve; });
+  const run = supportedNavigation((event, bot) => {
+    if (event.kind !== "step_started" || knockedBack) return;
+    knockedBack = true;
+    bot.entity.position.y = 63.4;
+    bot.entity.onGround = false;
+    bot.physicsEnabled = false;
+    noteImpulse();
+  });
+  using _clock = run.clock.install();
+  const route = run.start(() => null);
+  const stopped = watch(route);
+  await run.clock.settle(impulse, 3_000);
+  await flush();
+  assert.equal(stopped.over, false, "guarded route must retain ownership until the airborne body lands");
+  assert.equal(run.bot.getControlState("forward"), false);
+  await assert.rejects(run.start(), /Navigation is busy/);
+  run.bot.entity.position.y = 63;
+  run.bot.entity.onGround = true;
+  run.bot.physicsEnabled = true;
+  const result = await run.clock.settle(route, 3_000);
+  assert.equal(result.status, "stopped");
+  assert.match(result.reason, /lost supported footing/);
+  assert.equal(run.left("physicsTick"), 0);
+  assert.equal((await run.clock.settle(run.start(), 3_000)).status, "completed");
+  assert.equal(run.world.listenerCount, 0);
+});
+
+test("a guarded route refuses once with the caller's evidence and an ordinary successor reaches the goal", async () => {
+  const run = supportedNavigation();
+  using _clock = run.clock.install();
+  let calls = 0;
+  const observation = "The held shield no longer covers the route.";
+  const refused = await run.clock.settle(run.start(() => { calls++; return observation; }), 3_000);
+  assert.equal(refused.status, "stopped", "the caller's veto must stop the real navigator");
+  assert.equal(refused.routeRefused, true);
+  assert.equal(refused.reason, `route_refused: ${observation}`);
+  assert.equal(calls, 1);
+  const evidence = run.events.filter((event) => event.kind === "route_refused");
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0]?.observation, observation);
+  assert.ok(evidence[0]?.planId);
+  assert.equal(run.bot.entity.position.x, 0.5);
+  assert.equal(run.left("physicsTick"), 0);
+  assert.equal(run.world.listenerCount, 0);
+  assert.ok(run.policies.size > 0);
+  for (const policy of run.policies) {
+    assert.deepEqual([policy.allowDigging, policy.allowPlacing, policy.allowDoors, policy.allowSprinting], [false, false, false, false]);
+    assert.equal(policy.decideMovement?.("step_up", { x: 0, y: 63, z: 0 }, { x: 1, y: 64, z: 0 }).kind, "prohibited");
+  }
+  run.policies.clear();
+  const next = await run.clock.settle(run.start(), 3_000);
+  assert.equal(next.status, "completed");
+  assert.equal(run.bot.entity.position.floored().x, 2);
+  assert.equal(calls, 1);
+  assert.ok(run.policies.size > 0);
+  for (const policy of run.policies)
+    assert.deepEqual([policy.allowDigging, policy.allowPlacing, policy.allowDoors, policy.allowSprinting], [true, true, true, true]);
+  assert.equal(run.left("physicsTick"), 0);
+  assert.equal(run.world.listenerCount, 0);
+});
+
+for (const stop of ["caller abort", "cancelActive", "timeout"] as const) {
+  test(`a guarded route releases before its successor on ${stop}`, async () => {
+    const run = supportedNavigation();
+    using _clock = run.clock.install();
+    const control = new AbortController();
+    let noteForward!: () => void;
+    const forward = new Promise<void>((resolve) => { noteForward = resolve; });
+    const setControlState = run.port.setControlState;
+    run.port.setControlState = (...args) => {
+      setControlState(...args);
+      if (args[0] === "forward" && args[1]) noteForward();
+    };
+    const old = run.start(() => null, stop === "timeout" ? { timeoutMs: 500 } : { signal: control.signal });
+    await run.clock.settle(forward, 3_000);
+    if (stop === "caller abort") {
+      const cause = new Error("caller withdrew");
+      const rejected = assert.rejects(old, (error) => error === cause);
+      control.abort(cause);
+      await run.clock.settle(rejected, 3_000);
+    } else {
+      if (stop === "cancelActive") run.navigator.cancelActive("active route stopped");
+      else run.bot.physicsEnabled = false;
+      const settled = await run.clock.settle(old, 3_000);
+      assert.equal(settled.status, "stopped");
+      assert.equal(settled.reason, stop === "timeout" ? "navigation timeout" : "active route stopped");
+    }
+    assert.equal(run.left("physicsTick"), 0);
+    assert.equal(run.bot.getControlState("forward"), false);
+    run.bot.physicsEnabled = true;
+    assert.equal((await run.clock.settle(run.start(), 3_000)).status, "completed");
+    assert.equal(run.left("physicsTick"), 0);
+    assert.equal(run.world.listenerCount, 0);
+  });
+}
+
+test("an approving guard that transfers control cannot steer or clear its successor's inputs", async () => {
+  const run = supportedNavigation();
+  using _clock = run.clock.install();
+  const reportSupported = () => { run.bot.entity.onGround = true; };
+  run.bot.prependListener("physicsTick", reportSupported);
+  let oldSteering = 0;
+  const look = run.port.look!;
+  run.port.look = (...args) => {
+    oldSteering++;
+    return look(...args);
+  };
+  const stop = run.start(() => {
+    if (run.bot.getControlState("forward")) {
+      run.bot.off("physicsTick", reportSupported);
+      run.navigator.abandonActive("reflex took control");
+      run.bot.setControlState("sneak", true);
+    }
+    return null;
+  });
+  const result = await run.clock.settle(stop, 3_000);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.reason, "reflex took control");
+  assert.equal(oldSteering, 0);
+  assert.equal(run.bot.getControlState("forward"), false);
+  assert.equal(run.bot.getControlState("sneak"), true);
+  run.bot.setControlState("sneak", false);
+  assert.equal((await run.clock.settle(run.start(), 3_000)).status, "completed");
+  assert.equal(run.left("physicsTick"), 0);
+  assert.equal(run.world.listenerCount, 0);
+});
+
+test("abandoning guarded preparation preserves the next route's controls through the late look acknowledgment", async () => {
+  const run = supportedNavigation();
+  using _clock = run.clock.install();
+  let finishOldLook!: () => void;
+  const oldLook = new Promise<void>((resolve) => { finishOldLook = resolve; });
+  let noteLook!: () => void;
+  const started = new Promise<void>((resolve) => { noteLook = resolve; });
+  let noteForward!: () => void;
+  const forward = new Promise<void>((resolve) => { noteForward = resolve; });
+  const lookAt = run.port.lookAt;
+  const setControlState = run.port.setControlState;
+  run.port.lookAt = async (...args) => {
+    run.port.lookAt = lookAt;
+    await lookAt(...args);
+    noteLook();
+    await oldLook;
+  };
+  run.port.setControlState = (...args) => {
+    setControlState(...args);
+    if (args[0] === "forward" && args[1]) noteForward();
+  };
+  const old = run.start(() => null);
+  const stopped = watch(old);
+  try {
+    await run.clock.settle(started, 3_000);
+    run.navigator.abandonActive("death transferred control");
+    const next = run.start();
+    await run.clock.settle(forward, 3_000);
+    await flush();
+    assert.equal(stopped.over, true, "the abandoned route must settle without its old look acknowledgment");
+    const settled = await old;
+    assert.equal(settled.status, "stopped");
+    assert.equal(settled.reason, "death transferred control");
+    finishOldLook();
+    await run.clock.advance(0);
+    assert.equal(run.bot.getControlState("forward"), true);
+    assert.equal((await run.clock.settle(next, 3_000)).status, "completed");
+    assert.equal(run.left("physicsTick"), 0);
+    assert.equal(run.world.listenerCount, 0);
+  } finally {
+    finishOldLook();
+  }
+});
+
 /** A route that takes `legMs` of the installed clock, steps the wall clock by `wallStepMs` in the middle, and completes. */
 async function elapsedAcrossWallStep(legMs: number, wallStepMs: number): Promise<number> {
   const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
@@ -236,14 +509,8 @@ async function elapsedAcrossWallStep(legMs: number, wallStepMs: number): Promise
   return result.elapsedMs;
 }
 
-test("the wall clock steps back 0.8 s during a 3 s route: elapsedMs is 3000", async () => {
-  assert.equal(await elapsedAcrossWallStep(3_000, -800), 3_000);
-});
-
-test("a 200 ms route with a 0.8 s step back reports 200, never negative", async () => {
-  assert.equal(await elapsedAcrossWallStep(200, -800), 200);
-});
-
-test("a 3 s route with a 1.2 s step forward reports 3000", async () => {
-  assert.equal(await elapsedAcrossWallStep(3_000, 1_200), 3_000);
+test("elapsedMs ignores backwards and forwards wall-clock steps on short and long routes", async () => {
+  for (const [legMs, wallStepMs] of [[3_000, -800], [200, -800], [3_000, 1_200]] as const) {
+    assert.equal(await elapsedAcrossWallStep(legMs, wallStepMs), legMs);
+  }
 });

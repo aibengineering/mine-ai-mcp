@@ -36,6 +36,7 @@ export interface FakeClock extends StallClock {
    * Move time on in `stepMs` slices until `promise` settles, then return its value or rethrow its error; reject naming
    * `maxMs` when it is still pending after that much clock. For code under test that waits on this clock while it runs.
    * A clock retired by the test-start cleanup (its test ended with this call still running) never settles it.
+   * `maxMs` is not real time (a slice only yields event-loop turns): it never bounds real I/O such as a file or `fs.watch`; await that promise itself.
    */
   settle<T>(promise: Promise<T>, maxMs: number, stepMs?: number): Promise<T>;
   /** Run `step` once per slice at `stage`, with the slice's length; the returned function removes it. */

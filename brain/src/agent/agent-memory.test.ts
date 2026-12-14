@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { KnownContainer, Position } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -211,9 +214,7 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   assert.match(request, /How you spent the last hour: mining 30 min, farming 12 min, building 4 min\./u);
   // The ones for the activities drawn come first (a random draw here), so the order is not asserted.
   assert.match(request, /Things that could use doing, by what they are for: \n- \(/u);
-  assert.match(request, /- \(crafting\) your stone_pickaxe has 5 uses left/u);
-  assert.match(request, /- \(farming, hunting, cooking\) you carry no food; your hunger is 15\/20/u);
-  assert.match(request, /- \(building\) you have no house of your own yet/u);
+  assert.match(request, /- \(caring\) your stone_pickaxe has 5 uses left/u);
   // A house's materials are for building; each says the work get_items would do for it: logs are cut, stairs crafted.
   assert.match(request, /- \(building\) a house of your own needs [^\n]*20 more oak_log \(cutting wood\)/u);
   assert.match(request, /- \(building\) a house of your own needs [^\n]*spruce_stairs[^\n]*\(crafting\)/u);
@@ -311,9 +312,9 @@ test("an activity the last hour went to for is less likely, by purpose: cutting 
   assert.deepEqual(own.drawn?.[0], "farming");
   const chance = (activity: string) => own.chances?.find((entry) => entry.activity === activity)?.chance ?? NaN;
   assert.ok(Math.abs(chance("building") / chance("farming") - 1 / 1.5) < 1e-9);
-  // Ten available activities: building 1, farming 1.5, mining (hated) 0.3, seven neutral at 1 (woodcutting among them: the
+  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, eight neutral at 1 (woodcutting among them: the
   // logs were cut for building, so they did not count against it).
-  assert.ok(Math.abs(chance("farming") - 1.5 / 9.8) < 1e-9);
+  assert.ok(Math.abs(chance("farming") - 1.5 / 10.8) < 1e-9);
 });
 
 test("only what a skill of the persona can do is drawn, and an animal in sight makes hunting available", async (t) => {
@@ -329,14 +330,14 @@ test("only what a skill of the persona can do is drawn, and an animal in sight m
 
 test("with no house the goal tier is told what a small one takes and which full blocks she carries", async (t) => {
   const runtime = new FakeRuntime();
-  runtime.notBlocks = new Set(["bread"]);
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }, { name: "oak_door", count: 1 }, { name: "bread", count: 3 }] };
+  runtime.notBlocks = new Set(["bread", "wooden_sword", "wooden_pickaxe", "wooden_axe", "red_bed"]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }, { name: "oak_door", count: 1 }, { name: "bread", count: 4 }, { name: "wooden_sword", count: 1, families: ["sword"] }, { name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }, { name: "wooden_axe", count: 1, families: ["axe"] }, { name: "red_bed", count: 1, families: ["bed"] }], foods: [{ name: "bread", count: 4, points: 5, saturation: 6 }] };
   runtime.recipes = { spruce_stairs: { makes: 4, needs: [{ item: "spruce_planks", count: 6 }] } };
   const { planner } = agentFor(t, runtime, { goal: "live well", style: "medieval" });
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
-  assert.match(request, /- \(building\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone\n/u);
+  assert.match(request, /- \(caring\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone; a temporary house from what you carry: \{"skill":"build","structure":"house","size":"small","own":true,"materials":\["dirt"\]\} \(improve_house swaps in your style's blocks later\)\n/u);
 });
 
 test("a temporary own house is a home: the goal tier sees what is temporary and what improving it needs", async (t) => {
@@ -353,4 +354,168 @@ test("a temporary own house is a home: the goal tier sees what is temporary and 
   assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
   assert.match(request, /improving your house needs \d+ more oak_planks/u);
   assert.doesNotMatch(request, /no house of your own/u);
+});
+
+// The home record (plan 2026-12-11-l5-home-record Task 2): its place replaces the learned one, matched by door and dimension.
+const MEDIEVAL = { size: "small" as const, style: "medieval", facing: "north" as const };
+const DOOR_A = { x: 0, y: 64, z: 2 };
+const DOOR_B = { x: 20, y: 64, z: 2 };
+const homeA: HomeRecord = { name: "the small medieval house you built", door: DOOR_A, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
+const placeA: KnownPlace = { name: homeA.name, detail: "door 0 64 2 facing north", own: true, house: homeA.house };
+const placeB: KnownPlace = { name: "the small medieval house you built for Steve", detail: "door 20 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_B, materials: {}, dimension: "overworld" } };
+const homeEntry = (home: HomeRecord): KnownPlace => ({ name: `your home: ${home.name}`, detail: `door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing}`, own: true, home: true, house: home.house });
+const memoryWith = (runtime = new FakeRuntime()) => new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+
+test("the home replaces its own place: one entry named home, the other own house as it was, matched by door", () => {
+  const sameNameB: KnownPlace = { ...placeB, name: homeA.name };
+  const cases: [string, KnownPlace][] = [["two houses with other names", placeB], ["two houses with one name", sameNameB]];
+  for (const [name, other] of cases) {
+    const memory = memoryWith();
+    memory.learnPlace(placeA);
+    memory.learnPlace(other);
+    memory.setHome(homeA);
+    const entries = memory.knownPlaces();
+    assert.deepEqual(entries, [other, homeEntry(homeA)], name);
+    assert.deepEqual(entries.at(-1)?.house?.materials, { wall: "dirt" }, `${name}: the record's materials`);
+  }
+});
+
+test("the home survives eight newer places and stays improvable", () => {
+  const memory = memoryWith();
+  memory.learnPlace(placeA);
+  memory.setHome(homeA);
+  for (let index = 0; index < 8; index++) memory.learnPlace({ name: `hut ${index}`, detail: "somewhere" });
+  assert.deepEqual(memory.knownPlaces().filter((place) => place.home === true), [homeEntry(homeA)]);
+  assert.equal(memory.houseToImprove()?.house?.door.x, DOOR_A.x);
+  assert.equal(memory.houseToImprove()?.home, true);
+});
+
+test("a finished home is no house to improve: the temporary own house is", () => {
+  const memory = memoryWith();
+  const finished: HomeRecord = { ...homeA, house: { ...homeA.house, materials: {} } };
+  const temporary: KnownPlace = { ...placeB, name: "the hut you built", house: { ...MEDIEVAL, door: DOOR_B, materials: { wall: "dirt" }, dimension: "overworld" } };
+  memory.setHome(finished);
+  memory.learnPlace(temporary);
+  assert.deepEqual(memory.houseToImprove(), temporary);
+  assert.equal(memory.hasOwnHome(), true);
+});
+
+test("a learned copy of the home's door is the home's place only in the home's dimension", () => {
+  const memory = memoryWith();
+  const sameDimension: KnownPlace = { name: "the old copy", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: {}, dimension: "minecraft:overworld" } };
+  const nether: KnownPlace = { name: "the nether copy", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: {}, dimension: "the_nether" } };
+  memory.learnPlace(sameDimension);
+  memory.learnPlace(nether);
+  memory.setHome(homeA);
+  assert.deepEqual(memory.knownPlaces(), [nether, homeEntry(homeA)]);
+});
+
+test("a learned temporary copy of a finished home's door is no house to improve", () => {
+  const memory = memoryWith();
+  const temporary: KnownPlace = { name: "the hut you built", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
+  memory.learnPlace(temporary);
+  memory.setHome({ ...homeA, house: { ...homeA.house, materials: {} } });
+  assert.equal(memory.houseToImprove(), null);
+  assert.equal(memory.hasOwnHome(), true);
+});
+
+test("a home note comes back on a restart: recallMemory wires it in", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA }), memoryNote({ kind: "place", place: placeA }), memoryNote({ kind: "place", place: placeB })];
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.home, homeA);
+});
+
+test("the home cut from the places still counts as an own home: no 'no house of your own' line; temporary it is still to improve, finished it is not", async (t) => {
+  for (const [temporary, finished] of [[true, false], [false, true]] as const) {
+    const runtime = new FakeRuntime();
+    runtime.notes = [memoryNote({ kind: "home", home: finished ? { ...homeA, house: { ...homeA.house, materials: {} } } : homeA })];
+    const memory = memoryWith(runtime);
+    await memory.recallMemory();
+    assert.deepEqual(memory.places, [], "no place note is left for the home");
+    assert.equal(memory.hasOwnHome(), true);
+    const { planner } = agentFor(t, runtime, { goal: "live well", style: "medieval" });
+    planner.reply({ objective: "rest a while" });
+    await until(() => planner.requests.length === 1);
+    const request = planner.requests[0]?.[1]?.content ?? "";
+    assert.doesNotMatch(request, /no house of your own/u);
+    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
+    else assert.doesNotMatch(request, /is temporary/u);
+  }
+});
+
+// The home's chests and bed (plan 2026-12-11-l5-home-record Task 4): read at most once per 30 s, kept when a read fails.
+class ThrowingContainers extends FakeRuntime {
+  failing = false;
+  override async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
+    if (this.failing) throw new Error("bot data is busy");
+    return super.knownContainers(owner, near, within, dimension);
+  }
+}
+
+test("the home's chests are read at most once per 30 s, the first read at once", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const memory = memoryWith(runtime);
+  memory.setHome(homeA);
+  const snapshot = { ...runtime.snapshot };
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "the first read at once");
+  await clockTo(clock, 29_999);
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "no read inside 30 s");
+  await clockTo(clock, 30_000);
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 2, "a read again at 30 s");
+  assert.deepEqual(runtime.containerQueries[0], { owner: testPersona().username, dimension: "overworld" });
+  memory.setHome({ ...homeA, name: "the hut you built", door: DOOR_B, house: { ...homeA.house, door: DOOR_B } });
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 3, "a new home read at once, not after the old home's 30 s");
+});
+
+test("the home's entry names its bed and chests once read, keeps the last read when a read fails, and logs one line per failure streak", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new ThrowingContainers();
+  runtime.snapshot = { ...runtime.snapshot, respawn: { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const logs: string[] = [];
+  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.setHome(homeA);
+  const homeDetail = () => memory.knownPlaces().find((place) => place.home === true)?.detail;
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const read = "door 0 64 2 facing north; temporary: wall dirt; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)";
+  assert.equal(homeDetail(), read);
+  runtime.failing = true;
+  await clockTo(clock, 30_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "the last read kept after a failed one");
+  await clockTo(clock, 60_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "still kept after a second failure");
+  assert.equal(logs.filter((line) => line.startsWith("could not read the chests of your home")).length, 1, "one line for the failure streak");
+  runtime.failing = false;
+  await clockTo(clock, 90_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "a read that works again keeps the same detail");
+  assert.equal(logs.filter((line) => line.startsWith("could not read the chests of your home")).length, 1, "no new line after the streak ends");
+});
+
+
+test("a home record of the same house (improve_house, set_home again) keeps its read: bed and chests stay named, and it is not read again inside 30 s", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, respawn: { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const memory = memoryWith(runtime);
+  memory.setHome(homeA);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  memory.setHome({ ...homeA, house: { ...homeA.house, materials: { wall: "dirt", roof: "oak_planks" } } });
+  assert.equal(memory.knownPlaces().find((place) => place.home === true)?.detail, "door 0 64 2 facing north; temporary: wall dirt, roof oak_planks; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)");
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "the same house is not read again inside 30 s");
 });

@@ -44,6 +44,8 @@ export interface FakeCombat {
   swing(entityId: number): void;
   /** A creature dies at once (`/kill`): `entity_status` 3, its removal after the death animation. */
   kill(entityId: number): void;
+  /** Health metadata on the same tracked entity; independent of death/removal (contract `dragon-zero-health`, real 1.21.4). */
+  updateEntityHealth(entityId: number, health: number): void;
   /** `shooterId` (a creature on the client) shoots the bot with an arrow or a small fireball that costs `amount` when it lands: the flight, the `damage_event`, the push, and a fireball's fire. */
   shootBot(projectile: ShotProjectile, shooterId: number, amount: number): void;
   /** The bot's burning: lit by a shot, lava or a fire block, put out by water or a death (`fake-bot-burn.ts`). */
@@ -264,7 +266,17 @@ function createHurts(bot: FakeBot, parts: CombatParts, sender: Sender, knock: Mo
     sender.sendHealth(Math.max(0, bot.health - taken), bot.food);
     return { taken, opened: opens };
   };
-  return { creatureOf, hurtCreature, hurtTheBot, pushBot, die };
+  return { creatureOf, hurtCreature, hurtTheBot, pushBot, die, announceHealth };
+}
+
+/** File the measured health answer without inventing a death or removal packet. */
+function updateEntityHealth(bot: FakeBot, entityId: number, health: number, hurts: Pick<ReturnType<typeof createHurts>, "creatureOf" | "announceHealth">): void {
+  const entity = bot.entities[entityId];
+  if (entity === undefined) throw new Error(`no entity ${entityId} on the bot to update health`);
+  if ((bot.registry.entitiesByName[entity.name!]?.metadataKeys?.indexOf("health") ?? -1) < 0)
+    throw new Error(`entity ${entityId} has no health metadata`);
+  hurts.creatureOf(entity).health = health;
+  hurts.announceHealth(entity, health);
 }
 
 /** Give `bot` the server's answers to a hit and the scene controls of the harness. */
@@ -273,7 +285,7 @@ export function attachFakeCombat(bot: FakeBot, parts: CombatParts): FakeCombat {
   const { swing } = parts;
   attachFakeHeldUse(bot, { server: parts.server, inventory: parts.inventory, entities: parts.entities, ...sender, ticks: () => parts.server.gameTime });
   const knock = attachMobKnockback(bot, sender);
-  const { creatureOf, hurtCreature, hurtTheBot, pushBot, die } = createHurts(bot, parts, sender, knock, sender.beforeBotHurt);
+  const { creatureOf, hurtCreature, hurtTheBot, pushBot, die, announceHealth } = createHurts(bot, parts, sender, knock, sender.beforeBotHurt);
   parts.server.onPacket("client_command", (data) => {
     const { payload, actionId } = data as { payload?: number; actionId?: number };
     const deathAsked = sender.deaths(); // the request is the death's that wrote it
@@ -310,6 +322,7 @@ export function attachFakeCombat(bot: FakeBot, parts: CombatParts): FakeCombat {
   });
 
   return {
+    updateEntityHealth: (entityId, health) => updateEntityHealth(bot, entityId, health, { creatureOf, announceHealth }),
     hurt: (entityId, sourceId, amount) => {
       const entity = bot.entities[entityId];
       if (entity === undefined) throw new Error(`no entity ${entityId} on the bot to hurt`);

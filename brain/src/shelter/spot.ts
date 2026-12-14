@@ -29,10 +29,23 @@ const NEIGHBOURS: readonly (readonly [number, number, Face])[] = [[1, 0, "west"]
 /** Feet heights tried in a column, from the height she stands at. */
 const FEET_OFFSETS = [0, 1, -1, -2];
 
+/** A horizontal direction (one of the four neighbours): the bed pocket opens that way. */
+export interface BedDirection {
+  readonly dx: number;
+  readonly dz: number;
+}
+
+export interface SpotOptions {
+  /** Also dig a one-cell-wide bed pocket beside the hole (2 cells long, 2 high), in a direction the pocket rules pass. */
+  readonly bed?: boolean;
+}
+
 export interface ShelterSpot extends Position {
   /** The ground block beside the roof cell that the roof is placed against, and which face of it. */
   readonly support: Position;
   readonly face: Face;
+  /** The bed pocket's direction, when the search was asked for a bed and this column holds one. */
+  readonly bed?: BedDirection;
   /**
    * Cells of the hole already open, from the top (0 to {@link DEPTH}): a hole dug before, a pit,
    * or a cave notch under a cap; she starts the hole standing on the first solid cell under them ({@link entryOf}).
@@ -47,7 +60,7 @@ export function entryOf(spot: ShelterSpot): Position {
   return { x: spot.x, y: spot.y - spot.dug, z: spot.z };
 }
 
-export type SpotReason = "open_walls" | "open_floor" | "too_hard" | "unknown_cells" | "protected" | "occupied" | "no_support" | "no_room";
+export type SpotReason = "open_walls" | "open_floor" | "too_hard" | "unknown_cells" | "protected" | "occupied" | "no_support" | "no_room" | "no_bed_room";
 export interface SpotSearch {
   /** The cheapest spots first, at most {@link MAX_CANDIDATES}. */
   readonly spots: readonly ShelterSpot[];
@@ -57,11 +70,11 @@ export interface SpotSearch {
 }
 
 /** The box `shelterSpots` needs read around `from`: the search columns, one more for their walls, and the cells under the lowest hole. */
-export function shelterBox(from: Position): { readonly min: Position; readonly max: Position } {
+export function shelterBox(from: Position, options: SpotOptions = {}): { readonly min: Position; readonly max: Position } {
   const x = Math.floor(from.x);
   const y = Math.floor(from.y);
   const z = Math.floor(from.z);
-  const reach = SEARCH_RADIUS + 1;
+  const reach = SEARCH_RADIUS + 1 + (options.bed === true ? 2 : 0);
   return { min: { x: x - reach, y: y - 2 - DEPTH - 1, z: z - reach }, max: { x: x + reach, y: y + 2, z: z + reach } };
 }
 
@@ -92,8 +105,24 @@ interface Column {
 const dugHeights = (column: Column) => Array.from({ length: DEPTH }, (_, index) => column.feet - 1 - index);
 const stateIn = (column: Column, dx: number, y: number, dz: number) => cellState(column.area, column.x + dx, y, column.z + dz);
 const dugStates = (column: Column) => dugHeights(column).map((y) => stateIn(column, 0, y, 0));
-/** The four neighbours of each dug cell as `[state, inside]`: `inside` for the cells she stands and breathes in, which must be solid. */
-const wallStates = (column: Column) => dugHeights(column).flatMap((y, index) => NEIGHBOURS.map(([dx, dz]): readonly [CellState, boolean] => [stateIn(column, dx, y, dz), index > 0]));
+/** A neighbour of a dug cell: its offset, height and state; `inside` for the cells she stands and breathes in (not the top one). */
+interface Wall {
+  readonly dx: number;
+  readonly dz: number;
+  readonly y: number;
+  readonly state: CellState;
+  readonly inside: boolean;
+}
+
+/**
+ * The four neighbours of each dug cell. `skip`: the bed direction whose pocket cells at the inside heights are not walls
+ * of the shaft (the pocket's own rules hold them instead).
+ */
+function wallStates(column: Column, skip?: BedDirection): Wall[] {
+  return dugHeights(column).flatMap((y, index) =>
+    NEIGHBOURS.filter(([dx, dz]) => !(index > 0 && skip !== undefined && dx === skip.dx && dz === skip.dz)).map(([dx, dz]): Wall => ({ dx, dz, y, state: stateIn(column, dx, y, dz), inside: index > 0 })),
+  );
+}
 
 /**
  * The feet height of a column's hole: the first of her height, one up, one down, two down whose feet and head cells are
@@ -117,11 +146,19 @@ function standingCellUnknown(area: BlockArea, x: number, z: number, height: numb
 }
 
 const hasUnknownCell = (column: Column) =>
-  dugStates(column).includes("unknown") || stateIn(column, 0, column.feet - 1 - DEPTH, 0) === "unknown" || wallStates(column).some(([state]) => state === "unknown");
+  dugStates(column).includes("unknown") || stateIn(column, 0, column.feet - 1 - DEPTH, 0) === "unknown" || wallStates(column).some((wall) => wall.state === "unknown");
 
-/** A dug cell that is fluid, a wall of the cells she is in that is not solid, a fluid beside the roof cell (it would flood in once dug). */
-const hasOpenWalls = (column: Column) =>
-  dugStates(column).includes("fluid") || wallStates(column).some(([state, inside]) => (inside ? state !== "solid" : state === "fluid"));
+/**
+ * A dug cell that is fluid, a wall of the cells she is in that is not solid, a fluid beside the roof cell (it would flood
+ * in once dug). `skip`: the bed direction tried, whose two pocket cells in the shaft's wall are not walls of the shaft.
+ */
+function hasOpenWalls(column: Column, skip?: BedDirection): boolean {
+  if (dugStates(column).includes("fluid")) return true;
+  return wallStates(column, skip).some(({ dx, dz, y, state, inside }) => {
+    if (!inside) return state === "fluid";
+    return skip === undefined ? state !== "solid" : !fixedCube(column, dx, y, dz);
+  });
+}
 
 /** The cell under the hole not solid, or an open cell under a solid dug one (a cave inside the hole). */
 function hasOpenFloor(column: Column): boolean {
@@ -132,12 +169,13 @@ function hasOpenFloor(column: Column): boolean {
 }
 
 const dugCount = (column: Column) => dugStates(column).filter((state) => state === "open").length;
+const dugCells = (column: Column): Position[] => dugHeights(column).map((y) => ({ x: column.x, y, z: column.z }));
 
-/** Seconds to break the solid dug cells by hand; Infinity when one cannot be broken. */
-function digSeconds(column: Column): number {
+/** Seconds to break the solid cells of `cells` by hand; Infinity when one cannot be broken. */
+function digSecondsAt(area: BlockArea, cells: readonly Position[]): number {
   let seconds = 0;
-  for (const y of dugHeights(column)) {
-    const kind = kindAt(column.area, column.x, y, column.z);
+  for (const { x, y, z } of cells) {
+    const kind = kindAt(area, x, y, z);
     if (kind === undefined || !kind.solid) continue;
     if (kind.hardness === null) return Number.POSITIVE_INFINITY;
     seconds += (kind.hardness ?? UNREPORTED_HARDNESS) * (kind.harvest === null ? HAND_SECONDS_PER_HARDNESS : WRONG_TOOL_SECONDS_PER_HARDNESS);
@@ -145,15 +183,21 @@ function digSeconds(column: Column): number {
   return seconds;
 }
 
-const isTooHard = (column: Column) => digSeconds(column) > MAX_DIG_SECONDS;
+/** The cells a hole and its bed pocket (none without a bed direction) take to dig: what its dig costs. */
+const digCells = (column: Column, bed?: BedDirection): Position[] => [...dugCells(column), ...pocketOf(column, bed)];
+
+const isTooHard = (column: Column, bed?: BedDirection) => digSecondsAt(column.area, digCells(column, bed)) > MAX_DIG_SECONDS;
 
 const isInArea = ({ min, max }: ProtectedArea, x: number, y: number, z: number) => x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
-const isProtected = (column: Column, areas: readonly ProtectedArea[]) =>
-  [...dugHeights(column), column.feet, column.feet + 1].some((y) => areas.some((area) => isInArea(area, column.x, y, column.z)));
+const isProtected = (column: Column, areas: readonly ProtectedArea[], bed?: BedDirection) =>
+  [...dugHeights(column), column.feet, column.feet + 1].some((y) => areas.some((area) => isInArea(area, column.x, y, column.z))) ||
+  pocketOf(column, bed).some(({ x, y, z }) => areas.some((area) => isInArea(area, x, y, z)));
 
-/** Someone floored into the column between its floor and its head cell. */
-const isOccupied = (column: Column, occupants: readonly Position[]) =>
-  occupants.some((at) => Math.floor(at.x) === column.x && Math.floor(at.z) === column.z && Math.floor(at.y) >= column.feet - DEPTH && Math.floor(at.y) <= column.feet + 1);
+/** Someone floored into the column (the shaft's or a bed pocket's) between the hole's floor and its head cell. */
+const isOccupied = (column: Column, occupants: readonly Position[], bed?: BedDirection) => {
+  const columns = [{ x: column.x, z: column.z }, ...pocketOf(column, bed)];
+  return occupants.some((at) => columns.some((c) => Math.floor(at.x) === c.x && Math.floor(at.z) === c.z) && Math.floor(at.y) >= column.feet - DEPTH && Math.floor(at.y) <= column.feet + 1);
+};
 
 /** The solid neighbour of the roof cell that the roof block is placed against. */
 function supportOf(column: Column): { readonly support: Position; readonly face: Face } | null {
@@ -162,15 +206,64 @@ function supportOf(column: Column): { readonly support: Position; readonly face:
   return found === undefined ? null : { support: { x: column.x + found[0], y: roof, z: column.z + found[1] }, face: found[2] };
 }
 
-/** The first rule the column fails at its chosen height, in the order a model reads the counts (water before caves before hardness...). */
-function failedRule(column: Column, areas: readonly ProtectedArea[], occupants: readonly Position[]): SpotReason | null {
-  if (hasUnknownCell(column)) return "unknown_cells";
-  if (hasOpenWalls(column)) return "open_walls";
+/** The bed pocket's cells in dig order: the near pair (its floor row, then its head row), then the far pair; none without a bed. */
+function pocketOf(column: Column, bed: BedDirection | undefined): Position[] {
+  return bed === undefined ? [] : pocketCellsOf(column.x, column.feet, column.z, bed);
+}
+
+function pocketCellsOf(x: number, feet: number, z: number, bed: BedDirection): Position[] {
+  return [1, 2].flatMap((k) => [feet - DEPTH, feet - DEPTH + 1].map((y) => ({ x: x + k * bed.dx, y, z: z + k * bed.dz })));
+}
+
+/** Whether the block at a column-relative cell falls (absent from an older runtime: not falling). */
+const fallsAt = (column: Column, dx: number, y: number, dz: number) =>
+  kindAt(column.area, column.x + dx, y, column.z + dz)?.falls === true;
+
+/** A solid full cube that does not fall: a wall, a ceiling or a shaft wall the bed rules hold. */
+const fixedCube = (column: Column, dx: number, y: number, dz: number) =>
+  stateIn(column, dx, y, dz) === "solid" && kindAt(column.area, column.x + dx, y, column.z + dz)?.fullCube === true && !fallsAt(column, dx, y, dz);
+
+/**
+ * Whether the bed pocket's walls hold, for each of its two cells: a full solid floor under, a fixed ceiling over the
+ * near pair, the pocket's own cells not falling, fixed walls beside at both heights; and a fixed end wall beyond the far pair at both heights.
+ */
+function pocketFits(column: Column, bed: BedDirection): boolean {
+  const low = column.feet - DEPTH;
+  const rows = [low, low + 1];
+  for (const k of [1, 2]) {
+    const [px, pz] = [k * bed.dx, k * bed.dz];
+    if (stateIn(column, px, low - 1, pz) !== "solid" || kindAt(column.area, column.x + px, low - 1, column.z + pz)?.fullCube !== true) return false;
+    if (!fixedCube(column, px, column.feet - 1, pz)) return false;
+    if (rows.some((y) => fallsAt(column, px, y, pz))) return false;
+    if (!rows.every((y) => [1, -1].every((side) => fixedCube(column, px + side * bed.dz, y, pz + side * bed.dx)))) return false;
+  }
+  return rows.every((y) => fixedCube(column, 3 * bed.dx, y, 3 * bed.dz));
+}
+
+/**
+ * The first rule the column fails in the order a model reads the counts (unknown cells, water and caves, floor,
+ * hardness, protection, occupancy, support). `bed` adds the pocket's cells to the unknown, hardness, protection and
+ * occupancy checks; `wallsOpen` says whether the walls, or the fluid in the hole, make the column open.
+ */
+function columnRule(column: Column, input: SearchInput, bed: BedDirection | undefined, wallsOpen: () => boolean): SpotReason | null {
+  const pocket = pocketOf(column, bed);
+  if (hasUnknownCell(column) || pocket.some(({ x, y, z }) => cellState(input.area, x, y, z) === "unknown")) return "unknown_cells";
+  if (wallsOpen()) return "open_walls";
   if (hasOpenFloor(column)) return "open_floor";
-  if (isTooHard(column)) return "too_hard";
-  if (isProtected(column, areas)) return "protected";
-  if (isOccupied(column, occupants)) return "occupied";
+  if (isTooHard(column, bed)) return "too_hard";
+  if (isProtected(column, input.areas, bed)) return "protected";
+  if (isOccupied(column, input.occupants, bed)) return "occupied";
   return supportOf(column) === null ? "no_support" : null;
+}
+
+/**
+ * The first rule the column fails when its hole is dug with the bed pocket `bed` (none: the hole alone).
+ */
+function failedRule(column: Column, input: SearchInput, bed?: BedDirection): SpotReason | null {
+  const pocket = pocketOf(column, bed);
+  const rule = columnRule(column, input, bed, () => hasOpenWalls(column, bed) || pocket.some(({ x, y, z }) => cellState(input.area, x, y, z) === "fluid"));
+  if (rule !== null) return rule;
+  return bed !== undefined && !pocketFits(column, bed) ? "no_bed_room" : null;
 }
 
 interface SearchInput {
@@ -180,31 +273,63 @@ interface SearchInput {
   readonly occupants: readonly Position[];
 }
 
-/** A spot, or the reason the column at `x z` holds none. */
-function spotOrReason(input: SearchInput, x: number, z: number): ShelterSpot | SpotReason {
+/** The bed directions in the order the search tries them (the same order as the hole's neighbours). */
+const BED_DIRECTIONS: readonly BedDirection[] = NEIGHBOURS.map(([dx, dz]) => ({ dx, dz }));
+
+function spotAt(column: Column, cost: number, bed: BedDirection | undefined): ShelterSpot {
+  const spot = { x: column.x, y: column.feet, z: column.z, ...supportOf(column)!, dug: dugCount(column), cost };
+  return bed === undefined ? spot : { ...spot, bed };
+}
+
+/**
+ * The reason of a column with a bed that no direction passes: the shaft's own rule when the shaft alone fails (the
+ * same {@link columnRule} with no pocket); else a pocket's rule-1 reason (unknown cells, open walls) when one direction
+ * failed on it; else `no_bed_room`.
+ */
+function noBedReason(column: Column, input: SearchInput, reasons: readonly SpotReason[]): SpotReason {
+  const shaft = columnRule(column, input, undefined, () => dugStates(column).includes("fluid"));
+  return shaft ?? reasons.find((reason) => reason === "unknown_cells" || reason === "open_walls") ?? "no_bed_room";
+}
+
+/**
+ * A spot, or the reason the column at `x z` holds none. With `bed`, the first direction (in {@link BED_DIRECTIONS} order)
+ * whose pocket passes makes the spot; when none passes, {@link noBedReason} names the column.
+ */
+function spotOrReason(input: SearchInput, x: number, z: number, bed: boolean): ShelterSpot | SpotReason {
   const { area, from } = input;
   const feet = bestFeetHeight(area, x, z, Math.floor(from.y));
   if (feet === null) return standingCellUnknown(area, x, z, Math.floor(from.y)) ? "unknown_cells" : "no_room";
   const column: Column = { area, x, z, feet };
-  const reason = failedRule(column, input.areas, input.occupants);
-  if (reason !== null) return reason;
   const walk = Math.hypot(x - Math.floor(from.x), z - Math.floor(from.z)) / WALK_BLOCKS_PER_SECOND;
-  return { x, y: feet, z, ...supportOf(column)!, dug: dugCount(column), cost: walk + digSeconds(column) };
+  const reasons: SpotReason[] = [];
+  for (const direction of bed ? BED_DIRECTIONS : [undefined]) {
+    const reason = failedRule(column, input, direction);
+    if (reason === null) return spotAt(column, walk + digSecondsAt(area, digCells(column, direction)), direction);
+    reasons.push(reason);
+  }
+  return bed ? noBedReason(column, input, reasons) : reasons[0]!;
 }
 
 /**
  * The best places within {@link SEARCH_RADIUS} of `from` to dig a hole {@link DEPTH} deep that stays closed, cheapest
  * first (estimated seconds, then distance), and for the columns that do not qualify the first rule each failed.
- * `occupants`: where players and mobs stand, from the status (two bots never share a 1x1 hole).
+ * `occupants`: where players and mobs stand, from the status (two bots never share a 1x1 hole). `options.bed`: a
+ * column only qualifies with a bed pocket beside its hole (`no_bed_room` when none does).
  */
-export function shelterSpots(area: BlockArea, from: Position, areas: readonly ProtectedArea[], occupants: readonly Position[] = []): SpotSearch {
+export function shelterSpots(
+  area: BlockArea,
+  from: Position,
+  areas: readonly ProtectedArea[],
+  occupants: readonly Position[] = [],
+  options: SpotOptions = {},
+): SpotSearch {
   const input: SearchInput = { area, from, areas, occupants };
-  const reasons: Record<SpotReason, number> = { open_walls: 0, open_floor: 0, too_hard: 0, unknown_cells: 0, protected: 0, occupied: 0, no_support: 0, no_room: 0 };
+  const reasons: Record<SpotReason, number> = { open_walls: 0, open_floor: 0, too_hard: 0, unknown_cells: 0, protected: 0, occupied: 0, no_support: 0, no_room: 0, no_bed_room: 0 };
   const spots: ShelterSpot[] = [];
   const [fx, fz] = [Math.floor(from.x), Math.floor(from.z)];
   for (let dx = -SEARCH_RADIUS; dx <= SEARCH_RADIUS; dx += 1) {
     for (let dz = -SEARCH_RADIUS; dz <= SEARCH_RADIUS; dz += 1) {
-      const outcome = spotOrReason(input, fx + dx, fz + dz);
+      const outcome = spotOrReason(input, fx + dx, fz + dz, options.bed === true);
       if (typeof outcome === "string") reasons[outcome] += 1;
       else spots.push(outcome);
     }
@@ -223,15 +348,20 @@ const REASON_WORDS: Readonly<Record<SpotReason, string>> = {
   occupied: "someone in it",
   no_support: "nothing to roof against",
   no_room: "no room to stand",
+  no_bed_room: "no room for a bed beside the hole",
 };
 
-/** The failure text for a search with no spot: how many columns failed for which reason, largest first. */
-export function describeNoSpot(search: SpotSearch): string {
+/**
+ * The failure text for a search with no spot: how many columns failed for which reason, largest first, then the
+ * closing words for the call that digs the shelter (`sleep` when a bed is carried: the night menu hides `dig_shelter`).
+ */
+export function describeNoSpot(search: SpotSearch, call: "dig_shelter" | "sleep" = "dig_shelter"): string {
   const counts = (Object.keys(REASON_WORDS) as SpotReason[])
     .filter((reason) => search.reasons[reason] > 0)
     .sort((a, b) => search.reasons[b] - search.reasons[a])
     .map((reason) => `${search.reasons[reason]} ${REASON_WORDS[reason]}`);
-  return `no ground near here to dig a closed hole in (of ${search.columns} columns up to ${SEARCH_RADIUS} blocks along each axis: ${counts.join(", ")}): go_to another patch of dry, solid ground and dig_shelter there`;
+  const closing = call === "sleep" ? "call sleep there" : "dig_shelter there";
+  return `no ground near here to dig a closed hole in (of ${search.columns} columns up to ${SEARCH_RADIUS} blocks along each axis: ${counts.join(", ")}): go_to another patch of dry, solid ground and ${closing}`;
 }
 
 /**
@@ -275,17 +405,31 @@ export async function underCover(runtime: BotRuntime, at: Position): Promise<boo
 
 /**
  * The cells whose state decides whether the hole stays closed and dry: the {@link DEPTH} dug cells and the four
- * neighbours of each. The flow reads them one by one before walking to the spot (`cellsAt`: a waterlogged block shows
- * only per cell, never in a box's per-name kinds).
+ * neighbours of each, and with a bed the pocket's cells and the neighbours of each. The flow reads them one by one
+ * before walking to the spot (`cellsAt`: a waterlogged block shows only per cell, never in a box's per-name kinds).
  */
-export function spotCells(spot: Position): readonly Position[] {
-  return Array.from({ length: DEPTH }, (_, index) => spot.y - 1 - index).flatMap((y) => [
+export function spotCells(spot: ShelterSpot): readonly Position[] {
+  const hole = Array.from({ length: DEPTH }, (_, index) => spot.y - 1 - index).flatMap((y) => [
     { x: spot.x, y, z: spot.z },
     ...NEIGHBOURS.map(([dx, dz]) => ({ x: spot.x + dx, y, z: spot.z + dz })),
   ]);
+  const pocket = pocketCells(spot).flatMap((cell) => [cell, ...NEIGHBOURS.map(([dx, dz]) => ({ x: cell.x + dx, y: cell.y, z: cell.z + dz }))]);
+  const unique = new Map<string, Position>();
+  for (const cell of [...hole, ...pocket]) unique.set(areaKey(cell.x, cell.y, cell.z), cell);
+  return [...unique.values()];
 }
 
-/** Whether `position` is in the shelter's hole: its column, with her feet in the dug cells. */
+/** The bed pocket's cells in dig order (near pair then far pair, each low then high); none without a bed. */
+export function pocketCells(spot: ShelterSpot): readonly Position[] {
+  return spot.bed === undefined ? [] : pocketCellsOf(spot.x, spot.y, spot.z, spot.bed);
+}
+
+/**
+ * Whether `position` is in the shelter's hole: its column, with her feet in the dug cells; with a bed, also the
+ * pocket's floor row (the cells she lies in, not its head row).
+ */
 export function isInHole(position: Position, spot: ShelterSpot): boolean {
-  return Math.floor(position.x) === spot.x && Math.floor(position.z) === spot.z && Math.floor(position.y) <= spot.y - 1;
+  const [x, y, z] = [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)];
+  if (x === spot.x && z === spot.z && y <= spot.y - 1) return true;
+  return pocketCells(spot).some((cell) => cell.x === x && cell.y === y && cell.z === z && y === spot.y - DEPTH);
 }

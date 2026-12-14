@@ -2,7 +2,7 @@ template: ../../templates/flat-single-action.yaml
 name: contract-held-shooter
 tags:
   - contract
-description: Measure the held skeleton attribute command and stored readback.
+description: Measure both held mobs and paired private directed-scene witnesses.
 client:
   command: bun
   cwd: ../..
@@ -16,12 +16,21 @@ reset: []
 setup:
   - fill -6 -61 -6 6 -61 6 stone
   - fill -6 -60 -6 6 -55 6 air
+  - setblock 0 -61 0 nether_bricks
+  - setblock 1 -61 0 bedrock
+  - setblock 3 -60 3 barrier
+  - setblock 5 -60 3 barrier
+  - setblock 4 -60 2 barrier
+  - setblock 4 -60 4 barrier
   - difficulty easy
   - time set 18000
 entities:
   - type: skeleton
     pos: [0.5, -60, 3.5]
     nbt: '{NoAI:1b,PersistenceRequired:1b}'
+  - type: wither_skeleton
+    pos: [4.5, -60, 3.5]
+    nbt: '{NoAI:0b,PersistenceRequired:1b,Tags:["held_native"]}'
 players:
   - name: Actor
     pos: [0.5, -60, 0.5]

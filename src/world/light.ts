@@ -6,6 +6,7 @@
  */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { placedLightAt, placedLightsOf } from "./placed-lights.js";
 
 type LightLayer = "skyLight" | "blockLight";
 
@@ -33,10 +34,32 @@ export interface CellLight {
 
 const NO_LIGHT: CellLight = { sky: null, block: null };
 
-/** The sky and block light of `cell`: null for a cell with no block (unloaded) and for each layer the client holds no data for. */
+type LightedBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
+
+function readChunkLight(bot: Bot, cell: Vec3, block: LightedBlock): CellLight {
+  const read = (value: unknown, layer: LightLayer) => (typeof value === "number" && sectionHoldsLight(bot, layer, cell) ? value : null);
+  return { sky: read(block.skyLight, "skyLight"), block: read(block.light, "blockLight") };
+}
+
+/** The light of `cell` as the chunk the server sent holds it, no placed light counted: null for a cell with no block (unloaded) and for each layer the client holds no data for. */
+export function chunkLightAt(bot: Bot, cell: Vec3): CellLight {
+  const block = bot.blockAt(cell);
+  return block ? readChunkLight(bot, cell, block) : NO_LIGHT;
+}
+
+/** The block light of a cell: the larger of the chunk's value (null: no data) and the light a torch placed since gives (0: none); no data stays null only when nothing is placed. */
+export function combineBlockLight(chunk: number | null, placed: number): number | null {
+  return placed > (chunk ?? 0) ? placed : chunk;
+}
+
+/**
+ * The sky and block light of `cell`: null for a cell with no block (unloaded) and for each layer the client holds no data for. The block layer counts the
+ * lights placed after the chunk was sent (`placed-lights.ts`: the server sends no light for them); the sky layer is the chunk's.
+ */
 export function lightAt(bot: Bot, cell: Vec3): CellLight {
   const block = bot.blockAt(cell);
   if (!block) return NO_LIGHT;
-  const read = (value: unknown, layer: LightLayer) => (typeof value === "number" && sectionHoldsLight(bot, layer, cell) ? value : null);
-  return { sky: read(block.skyLight, "skyLight"), block: read(block.light, "blockLight") };
+  const chunk = readChunkLight(bot, cell, block);
+  const placed = placedLightAt(placedLightsOf(bot), Math.floor(cell.x), Math.floor(cell.y), Math.floor(cell.z));
+  return placed > 0 ? { sky: chunk.sky, block: combineBlockLight(chunk.block, placed) } : chunk;
 }

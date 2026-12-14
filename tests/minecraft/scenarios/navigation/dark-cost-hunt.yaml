@@ -1,0 +1,62 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-cost-hunt
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 2), day. The tunnel block of dark-cost-day with a cow (NoAI, kept) 66
+  blocks east of the Actor, on the far side of it. The Actor carries an iron sword and asks collect_mob_drop for the
+  cow's beef: the hunt approach is walked by createMovements (src/actions/hunt-mob/hunt-terrain.ts:16, called from hunt-
+  mob.ts:155-158), so after the price it goes round the block and before it through the tunnel. The last metres of the
+  fight (src/survival/responses/fight/movement.ts:188) are not priced and not judged: the way is read from the samples
+  of the approach. Asserted first (S6): the hour, the Actor's cell, the tunnel and stone cells, 30 or more dark tunnel
+  cells, and the cow loaded.
+reset:
+  - "fill -10 -60 -100 100 -57 100 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [0, -60, -10], to: [63, -57, 10] }
+  - fill: { block: air, from: [0, -60, 0], to: [63, -59, 0] }
+entities:
+  - { type: cow, pos: [66.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
+players:
+  - name: Actor
+    pos: [-2.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dark-cost-hunt.ts]
+params:
+  hour: day
+  start: [-3, -60, 0]
+  air: [[0, -60, 0], [32, -60, 0], [32, -59, 0], [63, -60, 0], [66, -60, 0]]
+  solid: [[32, -58, 0], [32, -60, 1], [32, -60, -1], [32, -57, 0], [66, -61, 0]]
+  light:
+    - { at: [32, -60, 0], sky: 0, block: 0 }
+    - { at: [-3, -60, 0], sky: 15, block: 0 }
+    - { at: [30, -60, 12], sky: 15, block: 0 }
+  darkRun: { from: [0, -60, 0], to: [63, -60, 0], atLeast: 30, rule: day }
+  ways:
+    tunnel:
+      - { from: [20, -60, -1], to: [44, -59, 1] }
+    open:
+      - { from: [20, -60, 11], to: [44, -60, 200] }
+      - { from: [20, -60, -200], to: [44, -60, -11] }
+  entities:
+    - { name: cow, at: [66, -60, 0], radius: 2 }
+  # The model's cheapest walk to the first cell within the hunt's contact range (8 blocks: hunt-mob.ts:685) of the cow: the tunnel 244 (it ends inside the tunnel at x 59), the open way 323 (32 % longer, ends at x 64 north of the block's east end); after the price the tunnel is 388.
+  costs:
+    hunt-approach-after-price:
+      before: { tunnel: 244, open: 323 }
+      after: { tunnel: 388, open: 323 }
+  settleTicks: 200
+  legs:
+    - name: hunt-approach-after-price
+      call: { action: collect_mob_drop, input: { mob_name: cow, drop_name: beef } }
+      expect: { way: open, wayBefore: tunnel }
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion, who: Actor }

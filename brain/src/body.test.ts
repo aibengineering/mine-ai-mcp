@@ -145,6 +145,51 @@ test("onAction gets the outcome: a cancelled action says so, a thrown run gives 
   assert.equal(outcomes[1], null);
 });
 
+const NEVER_STARTED: ActOutcome = { status: "cancelled", error: "stopped before it started", code: null, preempted: false };
+
+test("beforeSubmit is asked before each action, and true sends nothing", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined);
+  const asked: string[] = [];
+  const told: (ActOutcome | null)[] = [];
+  body.beforeSubmit = async (tool) => asked.push(tool) > 1;
+  body.onAction = (_tool, _input, _ms, outcome) => told.push(outcome);
+  await body.act("navigate", { x: 1, z: 1 }, "test");
+  assert.deepEqual(await body.act("eat_food", { food_name: "bread" }, "test"), NEVER_STARTED);
+  assert.deepEqual(asked, ["navigate", "eat_food"]);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate"]);
+  assert.deepEqual(told.at(-1), NEVER_STARTED);
+});
+
+test("an abort while beforeSubmit runs sends nothing", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined);
+  const controller = new AbortController();
+  body.beforeSubmit = async () => { controller.abort(); return false; };
+  assert.deepEqual(await body.act("navigate", { x: 1, z: 1 }, "test", { signal: controller.signal }), NEVER_STARTED);
+  assert.deepEqual(runtime.submitted, []);
+});
+
+test("an abort during the reflex wait sends nothing more", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  let tries = 0;
+  runtime.submit = async () => {
+    tries += 1;
+    return { state: "refused", code: "ACTION_BUSY", error: "body owner: hostile_reflex", activeActionId: null, unretrievedActionId: null };
+  };
+  const controller = new AbortController();
+  const acting = new Body(runtime, () => undefined).act("navigate", { x: 1, z: 1 }, "test", { signal: controller.signal });
+  // Half way into the 1 s wait that follows the first refused answer.
+  await clock.advance(500, 1);
+  assert.equal(tries, 1);
+  controller.abort();
+  const outcome = await clock.settle(acting, 5_000);
+  assert.equal(tries, 1, "nothing is sent after the abort");
+  assert.deepEqual(outcome, NEVER_STARTED);
+});
+
 // Plan 2026-10-27-p1-monotonic-clock T7: WSL steps its wall clock; the typing pace and the reflex wait are durations.
 test("a reply's typing wait counts monotonic time: a wall clock step back of 60 s does not stretch it", async (t) => {
   const runtime = new FakeRuntime();

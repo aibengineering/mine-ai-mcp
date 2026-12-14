@@ -15,6 +15,28 @@ test("a survived explosion preserves request reassessment after a completed figh
   assert.equal(responseContinuation(completeResponse({ ...physical, healthAfter: 0 }, new AbortController().signal)).kind, "return");
 });
 
+test("a fight that handed over for health settles as disengaged with no failure, and the interrupted request holds", () => {
+  const { bot } = createFakeBot();
+  const observation = "Health 7.0 is under critical_health 8: the reflex's hide takes over.";
+  const physical: FightResponseResult = {
+    ...encounterBaseline(bot, { kind: "fight", targetId: 7, threats: [] }, 20),
+    response: "fight", killedTargetIds: [], healthAfter: 7,
+    attacks: 2, combatStyles: [], weaponsUsed: [], shieldRaisedSwings: 0, projectileGuards: 0, explosions: 0,
+    result: { kind: "handed_over", targetId: 7, attacks: 2, stylesUsed: [], weaponsUsed: [], shieldRaisedSwings: 0,
+      projectileGuards: 0, explosions: 0, observation },
+  };
+  const settled = completeResponse(physical, new AbortController().signal);
+  const receipt = encounterReceipt(settled);
+  assert.equal(receipt.outcome, "disengaged");
+  assert.equal(receipt.error, observation);
+  assert.equal(responseFailure(settled), null, "no answered fight: the cornered fallback stays open");
+  const continuation = responseContinuation(settled);
+  assert.equal(continuation.kind, "hold");
+  assert.match(continuation.kind === "hold" ? continuation.reason ?? "" : "", /under critical_health 8: the reflex's hide takes over/);
+  assert.equal(responseContinuation(completeResponse({ ...physical, healthAfter: 0 }, new AbortController().signal)).kind,
+    "return", "a death still returns");
+});
+
 /** Contract results from physical responders; no server answer is simulated here. */
 function responseResults(): HostileResponseResult[] {
   const evidence: EncounterEvidence = {
@@ -81,6 +103,19 @@ test("only exhausted evades and unreflected deflections hold a living request; a
     assert.equal(responseContinuation(completeResponse(physical, AbortSignal.abort("Cancelled"))).kind,
       "return", `${label} after cancellation`);
   }
+});
+
+test("a refused stance is remembered under its premise", () => {
+  const original = responseResults()[7]!;
+  if (original.response !== "fight" || original.result.kind !== "unreachable") throw new Error("expected unreachable fight fixture");
+  const observation = "No supported melee stance: no path found.";
+  const physical = { ...original, result: { ...original.result, premise: "no_melee_stance" as const, observation } };
+  const settlement = completeResponse(physical, new AbortController().signal);
+  assert.equal(settlement.kind, "completed");
+  assert.deepEqual(responseFailure(settlement), { kind: "no_melee_stance", why: observation });
+  const receipt = encounterReceipt(settlement);
+  assert.equal(receipt.outcome, "target_unreachable");
+  assert.equal(receipt.error, observation);
 });
 
 test("a chain's successful last response resumes with a receipt naming the whole chain", () => {

@@ -8,11 +8,14 @@ export const LEVELING_LABEL = "leveling ";
 /** How far around a refused house site the nearest clear one is looked for. */
 export const SITE_SEARCH = 32;
 
+/** Whether two boxes (a min and a max corner each, edges included) share a cell. */
+export function boxesOverlap(a: { readonly min: Position; readonly max: Position }, b: { readonly min: Position; readonly max: Position }): boolean {
+  return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z;
+}
+
 /** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
-export function overlapsOf(areas: readonly ProtectedArea[], { min, max }: { readonly min: Position; readonly max: Position }, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) =>
-    !except.includes(area.regionId) && !area.label.startsWith(LEVELING_LABEL) &&
-    area.min.x <= max.x && area.max.x >= min.x && area.min.y <= max.y && area.max.y >= min.y && area.min.z <= max.z && area.max.z >= min.z);
+export function overlapsOf(areas: readonly ProtectedArea[], box: { readonly min: Position; readonly max: Position }, except: readonly number[] = []): ProtectedArea[] {
+  return areas.filter((area) => !except.includes(area.regionId) && !area.label.startsWith(LEVELING_LABEL) && boxesOverlap(area, box));
 }
 
 /**

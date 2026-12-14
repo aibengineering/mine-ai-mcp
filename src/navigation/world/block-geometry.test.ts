@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MemoryWorld } from "./memory-world.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { loadNamedBlock } from "../../test-support/layered-world.js";
 import { liveBlockReader } from "../mineflayer/world.js";
-import { heldByBlockAt, isSafeSupport, knockbackCorridorHazard, standsOnDryGround } from "./block-geometry.js";
+import { heldByBlockAt, isSafeSupport, knockbackCorridorHazard, standsOnDryGround, standsOnDryGroundThroughDoors } from "./block-geometry.js";
 
 /** A big dripleaf's flat leaf: full width, an eighth short of full height, so a tread by shape alone. */
 const LEAF_SHAPE = [{ minX: 0, minY: 0.6875, minZ: 0, maxX: 1, maxY: 0.9375, maxZ: 1 }];
@@ -63,6 +63,35 @@ test("dry ground needs dry feet and head over safe support: a plant in the feet 
   assert.equal(standsOnDryGround(read, { x: 1, y: 60, z: 0 }), false, "a water plant at the feet");
   assert.equal(standsOnDryGround(read, { x: 2, y: 60, z: 0 }), true, "a carpet at the feet, as routes see it");
   assert.equal(standsOnDryGround(read, { x: 5, y: 60, z: 0 }), false, "an unloaded cell");
+});
+
+/** One body-and-head column at x 0 over stone to 59, read as routes read a live world: feet 60, head 61, `below` at 59 when given. */
+function doorColumn(feet: FakeCell, head: FakeCell, below?: FakeCell) {
+  const { bot } = createFakeBot({ groundY: 59, cells: { "0,60,0": feet, "0,61,0": head, ...(below === undefined ? {} : { "0,59,0": below }) } });
+  return liveBlockReader(bot);
+}
+const door = (half: "lower" | "upper", open: boolean, name = "oak_door"): FakeCell => ({ name, properties: { half, open, powered: false } });
+
+for (const { name, read, plain, through } of [
+  { name: "a closed oak door over stone with air over its head", read: doorColumn(door("lower", false), door("upper", false)), plain: false, through: true },
+  { name: "an open oak door", read: doorColumn(door("lower", true), door("upper", true)), plain: true, through: true },
+  { name: "a closed iron door (no hand opens it)", read: doorColumn(door("lower", false, "iron_door"), door("upper", false, "iron_door")), plain: false, through: false },
+  { name: "a closed door with a solid block in the cell over it", read: doorColumn(door("lower", false), "stone"), plain: false, through: false },
+  { name: "a closed door over a bottom slab (no safe support)", read: doorColumn(door("lower", false), door("upper", false), { name: "oak_slab", properties: { type: "bottom", waterlogged: false } }), plain: false, through: false },
+  { name: "a closed oak fence gate", read: doorColumn({ name: "oak_fence_gate", properties: { open: false, powered: false, in_wall: false } }, "air"), plain: false, through: true },
+  { name: "a closed oak trapdoor as the body cell", read: doorColumn({ name: "oak_trapdoor", properties: { half: "bottom", open: false, powered: false, waterlogged: false } }, "air"), plain: false, through: false },
+] as const) {
+  test(`${name}: standsOnDryGround ${plain}, through doors ${through}`, () => {
+    assert.equal(standsOnDryGround(read, { x: 0, y: 60, z: 0 }), plain, "the plain rule is unchanged");
+    assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 60, z: 0 }), through);
+  });
+}
+
+test("a closed door's upper half is no floor (opening the door takes its lower half away), the top of the door is", () => {
+  const read = doorColumn(door("lower", false), door("upper", false)); // lower 60, upper 61, air 62
+  assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 61, z: 0 }), false, "feet in the upper half, on the lower half");
+  assert.equal(standsOnDryGroundThroughDoors(read, { x: 0, y: 62, z: 0 }), true, "on top of the closed door, as before the change");
+  assert.equal(standsOnDryGround(read, { x: 0, y: 62, z: 0 }), true, "the plain rule agrees on the top");
 });
 
 /** A flat world of the named blocks at y 62 (z 0, x 0..3), water over x 2..3 so a footprint can straddle a bank; the rest unloaded. */

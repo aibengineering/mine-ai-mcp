@@ -13,8 +13,6 @@ import { FakeFactory } from "./fake-servers.ts";
 import { settlesWithin } from "./settles-within.ts";
 import { TemplateBuildRig } from "./template-build-rig.ts";
 
-const nextTurn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
-
 test("a pending build resident read holds neither successive daemon samples nor its stop", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rig-resident-"));
   const rig = new TemplateBuildRig();
@@ -22,7 +20,9 @@ test("a pending build resident read holds neither successive daemon samples nor 
   await rig.startIfDue();
   await rig.calls[0]!.startServer();
   const factory = new FakeFactory();
+  const created = Promise.withResolvers<void>();
   factory.onCreate = server => {
+    created.resolve();
     server.defaultReply = command => {
       if (!command.startsWith("gamerule ")) return "";
       const rule = command.slice(9);
@@ -39,7 +39,7 @@ test("a pending build resident read holds neither successive daemon samples nor 
   try {
     const socketPath = join(dir, "d.sock");
     daemon = await startDaemon({
-      socketPath, config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
       stateDir: join(dir, "state"), portBlock: { first: 25_320, last: 25_359 },
       log: line => { if (line.startsWith("sample:")) sampled.resolve(); },
       factory, templateBuilds: rig.builds,
@@ -49,10 +49,7 @@ test("a pending build resident read holds neither successive daemon samples nor 
     });
     const path = fileURLToPath(new URL("../contract/scenarios/air-supply-under-water.yaml", import.meta.url));
     session = await exchange(socketPath, { type: "submit", paths: [path], out: dir, repeat: 1, lanes: 1, lock: false, env: {} }, () => {});
-    for (let turn = 0; factory.created.length === 0; turn++) {
-      assert.ok(turn < 10_000, "the submission starts the gamerule probe");
-      await nextTurn();
-    }
+    await created.promise;
     const probe = factory.created[0]!;
     for (let sample = 1; sample <= 2; sample++) {
       sampled = Promise.withResolvers<void>();
@@ -61,7 +58,8 @@ test("a pending build resident read holds neither successive daemon samples nor 
       assert.equal(probe.commands.filter(command => command === "tick query").length, sample);
     }
     assert.equal(reads, 1, "one read stays outstanding for this build");
-    assert.equal(await settlesWithin(daemon.stop(), 10_000), true, "stopping never awaits the resident read");
+    // Stopping never awaits the resident read. The stop does real file and child work: awaited, not counted in turns.
+    await assert.doesNotReject(daemon.stop());
   } finally {
     session?.close();
     await daemon?.stop();
@@ -157,7 +155,7 @@ test("a daemon stop ends the template build its rig left running: the stop does 
   let stopping: Promise<void> | undefined;
   try {
     daemon = await startDaemon({
-      socketPath,
+      socketPath, generationRoot: join(dir, "generations"),
       config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
       stateDir: join(dir, "state"),
       portBlock: { first: 25_400, last: 25_559 },
@@ -168,17 +166,15 @@ test("a daemon stop ends the template build its rig left running: the stop does 
       machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) },
       residentMbOf: async () => 900,
     });
-    // The first sample of the daemon starts the rig's build; counted in event-loop turns, not wall milliseconds.
-    for (let turn = 0; rig.calls.length === 0; turn += 1) {
-      assert.ok(turn < 10_000, "the first sample starts the build");
-      await nextTurn();
-    }
+    // The first sample of the daemon starts the rig's build.
+    await rig.buildStarted.promise;
     assert.equal(rig.calls.length, 1);
     stopping = daemon.stop();
-    assert.equal(await settlesWithin(stopping, 10_000), true, "the stop ends the build and then the daemon");
+    // The stop ends the build and then the daemon. It does real file and child work: awaited, not counted in turns.
+    await assert.doesNotReject(stopping);
     assert.ok(logs.includes("daemon stopped"), "the daemon logs its stop");
   } finally {
-    // Only a stop that did not end is still waiting here: the test's end finishes the build, as a real build ends with its server.
+    // A step that failed before the stop leaves the build open: the test's end finishes it, as a real build ends with its server.
     for (const call of rig.calls) call.finish({ ok: false, reason: "the test is over", bound: false });
     await (stopping ?? daemon?.stop());
     rig.dispose();

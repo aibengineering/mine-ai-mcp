@@ -7,6 +7,23 @@ import type { SurvivalPolicy } from "../../../policy/contract.js";
 import { rawFoodPermitted } from "../../../policy/food.js";
 import type { AnsweredScope } from "../../../state/answered.js";
 
+/** A spent protective hold answers only this cell and its policy budget, independently of healing. */
+export function protectiveHoldScope(
+  bot: Bot,
+  policy: () => Readonly<Pick<SurvivalPolicy, "combat" | "food">>,
+): AnsweredScope {
+  return {
+    capability: "combat.protective_hold",
+    response: "protective_hold",
+    scope: `cell:${bot.entity.position.floored()}`,
+    facts: () => ({}),
+    permissions: () => ({
+      recovery_timeout_ms: policy().combat.recovery_timeout_ms,
+      evade_safe_range: policy().combat.evade_safe_range,
+    }),
+  };
+}
+
 /** Enclosure and damage are not recovery premises. One exhausted hold survives both. */
 export function recoveryScope(
   bot: Bot,

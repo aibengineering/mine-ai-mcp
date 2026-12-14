@@ -1,0 +1,28 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-block-offset-assay
+tags: [contract]
+description: "Qualifies full-double server item contacts on stone and air, both axes/signs, pedestal toggles and observer physics toggles."
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: block-offset-assay
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # Corrected-query initial estimate ceil20(2 * (H=4 + 32 * R=86)) = 5520.
+  # Full corrected-query 3/3 per rate: longest stationary span 2569 ticks.
+  # Final bound ceil20(2 * 2569) = 5140 ticks.
+  timeout: 257
+  stillTicks: 5140
+  goals:
+    - kind: completion
+      who: Actor

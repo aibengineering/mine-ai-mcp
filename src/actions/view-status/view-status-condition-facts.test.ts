@@ -10,6 +10,7 @@ import { FEET, idleActivity, liveBot } from "./view-status-fixtures.test.js";
 import { recordWake } from "../portal-entry/respawn-knowledge.js";
 import { gearExposure } from "../../world/gear-exposure.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { observeConditionFacts } from "./condition-facts.js";
 
 /** Open ground under the bot's feet: the fake answers sky 15 / block 0 for open air over a block (measured, light-in-cells). */
 const GROUND = { "-10,98,18": "stone" } as const;
@@ -50,7 +51,7 @@ test("view_status reports armour points, light, combat and respawn", (t) => {
   const situation = situationOf(bot, t);
   assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.light.sky, 15, "the result parses under the schema");
   assert.deepEqual(situation.light, { sky: 15, block: 0, openSkyAbove: null }, "open floor: the measured open values, and no open-sky distance to give");
-  assert.deepEqual(situation.combat, { melee: "iron_sword", bow: "bow", arrows: 0, shield: "shield", exposure: gearExposure(bot).exposure });
+  assert.deepEqual(situation.combat, { melee: "iron_sword", bow: "bow", arrows: 0, shield: "shield", exposure: gearExposure(bot).exposure, rangedItems: { bow: "bow", arrow: "arrow" } });
   assert.deepEqual(situation.respawn, { kind: "world_spawn", position: { x: FEET.x, y: FEET.y, z: FEET.z + 12 }, distance: 12 });
   assert.deepEqual([situation.vitals.armour, situation.vitals.armourToughness], [null, null], "a piece is worn and the server told no armour attribute: unknown, not 0");
 });
@@ -62,14 +63,28 @@ test("view_status reports full exposure with no gear", (t) => {
 
 test("view_status requires exposure within its inclusive bounds", (t) => {
   const situation = situationOf(liveBot(), t);
-  const { melee, bow, arrows, shield } = situation.combat;
-  const baseCombat = { melee, bow, arrows, shield };
+  const { melee, bow, arrows, shield, rangedItems } = situation.combat;
+  const baseCombat = { melee, bow, arrows, shield, rangedItems };
   for (const [exposure, valid] of [[0.15, true], [1, true], [0.1499, false], [1.0001, false], [undefined, false]] as const) {
     const combat = exposure === undefined ? baseCombat : { ...baseCombat, exposure };
     const parse = () => viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, combat } });
     if (valid) assert.equal(parse().situation.combat.exposure, exposure);
     else assert.throws(parse);
   }
+});
+
+test("view_status names the bed item a player would craft, and parses it", (t) => {
+  const situation = situationOf(liveBot(), t);
+  assert.equal(situation.bedItem, "white_bed", "the first registry bed whose recipe takes no bed");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.bedItem, "white_bed");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, bedItem: null } }).situation.bedItem, null, "no bed recipe: null parses");
+});
+
+test("view_status names the chest item a player would craft, and parses it", (t) => {
+  const situation = situationOf(liveBot(), t);
+  assert.equal(situation.chestItem, "chest", "the first registry chest whose recipe takes no chest (trapped_chest takes one)");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.chestItem, "chest");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, chestItem: null } }).situation.chestItem, null, "no chest recipe: null parses");
 });
 
 test("view_status describes the last wake and parses its kind", (t) => {
@@ -102,4 +117,46 @@ test("the text names the condition facts on one line, a null piece left out", (t
   const text = formatViewStatusResult(viewStatusResultSchema.parse({ status: "succeeded", situation: situationOf(bot, t) }));
   const line = text.split("\n").find((entry) => entry.startsWith("Condition facts:"));
   assert.equal(line, "Condition facts: worn head diamond_helmet; carried armour iron_chestplate; light sky 15 block 0; combat iron_sword, shield; respawn world spawn 12 blocks away.");
+});
+
+test("gearBetter lists the carried gear that beats the worn or held piece, with its window slot", (t) => {
+  const rows = [
+    { bot: liveBot({ carried: { 6: { name: "leather_chestplate" }, 10: { name: "iron_chestplate" } } }), expected: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 10 }], why: "a carried piece better than the worn one is listed" },
+    { bot: liveBot({ carried: { 6: { name: "iron_chestplate" }, 10: { name: "leather_chestplate" } } }), expected: [], why: "the worn iron piece is better: nothing listed" },
+    { bot: liveBot({ carried: { 45: null, 10: { name: "shield" } } }), expected: [{ slot: "off-hand", item: "shield", sourceSlot: 10 }], why: "empty off-hand: the bag shield is the better one, listed once" },
+    { bot: liveBot({ carried: { 10: { name: "shield" } } }), expected: [], why: "a shield worn and an equal one carried: not listed" },
+    { bot: liveBot({ carried: { 36: { name: "stone_sword" }, 37: { name: "iron_sword" } } }), expected: [{ slot: "hand", item: "iron_sword", sourceSlot: 37 }], why: "the best sword carried but not held is listed for the hand" },
+    { bot: liveBot({ carried: { 45: { name: "iron_sword" } } }), expected: [{ slot: "hand", item: "iron_sword", sourceSlot: 45 }], why: "a sword in the off-hand with the hand empty is the hand's candidate, as equip best would move it" },
+    { bot: liveBot(), expected: [], why: "nothing better gives []" },
+  ];
+  for (const { bot, expected, why } of rows) assert.deepEqual(situationOf(bot, t).gearBetter, expected, why);
+});
+
+test("gearBetter: a carved pumpkin and an elytra protect nothing, so they are no gear; an iron helmet still is", (t) => {
+  // Slot 5 (the head) is emptied: liveBot wears a diamond helmet by default.
+  const bare = liveBot({ carried: { 5: null, 9: { name: "carved_pumpkin" }, 10: { name: "elytra" } } });
+  assert.deepEqual(situationOf(bare, t).gearBetter, [], "nothing worn and no armour value: no gear for the head or torso");
+  const withHelmet = liveBot({ carried: { 5: null, 9: { name: "carved_pumpkin" }, 10: { name: "elytra" }, 11: { name: "iron_helmet" } } });
+  assert.deepEqual(situationOf(withHelmet, t).gearBetter, [{ slot: "head", item: "iron_helmet", sourceSlot: 11 }]);
+});
+
+test("view_status exposes craftable improvements", (t) => {
+  const { bot } = createFakeBot({ carried: { iron_ingot: 9, stick: 2 } });
+  const situation = situationOf(bot, t);
+  assert.ok(situation.gearCraftable.some((entry) => entry.slot === "torso" && entry.item === "iron_chestplate" && entry.table));
+  assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.gearCraftable, situation.gearCraftable);
+});
+
+test("view_status exposes the next tool upgrade through its contract", (t) => {
+  const { bot } = createFakeBot({ carried: { stone_pickaxe: 1 } });
+  const situation = situationOf(bot, t);
+  assert.equal(situation.toolUpgrade?.next, "iron_pickaxe");
+  assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.toolUpgrade, situation.toolUpgrade);
+});
+
+test("no armour worn: the first piece an empty slot could make and what it lacks; a ready piece is offered with nothing missing", () => {
+  const { bot } = createFakeBot({ carried: { leather: 3 } });
+  assert.deepEqual(observeConditionFacts(bot).armourNext, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }], smelt: [] }]);
+  const ready = createFakeBot({ carried: { leather: 4, crafting_table: 1 } }).bot;
+  assert.deepEqual(observeConditionFacts(ready).armourNext, [{ slot: "feet", item: "leather_boots", table: false, missing: [], smelt: [] }]);
 });

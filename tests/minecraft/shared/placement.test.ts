@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,11 +145,29 @@ test("our client host named through a template, a symlink or a .. segment stays 
   assert.equal(placeScenario(withClient(fixtureScenario(10), { cwd: MINECRAFT_DIR, args: ["shared/../client-host.ts"] }), {}, accepting).kind, "lane");
 });
 
-test("no scenario of the census moves to a server of its own because of its client", async () => {
+test("the census places framed clients as before and discovers exactly one dedicated unframed client", async () => {
+  const dedicated = "scenarios/pathfinder/dry-eyed-unknown-air.yaml";
+  const discovered: string[] = [];
   for (const { file, scenario } of await loadAllScenarios()) {
+    if (file === dedicated) {
+      discovered.push(file);
+      assert.equal(scenario.client.command, "bun", file);
+      assert.deepEqual(scenario.client.args, ["dry-eyed-unknown-air-client.ts"], file);
+      assert.ok(scenario.client.cwd, file);
+      const entry = path.resolve(scenario.client.cwd, scenario.client.args[0]!);
+      assert.doesNotThrow(() => realpathSync(entry), file);
+      assert.equal(realpathSync(entry), realpathSync(path.join(MINECRAFT_DIR, "dry-eyed-unknown-air-client.ts")), file);
+      const placement = ownOf(placeScenario(scenario, FRESH_SERVER_GAMERULES));
+      assert.equal(scenario.tags.includes("exclusive"), false, file);
+      assert.equal(placement.exclusive, undefined, file);
+      assert.match(placement.reason, /does not read the arena frame \(MINE_AI_ARENA\): its coordinates would stay at offset zero/u);
+      continue;
+    }
+    assert.equal(runsOurClientHost(scenario), true, `${file}: unrecognized or malformed client entry`);
     const shiftable = shiftScenario(settingsOf(scenario, FRESH_SERVER_GAMERULES).scenario, laneOf(1)).ok;
     assert.equal(placeScenario(scenario, FRESH_SERVER_GAMERULES).kind === "lane", shiftable, file);
   }
+  assert.deepEqual(discovered, [dedicated], "the dedicated client must be present exactly once");
 });
 
 test("a gamerule answer yields its value", () => {

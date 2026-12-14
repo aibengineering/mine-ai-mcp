@@ -1,0 +1,28 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-delayed-open
+tags: [regression]
+description: >-
+  A native table craft is abandoned after its look (its table use is held, then released while a successor holds the table
+  open) and as its table's window arrives. It must send no use or click, close the late table and leave the next craft working.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 12 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: delayed-open }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 8 }

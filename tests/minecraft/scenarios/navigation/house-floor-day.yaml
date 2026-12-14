@@ -1,0 +1,62 @@
+template: ../../templates/flat-single-action.yaml
+name: house-floor-day
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-home-record-a1 Task 10, day. A house of the shape the bots build (live 2026-12-12: 13 refused go_to
+  steps of two bots at their own door): planks floor at y -61, a ring of walls (x 2..6, z -1..3), a log lintel, two
+  planks of roof and a bottom slab for the ridge at y -55, an open oak door in the south wall (x 4, z -1). The house is a
+  protected region, as a bot's own house is (the cave rule of a house floor under a ridge five above it). The Actor
+  stands south of the door and asks navigate for the door's column (x 4, z -1) with near_y -60 and no other height, then
+  for a column inside the house (x 4, z 1). The door column's highest block is the slab, which nobody can stand on; its
+  one floor is the open door cell. The old code refuses both legs with "No standable surface was observed in the
+  destination column."; the change walks to the floor of each. Asserted first (S6): the hour, the Actor's cell, the
+  cells inside and the door's cell empty, the slab and the floor solid, the door open.
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -63 -16 20 -62 16 dirt"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: oak_planks, from: [2, -61, -1], to: [6, -61, 3] }
+  - fill: { block: oak_planks, from: [2, -60, -1], to: [6, -58, 3] }
+  - fill: { block: air, from: [3, -60, 0], to: [5, -58, 2] }
+  - fill: { block: oak_log, from: [4, -58, -1], to: [4, -58, -1] }
+  - fill: { block: oak_planks, from: [2, -57, -1], to: [6, -56, 3] }
+  - fill: { block: "oak_slab[type=bottom]", from: [2, -55, -1], to: [6, -55, 3] }
+  - fill: { block: "oak_door[half=lower,facing=south,open=true,hinge=left]", from: [4, -60, -1], to: [4, -60, -1] }
+  - fill: { block: "oak_door[half=upper,facing=south,open=true,hinge=left]", from: [4, -59, -1], to: [4, -59, -1] }
+players:
+  - name: Actor
+    pos: [4.5, -60, -5.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/house-floor-day.ts]
+params:
+  hour: day
+  start: [4, -60, -6]
+  air: [[3, -60, 0], [4, -60, 1], [4, -58, 1], [4, -60, -2]]
+  solid: [[4, -55, -1], [4, -61, 1], [4, -58, -1]]
+  states:
+    - { at: [4, -60, -1], name: open, value: "true" }
+  protect: { corner_a: { x: 2, y: -60, z: -1 }, corner_b: { x: 6, y: -55, z: 3 }, label: house }
+  settleTicks: 200
+  legs:
+    - name: to-the-door
+      call: { action: navigate, input: { x: 4, z: -1, near_y: -60, range: 0, dig: false, scaffold: false } }
+      openFloor: true
+      expect:
+        endY: -60
+        endWithin: { at: [4, -60, -1], radius: 0.5 }
+    - name: to-the-inside
+      call: { action: navigate, input: { x: 4, z: 1, near_y: -60, range: 0, dig: false, scaffold: false } }
+      openFloor: true
+      expect:
+        endY: -60
+        endWithin: { at: [4, -60, 1], radius: 0.5 }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

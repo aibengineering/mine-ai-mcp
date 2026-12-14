@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { type FakeBotOptions, createFakeBot } from "../../test-support/fake-bot/index.js";
 
 import { tagsOf } from "../../world/block-tags.js";
-import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown } from "./collection-facts.js";
+import { blockMatchesSelector, blocksDropping, expectedDropName, inventoryCounts, inventoryGains, selectorKnown } from "./collection-facts.js";
 
 const { registry } = createFakeBot().bot;
 
@@ -76,21 +76,14 @@ test("a version with no shipped tags matches exact names only", () => {
   assert.equal(blockMatchesSelector("oak_log", "oak_log", bot), true);
 });
 
-test("chooses the equipped tool's drop: cobblestone, or stone with silk touch; seeds from grass, string from cobweb", () => {
-  assert.equal(expectedDropName(factsBot(), "stone"), "cobblestone");
-  assert.equal(expectedDropName(factsBot(), "clay"), "clay_ball");
-  assert.equal(expectedDropName(silkTouchBot(), "stone"), "stone");
-  assert.equal(expectedDropName(factsBot(), "short_grass"), "wheat_seeds");
-  assert.equal(expectedDropName(factsBot(), "cobweb"), "string");
-});
-
-test("reads the version's own loot tables: the likeliest ordinary drop, grass under its 1.21 names", () => {
-  assert.equal(expectedDropName(factsBot(), "gravel"), "gravel");
-  assert.equal(expectedDropName(factsBot(), "oak_leaves"), "oak_sapling");
-  assert.equal(expectedDropName(factsBot(), "large_fern"), "wheat_seeds");
-  assert.equal(expectedDropName(factsBot(), "pitcher_crop"), "pitcher_pod");
-  assert.equal(expectedDropName(silkTouchBot(), "iron_ore"), "iron_ore");
-  assert.equal(expectedDropName(factsBot(), "iron_ore"), "raw_iron");
+test("chooses the equipped tool's likeliest drop from the version's ordinary and silk-touch loot", () => {
+  const ordinary = factsBot(), silk = silkTouchBot();
+  for (const [tool, block, drop] of [
+    [ordinary, "stone", "cobblestone"], [ordinary, "clay", "clay_ball"], [silk, "stone", "stone"],
+    [ordinary, "short_grass", "wheat_seeds"], [ordinary, "cobweb", "string"], [ordinary, "gravel", "gravel"],
+    [ordinary, "oak_leaves", "oak_sapling"], [ordinary, "large_fern", "wheat_seeds"],
+    [ordinary, "pitcher_crop", "pitcher_pod"], [silk, "iron_ore", "iron_ore"], [ordinary, "iron_ore", "raw_iron"],
+  ] as const) assert.equal(expectedDropName(tool, block), drop);
 });
 
 test("adds only Collect's before-and-after interpretation to Mineflayer inventory facts", () => {
@@ -99,4 +92,14 @@ test("adds only Collect's before-and-after interpretation to Mineflayer inventor
 
   assert.deepEqual(inventoryCounts(bot), { oak_log: 5, dirt: 4 });
   assert.deepEqual(inventoryGains(bot, { oak_log: 1, dirt: 8 }, ["dirt", "oak_log", "oak_log"]), { oak_log: 4 });
+});
+
+test("blocks dropping a same-need item come from ordinary versioned loot, not silk-only drops", () => {
+  const bot = factsBot();
+  assert.deepEqual(blocksDropping(bot, new Set()), []);
+  assert.deepEqual(blocksDropping(bot, new Set(["unknown_item"])), []);
+  const cobble = blocksDropping(bot, new Set(["cobblestone"]));
+  assert.ok(cobble.includes("stone") && cobble.includes("cobblestone"));
+  assert.ok(!cobble.includes("deepslate"));
+  assert.ok(!blocksDropping(bot, new Set(["stone"])).includes("stone"));
 });

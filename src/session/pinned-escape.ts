@@ -6,7 +6,10 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { inventoryCounts } from "../actions/collect-block/collection-facts.js";
+import { blocksInReachForCollect } from "../actions/collect-block/collect-in-reach.js";
 import { requestCellResync } from "../navigation/mineflayer/cell-resync.js";
+import { fallbackScaffoldItem, isRouteBuildingItem, preferredScaffoldItem } from "../navigation/mineflayer/movement-policy.js";
 import { CLIMBABLES } from "../navigation/mineflayer/world.js";
 import { supportCellOf } from "../navigation/world/world.js";
 import { isInWater } from "../survival/perception/body.js";
@@ -27,6 +30,21 @@ function ghostAirCell(bot: Bot): Vec3 | null {
   return support?.boundingBox === "empty" ? new Vec3(cell.x, cell.y, cell.z) : null;
 }
 
+/** How many block names a refusal lists as in reach. */
+const LISTED_NAMES = 3;
+
+/** The block a route would bridge with, if one is carried, then what `collect_block` could take for that from here. */
+function buildingBlockFacts(bot: Bot): string {
+  const carried = preferredScaffoldItem(bot) ?? fallbackScaffoldItem(bot);
+  const holding = carried
+    ? `Carried to build with: ${inventoryCounts(bot)[carried.name]} ${carried.name}.`
+    : "No block carried to build with.";
+  const listed = blocksInReachForCollect(bot, (drop) => isRouteBuildingItem(bot, drop))
+    .slice(0, LISTED_NAMES)
+    .map(({ name, count, nearest }) => `${count} ${name} (nearest ${nearest.x} ${nearest.y} ${nearest.z})`);
+  return `${holding} In reach for collect_block: ${listed.length > 0 ? listed.join(", ") : "no block to build with"}.`;
+}
+
 /** The escape of one runtime: a swim to air in water, a resend of the cell under a bot the server holds, and routes that start as escapes while the action runs. */
 export function createPinnedEscape(bot: Bot, routesAsEscape: () => Disposable): PinnedEscape {
   return {
@@ -39,5 +57,6 @@ export function createPinnedEscape(bot: Bot, routesAsEscape: () => Disposable): 
       if (held) await requestCellResync(bot, held, signal);
     },
     routesAsEscape,
+    facts: () => buildingBlockFacts(bot),
   };
 }

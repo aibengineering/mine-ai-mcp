@@ -4,7 +4,11 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { neededItems } from "../inventory-room.ts";
-import { FakeRuntime } from "../testing.ts";
+import type { HomeRecord } from "../mind.ts";
+import type { CarriedStack, KnownContainer } from "../runtime-client.ts";
+import type { SkillContext } from "../skills.ts";
+import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
+import { makeRoom } from "./drop-items.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
 
 const NO_ROOM_CRAFT = "[CRAFT_EXECUTION_FAILED] Mineflayer stopped while executing the selected recipe batch: This crafting execution needs inventory room to store 1 stone_shovel before the next recipe application.";
@@ -77,6 +81,43 @@ test("walking to a crafting table close by sends navigate its coordinates only, 
   runtime.recipes = { stick: { makes: 4, needs: [{ item: "oak_planks", count: 2 }] } };
   await runStep({ skill: "craft_item", item: "stick", count: 4 }, contextFor(runtime));
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 3, y: 64, z: 0, range: 2 });
+});
+
+test("drop_item refuses a stack of the light block while the raised light need stands, and drops the stick (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 5)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 24, families: ["light"] }, { name: "stick", count: 22, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stick", dropped: 22 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "torch" }, { item: "stick" }] }), { ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) });
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stick" }]]), "only the stick went to the action");
+  const detail = result.status === "done" ? result.detail : "";
+  assert.match(detail, /kept all 24 torch: your current work needs them/u);
+});
+
+test("drop_item sends the light block when the torch is all that is carried: the need never makes a dead end (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 5, nothing-else case)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 24, families: ["light"] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "torch", dropped: 24 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "torch" }] }), { ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) });
+  assert.equal(result.status, "done", "everything carried is needed: the drop goes through");
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "torch" }]]), "the torch went to the action");
+});
+
+test("makeRoom never picks the light block while the raised light need stands, and frees the next junk stack (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 6)", async () => {
+  const runtime = new FakeRuntime();
+  // One stack each: junkStacks sorts by count, so the torch stack (64) is the first junk kind without the need.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 64, families: ["light"] }, { name: "stick", count: 22, families: [] }, { name: "dirt", count: 20, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stick", dropped: 22 }] });
+  const made = await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) }, new Set());
+  assert.equal(made, true, "a slot came free from the stick");
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stick", count: 22 }]]), "the stick went, not the torch");
+});
+
+test("makeRoom with no light need picks the torch stack first (control for test 6)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 64, families: ["light"] }, { name: "stick", count: 22, families: [] }, { name: "dirt", count: 20, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "torch", dropped: 64 }] });
+  await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: (snapshot) => neededItems(snapshot, {}) }, new Set());
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "torch", count: 64 }]]), "without the need the largest junk stack is the torch");
 });
 
 test("drop_item keeps the last item of a kept family whatever its name: a sword called obsidian_blade, a bamboo_raft (B6)", async () => {
@@ -348,4 +389,261 @@ test("a placed chest never opened takes the deposit (its room is unknown: the de
 test("a chest another bot placed, which this bot only withdrew from, is not used", async () => {
   const { tools } = await dropWithChests([{ ...OWN_CHEST, placedBy: "Mira" }]);
   assert.deepEqual(tools, ["drop_item"]);
+});
+
+// A drop deposits only the kinds the chests in reach do not hold a full stack of (owner 2026-12-12; plan 2026-12-11-l6-storage-stock-a2 Task 13b).
+const CHEST_OF_COBBLESTONE = { ...OWN_CHEST, items: [{ item: "cobblestone", count: 64 }] };
+const COBBLESTONE_AND_DIRT = stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }, { item: "dirt" }] });
+
+/** A bot carrying 64 cobblestone and 12 dirt, a chest with room in reach holding `chests`' items, one burial that works. */
+function carryingBoth(containers: FakeRuntime["containers"]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }, { name: "dirt", count: 12 }] };
+  runtime.containers = containers;
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  return runtime;
+}
+
+const droppedStep = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => runStep(COBBLESTONE_AND_DIRT, { ...contextFor(runtime), self: "Ayla", ...extra });
+
+test("a drop of a kind the chest holds a full stack of buries it, no deposit (owner 2026-12-12; the 63 side of the stack is the summed case below and `heldKinds`' own test)", async () => {
+  const held = new FakeRuntime();
+  held.snapshot = { ...held.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  held.containers = [CHEST_OF_COBBLESTONE];
+  held.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  const buried = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(held), self: "Ayla" });
+  assert.deepEqual(held.submitted.map((call) => call.tool), ["drop_item"], "64 of 64 held: no use_container");
+  assert.equal(buried.status === "done" ? buried.detail : buried.status, "buried 64 cobblestone; the inventory has room again: 35 of 36 slots free");
+});
+
+test("a drop of a held and a new kind deposits only the new one, then buries the held one, in one detail", async () => {
+  const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
+  const result = await droppedStep(runtime);
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, JSON.stringify(call.input.items), call.input.in_a_hole ?? call.input.operation]), [
+    ["use_container", JSON.stringify([{ item_name: "dirt", count: 12 }]), "deposit"],
+    ["drop_item", JSON.stringify([{ item_name: "cobblestone" }]), true],
+  ]);
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
+});
+
+test("a held kind the bot does not carry is not buried: the drop reads as today's deposit of what it carries (task review note 3)", async () => {
+  const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 12 }] };
+  const result = await droppedStep(runtime);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], "no burial of cobblestone it does not carry");
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; the inventory has room again: 35 of 36 slots free");
+});
+
+test("a chest holding nothing known (no items, or an empty list) takes the old deposit of everything, byte for byte (control)", async () => {
+  for (const items of [undefined, []]) {
+    const runtime = carryingBoth([{ ...OWN_CHEST, ...(items !== undefined && { items }) }]);
+    const result = await droppedStep(runtime);
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
+    assert.equal(result.status === "done" ? result.detail : result.status, "stored 64 cobblestone, 12 dirt in your chest at 6 64 0; the inventory has room again: 34 of 36 slots free");
+  }
+});
+
+test("the held kinds are summed over every chest in reach, a full one too: the nearer chest with room takes only the new kinds", async () => {
+  const near = { ...OWN_CHEST, items: [] };
+  const far = { ...OWN_CHEST, x: 20, usedSlots: 27, items: [{ item: "dirt", count: 64 }] };
+  const whole = carryingBoth([near, far]);
+  await droppedStep(whole, {});
+  assert.deepEqual(whole.submitted.map((call) => [call.tool, JSON.stringify(call.input.items), call.input.x]), [
+    ["use_container", JSON.stringify([{ item_name: "cobblestone", count: 64 }]), 6],
+    ["drop_item", JSON.stringify([{ item_name: "dirt" }]), undefined],
+  ], "64 dirt in the full far chest: dirt is held, cobblestone is new");
+
+  const split = carryingBoth([{ ...OWN_CHEST, items: [{ item: "dirt", count: 40 }] }, { ...OWN_CHEST, x: 20, items: [{ item: "dirt", count: 24 }] }]);
+  await droppedStep(split);
+  assert.deepEqual(split.submitted.map((call) => JSON.stringify(call.input.items)), [JSON.stringify([{ item_name: "cobblestone", count: 64 }]), JSON.stringify([{ item_name: "dirt" }])], "40 + 24 dirt is a full stack");
+
+  const almost = carryingBoth([{ ...OWN_CHEST, items: [{ item: "dirt", count: 40 }] }, { ...OWN_CHEST, x: 20, items: [{ item: "dirt", count: 23 }] }]);
+  await droppedStep(almost);
+  assert.deepEqual(almost.submitted.map((call) => call.tool), ["use_container"], "40 + 23 dirt is short: both kinds deposited");
+});
+
+test("a failed deposit of the new kinds buries everything, as today's burial does (control)", async () => {
+  const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
+  runtime.failures.use_container = "[CONTAINER_UNREACHABLE] Pathfinder could not reach the container";
+  runtime.dropOutcomes.length = 0;
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }, { item: "dirt", dropped: 12 }] });
+  const result = await droppedStep(runtime);
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, JSON.stringify(call.input.items)]), [
+    ["use_container", JSON.stringify([{ item_name: "dirt", count: 12 }])],
+    ["drop_item", JSON.stringify([{ item_name: "cobblestone" }, { item_name: "dirt" }])],
+  ]);
+  assert.equal(result.status === "done" ? result.detail : result.status, "buried 64 cobblestone, 12 dirt; the inventory has room again: 34 of 36 slots free");
+});
+
+/** The next drop after an interrupted one runs and finishes: a new signal, the same bot. */
+async function nextDropFinishes(runtime: FakeRuntime): Promise<void> {
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  const next = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.equal(next.status, "done", JSON.stringify(next));
+}
+
+test("an abort stops the step in the deposit (nothing buried) and in the burial after it (the deposit happened); the next drop runs", async () => {
+  for (const site of ["deposit", "burial"] as const) {
+    const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
+    const controller = new AbortController();
+    runtime.dropOutcomes.length = 0;
+    if (site === "deposit") runtime.succeedNext.use_container = { result: {}, effect: () => controller.abort() };
+    else runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }], effect: () => controller.abort() });
+    const result = await droppedStep(runtime, { signal: controller.signal });
+    assert.equal(result.status, "stopped", site);
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), site === "deposit" ? ["use_container"] : ["use_container", "drop_item"], site);
+    await nextDropFinishes(runtime);
+  }
+});
+
+test("a reflex taking the body during the burial after a deposit, or a burial that fails, keeps the deposit's head in the detail; the next drop runs", async () => {
+  const reflex = carryingBoth([CHEST_OF_COBBLESTONE]);
+  const context = { ...contextFor(reflex), self: "Ayla" };
+  const act = context.body.act.bind(context.body);
+  context.body.act = async (tool, ...rest) => tool === "drop_item" ? { status: "cancelled", error: "cancelled by caller", code: null, preempted: false } : act(tool, ...rest);
+  const taken = await runStep(COBBLESTONE_AND_DIRT, context);
+  assert.equal(taken.status === "done" ? taken.detail : taken.status, "stored 12 dirt in your chest at 6 64 0; could not bury cobblestone: cancelled by caller");
+  await nextDropFinishes(reflex);
+
+  const failing = carryingBoth([CHEST_OF_COBBLESTONE]);
+  failing.dropOutcomes.length = 0;
+  failing.dropOutcomes.push({ status: "failed", error: "[DROP_PICKED_UP] cobblestone came back into the inventory after the toss", dropped: [{ item: "cobblestone", dropped: 0 }] });
+  const failed = await droppedStep(failing);
+  assert.equal(failed.status === "done" ? failed.detail : failed.status, "stored 12 dirt in your chest at 6 64 0; could not bury cobblestone: [DROP_PICKED_UP] cobblestone came back into the inventory after the toss");
+  await nextDropFinishes(failing);
+});
+
+test("makeRoom buries a junk kind the chest already holds a full stack of, and frees the slot as before", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 64 }, { name: "oak_planks", count: 8 }] };
+  runtime.containers = [{ ...OWN_CHEST, items: [{ item: "dirt", count: 64 }] }];
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 64 }] });
+  const made = await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: (snapshot) => neededItems(snapshot, { wanted: new Set(["oak_planks"]) }) }, new Set());
+  assert.equal(made, true);
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, JSON.stringify(call.input.items)]), [["drop_item", JSON.stringify([{ item_name: "dirt", count: 64 }])]], "buried, never deposited");
+});
+
+// A home 140 blocks from the bot, its box around the door: the refusal of a drop names the store clause (plan 2026-12-11-l6-storage-stock Task 4).
+const HOME_DOOR = { x: 140, y: 64, z: 0 };
+const HOME_RECORD: HomeRecord = {
+  name: "your home", door: HOME_DOOR, facing: "south", dimension: "overworld", min: { x: 138, y: 63, z: -4 }, max: { x: 142, y: 68, z: 1 },
+  house: { size: "small", style: "medieval", door: HOME_DOOR, facing: "south", materials: {}, dimension: "overworld" },
+};
+const HOME_CHEST = { x: 139, y: 64, z: -2, blockName: "chest", slotCount: 27, usedSlots: 3 };
+const STORE_WORDS = /keep them at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"granite"\}\]\}\) \(your home is 140 blocks away\)/u;
+const NO_CHEST_WORDS = /; store_items keeps them at home once a chest is there or carried \(get_items chest\)$/u;
+
+/** A drop of cobblestone the work needs, with granite to spare, from a bot 140 blocks from `home`; the refusal's text. */
+async function refusalWith(options: { home?: HomeRecord | null; containers?: FakeRuntime["containers"]; carried?: CarriedStack[]; noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean } = {}): Promise<string> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...(options.carried ?? [])] };
+  runtime.containers = options.containers ?? [];
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
+  const home = options.home === undefined ? HOME_RECORD : options.home;
+  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => home, ...(options.noFreeCellKept !== undefined && { noFreeCellKept: options.noFreeCellKept }) });
+  assert.equal(refused.status, "failed");
+  assert.deepEqual(runtime.submitted, [], "a refusal acts on nothing");
+  return refused.status === "failed" ? refused.detail : "";
+}
+
+test("a refused drop with a home whose chest has room says to store first, with the home's distance (the chest is read at the home, not near the bot)", async () => {
+  const detail = await refusalWith({ containers: [HOME_CHEST] });
+  assert.match(detail, /^nothing dropped; kept all 64 cobblestone: your current work needs them; your inventory is full: nothing you are doing needs 20 granite \(1 slot\)/u);
+  assert.match(detail, STORE_WORDS);
+  assert.match(detail, /drop_item buries them only when you cannot store$/u);
+});
+
+test("a refused drop names how storing becomes possible when no inside chest has room, and treats a chest outside the box as none", async () => {
+  assert.match(await refusalWith({ containers: [{ ...HOME_CHEST, usedSlots: 27 }, { ...HOME_CHEST, x: 160, usedSlots: 1 }] }), NO_CHEST_WORDS);
+  assert.match(await refusalWith({ containers: [] }), NO_CHEST_WORDS);
+});
+
+test("a refused drop counts a carried storage container as room, whatever the home's chests are", async () => {
+  const carried: CarriedStack[] = [{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
+  assert.match(await refusalWith({ carried }), STORE_WORDS);
+});
+
+// Review 2026-12-12 storage F1: the carried chest cannot be placed at this home (a store_items said so): it is no room, the refusal says why and the drop is the answer.
+test("a refused drop at a home with no free cell counts a carried container as no room, says why, and a chest of the home with room still counts", async () => {
+  const carried: CarriedStack[] = [{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
+  const seen: KnownContainer[][] = [];
+  const noFreeCellKept = (chests: readonly KnownContainer[]) => { seen.push([...chests]); return true; };
+  const detail = await refusalWith({ carried, containers: [{ ...HOME_CHEST, usedSlots: 27 }], noFreeCellKept });
+  assert.match(detail, /drop them all in one drop_item step.*; your home has no free cell for the chest you carry: empty a chest there/u, "its sentence is asserted whole in inventory-room.test.ts");
+  assert.doesNotMatch(detail, /store_items/u, "never store_items with a carried chest");
+  assert.deepEqual(seen.map((chests) => chests.length), [1], "asked with the chests read at the home");
+  const noChest = await refusalWith({ carried, containers: [], noFreeCellKept });
+  assert.match(noChest, /no free cell for the chest you carry: clear a floor cell before you store$/u, "a home with no chest has none to empty");
+  assert.doesNotMatch(noChest, /empty a chest/u);
+  assert.match(await refusalWith({ carried, containers: [HOME_CHEST], noFreeCellKept }), STORE_WORDS, "a chest with room counts");
+  assert.match(await refusalWith({ carried, containers: [{ ...HOME_CHEST, usedSlots: 27 }], noFreeCellKept: () => false }), STORE_WORDS, "not kept: the carried chest is room as before");
+});
+
+// Red on the old code: the family container counted a carried hopper as room to store in (D3.6: a hopper is junk, not storage).
+test("a refused drop does not count a carried hopper as room: it is no storage container", async () => {
+  const carried: CarriedStack[] = [{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }];
+  assert.match(await refusalWith({ carried, containers: [] }), NO_CHEST_WORDS);
+});
+
+// The next action from the hopper end state (a carried hopper is junk): drop_item buries it, with no chest to deposit in. A control, not a red proof: the old code also drops an asked-for hopper (test-writing T9).
+test("drop_item buries a carried hopper: it is junk, not a storage container, so no deposit", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }] };
+  runtime.containers = [];
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "hopper", dropped: 1 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "hopper" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map((call) => call.input.items), [[{ item_name: "hopper" }]], "the burial only, no deposit");
+});
+
+test("a refused drop whose home chest holds a full stack of a carried junk kind drops that kind at once; a stack short of full still says store first (owner 2026-12-12)", async () => {
+  const dropGranite = /your inventory is full: nothing you are doing needs 20 granite \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u;
+  assert.match(await refusalWith({ containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 64 }] }] }), dropGranite);
+  assert.match(await refusalWith({ containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 63 }] }] }), STORE_WORDS, "63 of 64 is not held");
+  const dirt: CarriedStack[] = [{ name: "dirt", count: 5, families: [] }];
+  assert.match(await refusalWith({ carried: dirt, containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 64 }] }] }), /your inventory is full: nothing you are doing needs 20 granite \(1 slot\), 5 dirt \(1 slot\): keep dirt at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"dirt"\}\]\}\) \(your home is 140 blocks away\); your home chests already hold granite, so drop it with one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u, "the held granite is dropped, the dirt stored");
+});
+
+test("a refused drop with no home, or a home in another dimension, keeps today's text", async () => {
+  const today = /nothing dropped; kept all 64 cobblestone: your current work needs them; your inventory is full: nothing you are doing needs 20 granite \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u;
+  assert.match(await refusalWith({ home: null, containers: [HOME_CHEST] }), today);
+  assert.match(await refusalWith({ home: { ...HOME_RECORD, dimension: "the_nether" }, containers: [HOME_CHEST] }), today);
+});
+
+test("a refused drop whose home chests cannot be read keeps today's text: it never claims there is no chest (review 2026-12-12 item 2)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }] };
+  runtime.knownContainers = () => Promise.reject(new Error("the bot data is unreadable"));
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
+  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => HOME_RECORD });
+  assert.equal(refused.status, "failed");
+  const detail = refused.status === "failed" ? refused.detail : "";
+  assert.match(detail, /drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u);
+  assert.doesNotMatch(detail, /store_items/u);
+});
+
+test("a drop that names only the carried chest, with nothing else carried, still drops it as an order; with other items it is kept", async () => {
+  const chest: CarriedStack = { name: "chest", count: 1, families: vanillaItemFamilies("chest") };
+  const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot);
+  const alone = new FakeRuntime();
+  alone.snapshot = { ...alone.snapshot, inventory: [chest] };
+  alone.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "chest", dropped: 1 }] });
+  await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "chest" }] }), { ...contextFor(alone), needed });
+  assert.deepEqual(alone.submitted.map((call) => call.input.items), [[{ item_name: "chest" }]]);
+
+  const withJunk = new FakeRuntime();
+  withJunk.snapshot = { ...withJunk.snapshot, inventory: [chest, { name: "dirt", count: 5 }] };
+  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "chest" }] }), { ...contextFor(withJunk), needed });
+  assert.equal(refused.status, "failed");
+  assert.match(refused.status === "failed" ? refused.detail : "", /^nothing dropped; kept all 1 chest: your current work needs them; /u);
+  assert.deepEqual(withJunk.submitted, []);
+});
+
+test("makeRoom for a craft drops the junk and never the carried chest", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "chest", count: 9, families: vanillaItemFamilies("chest") }, { name: "dirt", count: 5 }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 5 }] });
+  const made = await makeRoom({ ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot) }, new Set());
+  assert.equal(made, true);
+  assert.deepEqual(runtime.submitted.map((call) => call.input.items), [[{ item_name: "dirt", count: 5 }]]);
 });

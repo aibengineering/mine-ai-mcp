@@ -25,15 +25,15 @@ export class ArrivalFrontier {
   }
 
   /** Whether an arrival at this state would be no better than one already on the frontier. */
-  dominated(feetKey: number, remaining: number, cost: number): boolean {
+  dominated(feetKey: number, remaining: number, cost: number, hurtDrops = 0): boolean {
     const store = this.#store;
     const several = this.#several.get(feetKey);
     if (several) {
-      for (const node of several) if (store.remaining[node]! >= remaining && store.cost[node]! <= cost) return true;
+      for (const node of several) if (store.hurtDrops[node] === hurtDrops && store.remaining[node]! >= remaining && store.cost[node]! <= cost) return true;
       return false;
     }
     const node = this.#live.get(feetKey);
-    return node !== undefined && store.remaining[node]! >= remaining && store.cost[node]! <= cost;
+    return node !== undefined && store.hurtDrops[node] === hurtDrops && store.remaining[node]! >= remaining && store.cost[node]! <= cost;
   }
 
   /** Put a node the caller has found undominated on the frontier, dropping any arrival it dominates. */
@@ -46,7 +46,7 @@ export class ArrivalFrontier {
     if (several) {
       let kept = 0;
       for (const known of several) {
-        if (store.remaining[known]! <= remaining && store.cost[known]! >= cost) continue;
+        if (store.hurtDrops[known] === store.hurtDrops[node] && store.remaining[known]! <= remaining && store.cost[known]! >= cost) continue;
         several[kept] = known;
         kept += 1;
       }
@@ -59,7 +59,7 @@ export class ArrivalFrontier {
       return;
     }
     const known = this.#live.get(feetKey);
-    if (known === undefined || (store.remaining[known]! <= remaining && store.cost[known]! >= cost)) {
+    if (known === undefined || (store.hurtDrops[known] === store.hurtDrops[node] && store.remaining[known]! <= remaining && store.cost[known]! >= cost)) {
       this.#live.set(feetKey, node);
       return;
     }

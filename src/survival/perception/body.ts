@@ -1,7 +1,11 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { airSupplyTicks } from "../../world/air-supply.js";
+import { tagsOf } from "../../world/block-tags.js";
 import { lavaLevel } from "../../world/lava-flow.js";
+/** The game's block tag of the fire blocks that burn a body on contact (`fire`, `soul_fire`). */
+const FIRE_TAG = "fire";
+
 export function isBurning(bot: Bot): boolean {
   const index = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("shared_flags") ?? -1;
   const flags: unknown = bot.entity.metadata?.[index];
@@ -10,7 +14,7 @@ export function isBurning(bot: Bot): boolean {
 
 export function fireAt(bot: Bot, cell: Vec3): boolean {
   const name = bot.blockAt(cell)?.name;
-  return name === "fire" || name === "soul_fire";
+  return name !== undefined && tagsOf(name, bot.version).includes(FIRE_TAG);
 }
 
 /** Active fire contact is different from the residual burning metadata flag. */

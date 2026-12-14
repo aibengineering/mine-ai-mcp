@@ -57,6 +57,7 @@ export function setupCommands(fixture: ContractFixture): ContractArrangement {
   });
   const worldLines = [
     ...(fixture.daylightCycle === undefined ? [] : [`gamerule doDaylightCycle ${fixture.daylightCycle}`]),
+    ...(fixture.playersSleepingPercentage === undefined ? [] : [`gamerule playersSleepingPercentage ${fixture.playersSleepingPercentage}`]),
     ...(fixture.difficulty !== undefined ? [`difficulty ${fixture.difficulty}`] : holdsHostileMob(fixture) ? ["difficulty easy"] : []),
     ...(fixture.timeOfDay === undefined ? [] : [`time set ${fixture.timeOfDay}`]),
     ...(fixture.weather === undefined ? [] : [`weather ${fixture.weather}`]),

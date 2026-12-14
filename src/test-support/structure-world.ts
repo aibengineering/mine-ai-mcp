@@ -9,6 +9,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { type MineflayerBlock, blockClass } from "../navigation/mineflayer/world.js";
 import type { BuildRequest, CellKeys } from "../navigation/processes/building/build-process.js";
+import { itemTagsOf } from "../world/item-tags.js";
 import { CarriedCounts } from "./carried-counts.js";
 import { type FakeCell, type FakeClock, type FakeHarness, type FakeWorld, createFakeBot } from "./fake-bot/index.js";
 import { observation } from "./navigation.js";
@@ -195,8 +196,8 @@ export function structureWorld(options: StructureWorldOptions = {}) {
       const states = {
         ...(facing !== undefined && { facing }),
         ...(name.endsWith("_log") && { axis }),
-        ...(name.endsWith("_stairs") && { half }),
-        ...(name.endsWith("_slab") && { type: half }),
+        ...(itemTagsOf(name, bot.version).includes("stairs") && { half }),
+        ...(itemTagsOf(name, bot.version).includes("slabs") && { type: half }),
       };
       put(new Vec3(cell.x, cell.y, cell.z), name, states);
       useOne(placement.item.name);

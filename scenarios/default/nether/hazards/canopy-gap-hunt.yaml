@@ -29,6 +29,7 @@ players:
 client:
   command: bun
   args: ["../../../src/client-host.ts", "./canopy-gap-hunt.ts"]
+params: { allow_below_margin: true }
 goal:
   kind: all
   timeout: 240

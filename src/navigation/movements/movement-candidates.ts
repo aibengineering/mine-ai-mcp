@@ -32,6 +32,7 @@ import {
   type PlannedStep,
   type PredictedWorldEffect,
   type WorldPrecondition,
+  Movement,
   stateMatcher,
 } from "./movement.js";
 
@@ -53,6 +54,7 @@ export interface GeneratedMovements extends Iterable<GeneratedMovement> {
   readonly toY: ArrayLike<number>;
   readonly toZ: ArrayLike<number>;
   readonly remainingScaffolds: ArrayLike<number>;
+  readonly hurtDrops: ArrayLike<number>;
   readonly cost: ArrayLike<number>;
   /** Whether the row can be made from the stance: false for a row whose digs cannot all be seen, which search drops. */
   settle(index: number): boolean;
@@ -70,6 +72,7 @@ export function movementList(movements: readonly GeneratedMovement[]): Generated
     toY: movements.map((movement) => movement.to.y),
     toZ: movements.map((movement) => movement.to.z),
     remainingScaffolds: movements.map((movement) => movement.remainingScaffolds),
+    hurtDrops: movements.map((movement) => movement.state.node.hurtDrops ?? 0),
     cost: movements.map((movement) => movement.cost),
     settle: () => true,
     movement: (index) => movements[index]!,
@@ -114,6 +117,8 @@ export class MovementCandidates implements GeneratedMovements {
   toY = new Int32Array(INITIAL_CAPACITY);
   toZ = new Int32Array(INITIAL_CAPACITY);
   remainingScaffolds = new Int32Array(INITIAL_CAPACITY);
+  hurtDrops = new Uint8Array(INITIAL_CAPACITY);
+  readonly #hurtingDrops: (PlannedStep["hurtingDrop"] | undefined)[] = [];
   cost = new Float64Array(INITIAL_CAPACITY);
   readonly #kind: MovementKind[] = [];
   /** Handles into the expansion's cell grid, `CELLS_PER_MOVEMENT` per row. */
@@ -173,6 +178,8 @@ export class MovementCandidates implements GeneratedMovements {
     this.toY[row] = y;
     this.toZ[row] = z;
     this.remainingScaffolds[row] = this.#context.state.node.remainingScaffolds;
+    this.hurtDrops[row] = this.#context.state.node.hurtDrops ?? 0;
+    this.#hurtingDrops[row] = undefined;
     this.#cellCount[row] = 0;
     this.#places[row] = 0;
     this.#placement[row] = null;
@@ -199,9 +206,29 @@ export class MovementCandidates implements GeneratedMovements {
     return this;
   }
 
+  hurtingDrop(blocks: number, damage: number): this {
+    this.hurtDrops[this.length] = 1;
+    this.#hurtingDrops[this.length] = { blocks, damage };
+    return this;
+  }
+
+  hurtingDropIf(drop: PlannedStep["hurtingDrop"]): this {
+    return drop ? this.hurtingDrop(drop.blocks, drop.damage) : this;
+  }
+
   hazard(penalty: number): this {
     this.#hazard = penalty;
     return this;
+  }
+
+  /** Check a damage-refused row against the same policy and sight rules without retaining it. */
+  validRefusal(): boolean {
+    const row = this.length;
+    this.offer();
+    if (this.length === row) return false;
+    const valid = this.settle(row);
+    this.length = row;
+    return valid;
   }
 
   /**
@@ -430,6 +457,7 @@ export class MovementCandidates implements GeneratedMovements {
     this.toY = grown(this.toY, this.#capacity);
     this.toZ = grown(this.toZ, this.#capacity);
     this.remainingScaffolds = grown(this.remainingScaffolds, this.#capacity);
+    this.hurtDrops = grown(this.hurtDrops, this.#capacity);
     this.cost = grown(this.cost, this.#capacity);
     this.#cells = grown(this.#cells, this.#capacity * CELLS_PER_MOVEMENT);
     this.#cellCount = grown(this.#cellCount, this.#capacity);
@@ -499,6 +527,7 @@ export class MovementCandidates implements GeneratedMovements {
       node: {
         feet: to,
         remainingScaffolds,
+        ...(this.hurtDrops[row] === 1 && { hurtDrops: 1 as const }),
         get overlayId() {
           return overlay.identity;
         },
@@ -575,6 +604,7 @@ export class MovementCandidates implements GeneratedMovements {
     return {
       id: `${blockLabel(from)}>${blockLabel(to)}:${kind}:${state.overlay.identity}`,
       kind,
+      ...(this.#hurtingDrops[row] && { hurtingDrop: this.#hurtingDrops[row] }),
       from,
       to,
       validArrivals: dx !== 0 || dz !== 0 ? arrivals(context, to, dx, dz) : [to],
@@ -593,38 +623,6 @@ export class MovementCandidates implements GeneratedMovements {
 }
 
 /**
- * One kept row as search holds it: the three numbers it decided on, and the
- * state and the step read out of the row on first use.
- */
-class Movement implements GeneratedMovement {
-  readonly to: BlockPosition;
-  readonly remainingScaffolds: number;
-  readonly cost: number;
-  readonly #rows: MovementCandidates;
-  readonly #row: number;
-  readonly #expansion: number;
-  #state: PlanningState | undefined;
-  #step: PlannedStep | undefined;
-
-  constructor(rows: MovementCandidates, row: number) {
-    this.#rows = rows;
-    this.#row = row;
-    this.#expansion = rows.expansion;
-    this.to = { x: rows.toX[row]!, y: rows.toY[row]!, z: rows.toZ[row]! };
-    this.remainingScaffolds = rows.remainingScaffolds[row]!;
-    this.cost = rows.cost[row]!;
-  }
-
-  get state(): PlanningState {
-    return (this.#state ??= this.#rows.arrive(this.#row, this.#expansion, this.to, this.remainingScaffolds));
-  }
-
-  get step(): PlannedStep {
-    return (this.#step ??= this.#rows.materialise(this.#row, this.#expansion, this.to, this.state, this.cost));
-  }
-}
-
-/**
  * What standing in this cell costs beyond the movement itself: the policy's
  * own penalty plus whatever the supplied field prices there, or null when the
  * policy refuses the cell outright.
@@ -636,7 +634,7 @@ function stepHazard(context: MovementGenerationContext, x: number, y: number, z:
   const penalty = context.cells.stepPenalty(x, y, z, context.policy);
   if (penalty === null) return null;
   if (hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z)) return null;
-  return context.stepField ? penalty + context.stepField.costAt(x, y, z) : penalty;
+  return penalty + (context.stepField?.costAt(x, y, z) ?? 0) + (context.darkPrice?.costAt(x, y, z) ?? 0);
 }
 
 /** Whether a dig earlier in the list clears the same cell as the one at `index`: the cell is dug once, so it is charged once. */

@@ -1,0 +1,59 @@
+template: ../../templates/flat-single-action.yaml
+name: passing-body
+tags: [regression]
+description: >-
+  A body that passes must not lose a build cell for the whole request (plan 2026-12-03-scenario-reds-lean-closeout-a12,
+  B1a/B1b). A held pig stands in cell A when `build_structure` starts, so A is refused for its body. Once the server
+  shows the next cell B placed, the driver teleports the pig away while the bot walks to the far cell C. With no other
+  work left the build must look at A again, find it free and place it, then walk on.
+
+geometry:
+  - fill: { block: stone, from: [-8, -60, -8], to: [20, -60, 8] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    # The driver reads blocks and entities and moves the body with commands.
+    op: true
+    inventory:
+      - { item: cobblestone, count: 3 }
+
+setup:
+  - 'summon minecraft:pig 2.5 -59 0.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:["passing_body"]}'
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/passing-body.ts
+
+params:
+  action: build_structure
+  input:
+    blocks:
+      - { x: 2, y: -59, z: 0, block_name: cobblestone }
+      - { x: 0, y: -59, z: 3, block_name: cobblestone }
+      - { x: 14, y: -59, z: 0, block_name: cobblestone }
+  # The cell the pig holds.
+  body: { x: 2, y: -59, z: 0 }
+  # The pig leaves once the server shows B placed: the bot's next work is the long walk to C.
+  removeWhen: { x: 0, y: -59, z: 3, state: cobblestone }
+  removeWithinTicks: 400
+  expect:
+    status: succeeded
+    blocks:
+      - { x: 2, y: -59, z: 0, state: cobblestone }
+      - { x: 0, y: -59, z: 3, state: cobblestone }
+      - { x: 14, y: -59, z: 0, state: cobblestone }
+  # A walk away from the structure after it, which the body left in any end state must still manage.
+  next: { x: 6, y: -59, z: 6 }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: cobblestone
+      positions: [[2, -59, 0], [0, -59, 3], [14, -59, 0]]

@@ -6,7 +6,6 @@ import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import { MemoryWorld } from "../../../src/navigation/world/memory-world.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
-import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { positionExposed } from "../../../src/survival/positioning/combat/exposure.ts";
 import { positionWorld } from "../../../src/survival/positioning/combat/geometry.ts";
@@ -14,6 +13,7 @@ import { scenarioTestContext } from "../scenario-test-context.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { withTickRate } from "../shared/tick-rate-variant.ts";
 import type { ScenarioCall } from "../scenario.ts";
+import { evadeOutcomeRow } from "./evade-event-row.ts";
 import { flightEvidence, flightVerdict, run } from "./evade-flight.ts";
 
 // check-reads: tests/minecraft/scenarios/combat/evade-flat-skeleton-held-cover.yaml, tests/minecraft/scenarios/combat/evade-flat-skeleton-cover-slow-server.yaml, tests/minecraft/templates/**/*.yaml
@@ -220,7 +220,7 @@ test("judges the evade after footing cancelled its predecessor", () => {
 });
 
 interface TimelineOptions { readonly judge?: "order" | "evade" | "chain"; readonly events?: unknown[]; readonly interruptions?: string[];
-  readonly error?: string }
+  readonly error?: string; readonly params?: Record<string, unknown> }
 
 function timelineFixture(rate: number, status: "succeeded" | "failed" = "succeeded", driverError = false, options: TimelineOptions = {}) {
   const clock = createFakeClock({ mode: "mocked" });
@@ -230,31 +230,28 @@ function timelineFixture(rate: number, status: "succeeded" | "failed" = "succeed
   const order = Promise.withResolvers<ScenarioCall>();
   const events = options.events ?? [];
   let listenerAtSend = -1;
-  bot.chat = () => { if (driverError) throw new Error("summon failed"); };
+  const chats: string[] = [];
+  const policyChanges: unknown[] = [];
+  let applied: Record<string, unknown> = {};
+  bot.chat = (text: string) => { chats.push(text); if (driverError) throw new Error("summon failed"); };
   const judge = options.judge;
   const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({
-    params: { mob: "skeleton", target: [55, 64, 0], spawn: [-6, 64, 0], bases: ["cover"], ...(judge === undefined ? {} : { judge }) },
+    params: { mob: "skeleton", target: [55, 64, 0], spawn: [-6, 64, 0], bases: ["cover"], ...(judge === undefined ? {} : { judge }), ...options.params },
     goal: { kind: "completion" } }),
-    call: async (action) => {
-      if (action === "view_status") return { survivalPolicy: { revision: "1", effective: { combat: { hide: "never" } } } } as ScenarioCall;
-      if (action === "set_survival_policy") return { result: { status: "succeeded" } } as ScenarioCall;
+    call: async (action, input) => {
+      if (action === "view_status") return { survivalPolicy: { revision: "1", effective: { combat: { hide: "never", ...applied } } } } as ScenarioCall;
+      if (action === "set_survival_policy") {
+        applied = (input as { changes: { combat: Record<string, unknown> } }).changes.combat;
+        policyChanges.push(applied);
+        return { result: { status: "succeeded" } } as ScenarioCall;
+      }
       if (action === "navigate") { listenerAtSend = added("time"); bot.entity.position.x += 0.25; return order.promise; }
       return { action, durationMs: 0, summary: "events", result: { status: "succeeded", source: { queryIds: ["events"] },
         events, readThroughEventId: events.length, remainingEventCount: 0 } } as ScenarioCall;
     } });
   const finish = () => order.resolve({ action: "navigate", durationMs: 0, summary: "order", interruptions: options.interruptions,
     result: status === "succeeded" ? { status } : { status, error: options.error ?? "order failed" } } as ScenarioCall);
-  return { clock, harness, added, context, finish, events, listenerAtSend: () => listenerAtSend };
-}
-
-/** A survival_outcome row of one evade, shaped as read_recent_events returns it (the schema parses it). */
-function evadeOutcomeRow(y: number, outcome: Record<string, unknown>) {
-  const status = { summary: "safe" as const, request: null, owner: { current: null, reserved: null, connected: true, transfer: null },
-    dangers: [], response: null, decisions: [], budgets: [], answered: [], observations: { missing: [], stale: [] },
-    policy: new SurvivalPolicyState(createFakeBot().bot).snapshot(), vitals: { health: 7, food: 20, air: null, inWater: false },
-    runtime: { liveness: "observed_in_process" as const, observedAt: 0, physicsObservedAt: null } };
-  return { eventId: 1, botId: "Actor", type: "survival_outcome", observedAt: "2026-11-17T00:00:00.000Z", summary: "evade",
-    payload: { kind: "outcome", source: "hostile_reflex", evidence: { outcome: { response: "evade", finalPosition: { x: 0, y, z: 0 }, ...outcome } }, status } };
+  return { clock, harness, added, context, finish, events, chats, policyChanges, listenerAtSend: () => listenerAtSend };
 }
 
 test("the chain judge param selects the chain verdict through the event stream; order judges the same evidence strictly", async () => {
@@ -272,6 +269,29 @@ test("the chain judge param selects the chain verdict through the event stream; 
       elapsedTicks?: number | null; budgetTicks?: number; status?: string };
     assert.deepEqual([detail.chainPass, detail.outcome, detail.basis, detail.elapsedTicks, detail.budgetTicks, detail.status],
       [true, "capability_limit", null, 300, 300, "succeeded"]);
+  }
+});
+
+for (const [params, changes] of [[{}, { hide: "never" }], [{ safeRange: 60 }, { hide: "never", evade_safe_range: 60 }]] as const) {
+  test(`run sets the flight policy ${JSON.stringify(changes)} and summons a creeper when the scene asks (plan a4 Task 6b0)`, async () => {
+    const f = timelineFixture(20, "succeeded", false, { params: { mob: "creeper", ...params } });
+    f.events.push(evadeOutcomeRow(f.harness.bot.entity.position.y, { outcome: "capability_limit", elapsedTicks: 300, ends: [{ id: 1, name: "creeper", distance: 40, basis: null }] }));
+    using _timers = f.clock.install();
+    const pending = run(f.context);
+    await f.clock.advance(5_000);
+    f.finish();
+    await f.clock.settle(pending, 1_000);
+    assert.deepEqual(f.policyChanges, [changes]);
+    assert.ok(f.chats.some((text) => text.startsWith("/summon minecraft:creeper ")), `a creeper was summoned: ${f.chats.join(" | ")}`);
+  });
+}
+
+test("a scene with an unknown mob or a non-positive safeRange is refused before any command", async () => {
+  for (const params of [{ mob: "ghast" }, { safeRange: 0 }, { safeRange: -5 }]) {
+    const f = timelineFixture(20, "succeeded", false, { params });
+    using _timers = f.clock.install();
+    await assert.rejects(run(f.context));
+    assert.deepEqual([f.chats, f.policyChanges], [[], []]);
   }
 });
 

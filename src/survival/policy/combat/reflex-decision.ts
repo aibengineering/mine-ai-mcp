@@ -1,5 +1,5 @@
 import type { ResponseDecision } from "../../control/contract.js";
-import { combatResponseExclusions, type CombatDecisionFacts } from "./decision.js";
+import { combatResponseExclusions, withShellRefusal, type CombatDecisionFacts } from "./decision.js";
 import type { EvadeReason, HideReason, HostileDirective, HostileResponse } from "./response.js";
 import { bareHand } from "../../../world/combat-data.js";
 
@@ -8,14 +8,30 @@ export interface HostileDecisionFacts {
   readonly directive: HostileDirective;
   readonly settling: boolean;
   readonly combatOwnsBody: boolean;
+  readonly activeCombatTargetId?: number | null;
   readonly entries: readonly { readonly response: string; readonly entry: number }[];
+}
+
+/** An engagement handles its own threat; unrelated authorized ranged safety may claim the body (combat a3 T2). */
+export function combatHandlesHostile(observed: HostileDecisionFacts): boolean {
+  if (!observed.combatOwnsBody) return false;
+  const { facts, directive, activeCombatTargetId } = observed;
+  if ((facts.a3DecisionVersion ?? 0) < 1 || typeof activeCombatTargetId !== "number") return true;
+  const unrelated = facts.contacts.filter(contact =>
+    contact.id !== activeCombatTargetId && contact.ranged && contact.relationship.defend);
+  if (!unrelated.length) return true;
+  if (directive.kind === "hide" || directive.kind === "evade")
+    return !unrelated.some(contact => directive.threats.some(threat => threat.id === contact.id));
+  if (directive.kind === "deflect")
+    return directive.targetId === activeCombatTargetId || facts.fireball?.id !== directive.targetId;
+  return true;
 }
 
 /** Admission gates use the same captured observation as response selection and its receipt. */
 export function decideHostileReflex(observed: HostileDecisionFacts): ResponseDecision<HostileResponse> {
   const { facts, directive } = observed;
   if (observed.settling) return { kind: "handled", by: "policy_settlement" };
-  if (observed.combatOwnsBody) return { kind: "handled", by: "combat" };
+  if (combatHandlesHostile(observed)) return { kind: "handled", by: "combat" };
   if (directive.kind === "none") return { kind: "handled", by: "no_contact" };
   if (directive.kind === "constrained")
     return {
@@ -54,6 +70,14 @@ export function decideHostileReflex(observed: HostileDecisionFacts): ResponseDec
  * accept from one it should fix with a policy edit or a different request.
  */
 export function describeDirectiveReason(reason: EvadeReason | HideReason | "incoming_fireball", facts?: CombatDecisionFacts): string {
+  const text = baseDirectiveReason(reason, facts);
+  // The evades that stand where a hide would have: when the shell estimate refused that hide, the model reads why (P4-26 D3).
+  return facts && AFTER_REFUSED_HIDE.has(reason) ? withShellRefusal(facts, text) : text;
+}
+
+const AFTER_REFUSED_HIDE: ReadonlySet<string> = new Set<EvadeReason>(["hurt", "second_flight", "unreachable", "withdraw", "outmatched"]);
+
+function baseDirectiveReason(reason: EvadeReason | HideReason | "incoming_fireball", facts?: CombatDecisionFacts): string {
   switch (reason) {
     case "hurt":
       return "hurt: health is below the engagement minimum";
@@ -67,8 +91,12 @@ export function describeDirectiveReason(reason: EvadeReason | HideReason | "inco
       return "observed_aggression: aggression without attack authorization";
     case "withdraw":
       return "withdraw: no permitted attack, or defend_only engagement out of reach";
+    case "second_flight":
+      return "second_flight: the first flight ran out of time; one more before contact defence";
     case "cornered":
       return "cornered: withdrawal already answered";
+    case "cover":
+      return "cover: no recovery source, closing in against a shooter";
     case "incoming_fireball":
       return "incoming fireball";
   }

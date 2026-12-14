@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, cellKey } from "../../../utils/index.js";
+import { lookAgainAtBodyCells, type BodyLookSignals } from "../../../world/index.js";
 import { droppedItemName } from "../../../world/item-pickup.js";
 import { isLiquidSource } from "../../../world/liquid.js";
 import { anyGoal, type BlockPosition, type Goal } from "../../index.js";
@@ -11,6 +12,8 @@ import { CastTargets } from "./cast-targets.js";
 import { DROP_PICKUP_TIMEOUT_MS, MineDropTracker } from "./mine-drops.js";
 import { isDropTarget, mineTargetGoal, targetIdentity } from "./mine-target-goal.js";
 import { MAX_MINE_TARGETS, scanMineTargets } from "./mine-target-scan.js";
+import type { Seal } from "./sealed-group.js";
+import type { MineRejection } from "./mine-target-scan.js";
 import { MineWeighing } from "./target-weighing.js";
 import type { MinecraftBlock, MineBlockTarget, MinePoolTarget, MineRequest, MineTarget, MineWaterTarget } from "./mine-process.js";
 
@@ -31,6 +34,13 @@ type WaterRecovery =
   | { readonly kind: "pending"; readonly target: MineWaterTarget }
   | { readonly kind: "failed"; readonly reason: string };
 
+/** A blacklisted block a body refused: the cell it stood in, the reason that refusal gave, and the one it replaced. */
+interface BodyHeldBlock {
+  readonly cell: BlockPosition;
+  readonly reason: string | null;
+  replaced: string | null;
+}
+
 /**
  * Everything one mining run remembers between looks at the world.
  *
@@ -42,6 +52,10 @@ type WaterRecovery =
 export class MineTargeting {
   #water: WaterRecovery = { kind: "none" };
   readonly #blockBlacklist = new Set<string>();
+  /** Blacklisted blocks a body refused from a lava closure cell, which it may leave. */
+  readonly #bodyHeld = new Map<string, BodyHeldBlock>();
+  /** The broken count at the last look at each such cell. */
+  readonly #bodyLooks = new Map<string, number>();
   readonly #blockStances = new Map<string, ReadonlySet<string>>();
   /** Why the last stance of each block target was refused, for the scan's refusal once none is left. */
   readonly #stanceRefusals = new Map<string, string>();
@@ -62,7 +76,11 @@ export class MineTargeting {
   #announced = "";
   /** Why each loaded matching block the last scan saw could not be a target, and how many were rejected for it. */
   rejections: ReadonlyMap<string, number> = new Map();
+  sealed: readonly Seal[] = [];
+  rejectionEvidence: readonly MineRejection[] = [];
   underWaterRejections = 0;
+  /** How many admitted matches the last scan's caller admission refused (a refusal is no target and no reason to cast). */
+  refused = 0;
   readonly weighing: MineWeighing;
   /** A previous approach or in-place break makes "none was walked to" false, even when it succeeded. */
   attemptedWork = false;
@@ -147,6 +165,16 @@ export class MineTargeting {
     return this.#branchFailure;
   }
 
+  /** Whether routes walk at an admitted target now: not while exploring, nor while cast water waits to be recovered. */
+  get routesToTargets(): boolean {
+    return this.#targets.length > 0 && this.#water.kind === "none";
+  }
+
+  /** From `from` to the nearest target of the current set, without rescanning; infinite with none. */
+  nearestTargetDistance(from: Vec3): number {
+    return Math.min(Number.POSITIVE_INFINITY, ...this.#targets.map((target) => asVec3(target.position).distanceTo(from)));
+  }
+
   failExploration(reason: string): void {
     this.#branchFailure = reason;
     this.lastReason = reason;
@@ -168,7 +196,11 @@ export class MineTargeting {
     this.#refreshedAtMs = Number.NEGATIVE_INFINITY;
   }
 
-  blacklist(target: MineTarget, reason?: string): void {
+  /**
+   * Give up on a target. `body` is the lava closure cell another body held when it refused a block target, which
+   * `reopenBodyHeld` can give back; any other refusal of the block is for the whole run.
+   */
+  blacklist(target: MineTarget, reason?: string, body?: BlockPosition): void {
     switch (target.kind) {
       case "water":
         this.#water = {
@@ -180,6 +212,8 @@ export class MineTargeting {
         return;
       case "block":
         this.#blockBlacklist.add(cellKey(target.position));
+        if (body === undefined) this.#bodyHeld.delete(cellKey(target.position));
+        else this.#bodyHeld.set(cellKey(target.position), { cell: body, reason: reason ?? this.lastReason, replaced: this.lastReason });
         break;
       case "drop":
         this.#dropBlacklist.add(target.entityId);
@@ -198,6 +232,30 @@ export class MineTargeting {
     }
     if (reason !== undefined) this.lastReason = reason;
     this.#refreshedAtMs = Number.NEGATIVE_INFINITY;
+  }
+
+  /**
+   * Give back each block whose lava closure cell a body has left, looking at a cell once per broken block, and say
+   * whether any came back. A look sends nothing. A lost cast water ends the run whatever would come back.
+   */
+  async reopenBodyHeld(signals: BodyLookSignals): Promise<boolean> {
+    if (this.#water.kind === "failed") return false;
+    // Keyed by block and cell: a body on another face of the same block gets its own look.
+    const held = [...this.#bodyHeld].map(([block, { cell }]) => ({ key: `${block} behind ${cellKey(cell)}`, block, cell }));
+    const freed = await lookAgainAtBodyCells(this.bot, held, this.#bodyLooks, this.broken.length, signals);
+    const reopened = held.filter(({ key }) => freed.includes(key));
+    for (const { block } of reopened) this.#giveBack(block);
+    if (reopened.length > 0) this.refresh();
+    return reopened.length > 0;
+  }
+
+  /** Take a body-held block off the blacklist, and its refusal out of the run's reason: it no longer holds. */
+  #giveBack(block: string): void {
+    const given = this.#bodyHeld.get(block)!;
+    this.#bodyHeld.delete(block);
+    this.#blockBlacklist.delete(block);
+    if (this.lastReason === given.reason) this.lastReason = given.replaced;
+    for (const other of this.#bodyHeld.values()) if (other.replaced === given.reason) other.replaced = given.replaced;
   }
 
   /** Give up on the block target at `position`, when there is one, and say whether there was. */
@@ -245,12 +303,11 @@ export class MineTargeting {
   targets(now = this.#now()): readonly MineTarget[] {
     if (now - this.#refreshedAtMs < GOAL_UPDATE_MS) return this.#targets;
 
-    // A block this run knew about that is loaded and no longer matches came
-    // down, whoever removed it. The route breaks its own target on the way in,
-    // so this is the only place a break can be observed.
+    // Removal is identity, not current permission: deselecting an intact extra must not credit a break (A1, 2026-11-27).
+    // The route breaks its target on the way in, so removals are observed here too.
     for (const { position, block: before } of this.#knownBlocks) {
       const block = this.bot.blockAt(asVec3(position));
-      if (block === null || this.request.matches(block)) continue;
+      if (block === null || (this.request.matchesTracked?.(block, before) ?? this.request.matches(block))) continue;
       this.broken.push(position);
       this.request.onBroken?.(position);
       this.#drops.noteBreak(position, now, before);
@@ -264,7 +321,10 @@ export class MineTargeting {
     });
     const found = [...scanResult.targets];
     this.rejections = scanResult.rejections;
+    this.sealed = scanResult.sealed;
+    this.rejectionEvidence = scanResult.rejectionEvidence;
     this.underWaterRejections = scanResult.underWaterRejections;
+    this.refused = scanResult.refused.length;
     this.weighing.observe(scanResult, this.bot.entity.position);
     const tracked = this.#drops.update(found, now);
     // An item the bot stands in that never enters the inventory is one the
@@ -290,7 +350,8 @@ export class MineTargeting {
     // then, which keeps a second full scan off every ordinary refresh.
     // Known limitation: any loaded obsidian, even far away, is preferred over
     // casting nearby lava; travel and casting cost are not compared.
-    if (this.#targets.length === 0) this.#targets = this.#casts.scan();
+    // A refused match is obsidian the caller declined, so no lava is cast in its place (spec D5).
+    if (this.#targets.length === 0 && this.refused === 0) this.#targets = this.#casts.scan();
     // Recover observed drops before offering more blocks to mine. Cheap breaks
     // in a netherrack bank otherwise keep winning at the current stance until
     // the break budget is exhausted, with the requested items still on ledges.
@@ -349,7 +410,8 @@ export class MineTargeting {
       resolve: (observation) => {
         const targets = this.targets();
         if (targets.length > 0 && this.#goal !== null) return this.#goal.resolve(observation);
-        if (this.waterFailure === null && this.#branchGoal !== null) return this.#branchGoal.resolve(observation);
+        // A refused match ends the exploring leg (spec D5): no branch walk replaces it.
+        if (this.waterFailure === null && this.refused === 0 && this.#branchGoal !== null) return this.#branchGoal.resolve(observation);
         return { kind: "invalid", observation: "No mineable target remains in range." } as const;
       },
     };

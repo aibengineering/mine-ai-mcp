@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+name: requested-fight-ranged-a3
+tags: [regression, reliability]
+description: A passive quarry must yield the body to an unrelated ranged threat at critical health.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -60 -16 20 -50 16 air"
+setup:
+  - "difficulty normal"
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/requested-fight-ranged-a3.ts]
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 4, op: true, inventory: [] }
+params:
+  quarry: [3.5, -60, 0.5]
+  staging: [20.5, -60, 0.5]
+  shooter: [10.5, -60, 0.5]
+  next: [6.5, -60, 6.5]
+  observeTicks: 200
+goal:
+  kind: all
+  timeout: 180
+  # Goal stillness at 20/10 tps: 1878/1871 ticks; 2 x 1878 rounded up to 20 ticks (cb3-t2 no-scaffold-gate runs).
+  # 3760 still ticks exceed the 180 game-second timeout (3600 ticks), so the still guard cannot fire before the goal timeout.
+  stillTicks: 3760
+  goals:
+    - { kind: completion, who: Actor }

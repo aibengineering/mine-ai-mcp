@@ -1,9 +1,9 @@
 import type { Bot, BotEvents } from "mineflayer";
 import { STANDING_EYE_HEIGHT } from "../../world/block-visibility.js";
-import { familyIndexOf } from "../../world/item-families.js";
+import { gearDataFor, meleeCooldownTicks } from "../../world/gear-rank.js";
 import type { HostileContext } from "../control/combat/context.js";
 import { isThreat } from "../perception/combat/threats.js";
-import { MELEE_RANGE, selectMeleeLoadout } from "./equipment.js";
+import { MELEE_RANGE } from "./equipment.js";
 import { hasSweepBystander, meleeDistance, sweepsOnSwing } from "./melee.js";
 import { attackAndRestart, swingReadiness } from "./swing-readiness.js";
 
@@ -41,8 +41,8 @@ export function defendWhileRetreating(bot: Bot, context: HostileContext, signal:
       const distance = toward.norm();
       if (distance > 0 && bot.world.raycast(eye, toward.scaled(1 / distance), distance)) continue;
       if (sweepsOnSwing(bot, bot.heldItem) && hasSweepBystander(bot, target)) continue;
-      const loadout = selectMeleeLoadout(familyIndexOf(bot), bot.heldItem ? [bot.heldItem] : []);
-      if (!readiness.ready(loadout.cooldownTicks)) break;
+      const cooldownTicks = meleeCooldownTicks(gearDataFor(bot.version), bot.heldItem?.name ?? null);
+      if (!readiness.ready(cooldownTicks)) break;
       attackAndRestart(bot, target);
       attacks += 1;
       struck.add(target.id);

@@ -2,13 +2,15 @@ import type { Bot } from "mineflayer";
 import { BodyAbort } from "../../../session/abort.js";
 import { type NavigationRuntime } from "../../../navigation/index.js";
 import { defendsOnContact, inDefensiveContact } from "../../perception/combat/contact.js";
+import { recoveryAvailable } from "../../perception/combat/recovery.js";
 import { decideCombatResponse, decideFightMovement } from "../../policy/combat/decision.js";
 import { recoveryHealth } from "../../policy/combat/health.js";
+import type { ReconsiderableEvade } from "../../policy/combat/evade-reconsider-a3.js";
 import { responsePolicyChanged } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileResponse } from "../../policy/combat/response.js";
 import { deflectFireball } from "../../responses/deflect.js";
 import { evade } from "../../responses/evade.js";
-import { hideInPlace, type HideOptions } from "../../responses/hide.js";
+import { hideInPlace, type HideOptions, type HideProgress } from "../../responses/hide.js";
 import { contextPolicy, type ResponseContext } from "./context.js";
 import type { CombatController, CombatOutcome } from "./contract.js";
 import {
@@ -44,10 +46,13 @@ export type FightOptions = NonNullable<Parameters<CombatController["engage"]>[3]
  * A caller-owned recovery hold can refine a hide without bypassing its occupied-shell follow-up, and a caller-owned goal
  * (`caller`) can end a fight at the engagement's next decision.
  */
-export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "fight" }> |
+export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "fight" | "evade" }> |
+  ReconsiderableEvade |
   (Extract<HostileResponse, { kind: "fight" }> & { readonly caller?: FightOptions }) |
   (Extract<HostileResponse, { kind: "hide" }> & {
-    readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile">;
+    readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile" | "protective">;
+    /** Where the hide leaves what it built, so the caller can report a hide it never got a result from (a death). */
+    readonly progress?: HideProgress;
   });
 
 /**
@@ -186,6 +191,11 @@ async function followOccupiedShelter(
   if (bot.health <= 0) return null;
   const facts = observeCombatDecision(bot, context);
   const next = decideCombatResponse({ ...facts,
+    // No driver admits this follow-up, so `answeredEvade` is null and no new second flight is due (`secondFlightDue` and
+    // `spentRangedFlight` stay closed). The decision is then a first flight when no evade was answered in this cell, else
+    // contact defence. A second flight already spent in this cell is in `answered` as `evade_second`, which gives contact
+    // defence first (`withdraw`), before any first flight.
+    answeredEvade: null,
     answered: new Set([...facts.answered, ...answeredResponses(bot, policy, context.survival), "hide"]),
   }, { kind: "automatic" });
   if (next.kind !== "fight" && next.kind !== "evade") return null;
@@ -224,10 +234,19 @@ async function hide(
   const result = await hideInPlace(bot, {
     navigation,
     signal,
+    progress: request.progress,
     threatContext: context,
     recoverTo: recoveryHealth(context.policy),
     maximumMs: context.policy.recovery_timeout_ms,
+    reason: request.reason,
     ...request.recovery,
+    // A cover hide is protective whatever the bot carries: the decision gives it a source whose recovery is answered.
+    ...((request.reason === "cover" || !recoveryAvailable(bot, context.food)) && {
+      protective: { near: () => request.threats.some(threat => {
+        const entity = bot.entities[threat.id];
+        return entity?.isValid === true && entity.position.distanceTo(bot.entity.position) <= context.policy.evade_safe_range;
+      }) },
+    }),
   });
   signal.throwIfAborted();
   const followUp = bot.health > 0 && result.kind === "failed" && result.refusal?.cause === "occupied"
@@ -237,6 +256,7 @@ async function hide(
     response: "hide",
     result,
     followUp,
+    knocks: result.knocks ?? 0,
     attacks: 0,
     combatStyles: [],
     weaponsUsed: [],

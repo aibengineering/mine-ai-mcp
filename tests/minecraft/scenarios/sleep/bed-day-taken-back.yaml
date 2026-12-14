@@ -1,0 +1,42 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-day-taken-back
+tags: [regression, exclusive]
+description: >-
+  By day, a bed sleep placed in a closed pocket outside every protected region is taken back, not used, when a later
+  sleep call finds it in reach: the dig is made from the shaft, the bed is carried again and its cells are air. With the
+  day take-back off, the second call uses the bed again and it stays.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+reset: []
+setup:
+  - fill -6 -62 -6 6 -62 6 stone
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -7 -61 -7 7 -60 -7 stone
+  - fill -7 -61 7 7 -60 7 stone
+  - fill -7 -61 -7 -7 -60 7 stone
+  - fill 7 -61 -7 7 -60 7 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - fill 0 -61 -1 4 -58 1 stone
+  - fill 1 -60 0 3 -59 0 air
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 6000
+players:
+  - name: Actor
+    pos: [1.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+params:
+  actions:
+    # The first call places the bed at x 2 and 3 and uses it by day; the second finds it in reach and takes it back.
+    - { action: sleep, input: {}, expect: succeeded }
+    - { action: sleep, waitServerTicks: 20, input: {}, expect: succeeded }
+goal:
+  kind: all
+  goals:
+    - { kind: hasItem, who: Actor, item: red_bed, count: 1 }
+    - { kind: blocksAt, block: air, positions: [[2, -60, 0], [3, -60, 0]] }
+    - { kind: completion, who: Actor }

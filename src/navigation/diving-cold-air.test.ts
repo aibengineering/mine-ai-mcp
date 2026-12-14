@@ -98,7 +98,7 @@ for (const place of ["pond", "tunnel"] as const) for (const end of [20, 10, "sto
   });
 
 for (const place of ["pond", "tunnel"] as const) for (const rate of RATES)
-  test(`a bot that was under water keeps observing before a budget, ${place}, at ${rate} tps: the tracker adds no full air`, async () => {
+  test(`a bot that was under water ${place === "pond" ? "delegates dry" : "keeps observing"}, ${place}, at ${rate} tps: the tracker adds no full air`, async () => {
     const scene = dryScene(place, rate, "wet");
     using _timers = scene.clock.install();
     scene.bot.emit("login");
@@ -106,7 +106,7 @@ for (const place of ["pond", "tunnel"] as const) for (const rate of RATES)
     // The pond bot floats at y 61.2 (head in water); it then bobs up to the surface (y 63.5), as the existing shallow cases do.
     if (place === "pond") scene.bot.entity.position.y = 63.5;
     await scene.clock.advance(3 * scene.packetMs);
-    const ticks = place === "pond" ? 100 : 60;
+    const ticks = place === "pond" ? 0 : 60;
     const diving = new Diving(scene.bot, scene.world);
     const requests: NavigateOptions["movements"]["dive"][] = [];
     const start = scene.clock.now();
@@ -114,13 +114,18 @@ for (const place of ["pond", "tunnel"] as const) for (const rate of RATES)
       requests.push(request.movements.dive);
       return { status: "completed", elapsedMs: 0 };
     });
-    await scene.clock.advance(ticks * 1_000 / rate - 50 - 1);
-    assert.equal(requests.length, 0, `${rate} tps: no route before ${ticks} server ticks of observation`);
-    await scene.clock.settle(run, 51, 1);
+    if (place === "tunnel") {
+      await scene.clock.advance(ticks * 1_000 / rate - 50 - 1);
+      assert.equal(requests.length, 0, `${rate} tps: no route before ${ticks} server ticks of observation`);
+    }
+    await scene.clock.settle(run, place === "pond" ? 0 : 51, 1);
     assert.equal(requests.length, 1);
     assert.equal(scene.clock.now() - start, ticks * 1_000 / rate, `${ticks} server ticks of observation, ${rate} tps`);
     assert.equal(requests[0]?.airTicks, place === "pond" ? undefined : 300, "as the observation without a tracker ends today");
-    assert.equal(scene.left("physicsTick"), 0);
+    await scene.clock.advance(60_000);
+    assert.equal(requests.length, 1, "no late route after the former observation window");
+    for (const event of ["physicsTick", "death", "respawn", "chunkColumnLoad", "chunkColumnUnload"]) assert.equal(scene.left(event), 0, event);
+    assert.equal(scene.clock.pendingGlobalTimers(), 0);
   });
 
 test("a respawn that clears the metadata of a bot with its head in water leaves it observing, not inferred full", async () => {

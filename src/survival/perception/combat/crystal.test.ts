@@ -7,12 +7,14 @@ import type { CombatController } from "../../control/combat/contract.js";
 import { CrystalObservation } from "./crystal.js";
 
 import { createDestroyEndCrystalAction } from "../../../actions/destroy-end-crystal/index.js";
-import type { NavigationRuntime } from "../../../navigation/index.js";
+import { createNavigationRuntime, type NavigationRuntime } from "../../../navigation/index.js";
 import { ActionRunner } from "../../../session/action-runner.js";
+import { observation as navigationObservation, planningStart } from "../../../test-support/navigation.js";
 import type { FootingRecovery } from "../../responses/footing.js";
+import { crystalOpeningGoal } from "../../responses/end/crystal-openings.js";
 
 /** The selected crystal #42 above the bot; the scene's blocks and carried items are the test's. */
-function fixture(options: Pick<FakeBotOptions, "carried" | "cells" | "groundY" | "slots" | "clock"> = {}) {
+function fixture(options: Pick<FakeBotOptions, "carried" | "cells" | "groundY" | "slots" | "clock" | "loadedColumns"> = {}) {
   const { bot, clock, combat, entities, server, world } = createFakeBot({
     ...options,
     server: { startAge: 100 },
@@ -220,31 +222,76 @@ for (const [ammunition, held] of Object.entries(AMMUNITION)) {
 test("crystal bow search accepts distant clear shots without preferring a blocked closer stance", async () => {
   // A tower face between the near stance and the crystal; the far stance's ray passes above it.
   const tower = Object.fromEntries([71, 72, 73, 74, 75].flatMap((y) => [-2, -1, 0, 1, 2].map((z) => [`20,${y},${z}`, "obsidian"])));
-  const f = fixture({ carried: { bow: 1, arrow: 8 }, cells: tower });
-  f.bot.deactivateItem = () => {};
-  f.bot.entity.position.set(100, 64, 0);
-  f.bot.findBlocks = options => {
-    const openingFloor = new Vec3(-15, 63, 0);
-    assert.ok(options.maxDistance! >= f.bot.entity.position.distanceTo(openingFloor), "include shots on the far side of a tower across the island");
-    return [openingFloor];
-  };
-  let checked = false;
-  const navigation = { navigate: async ({ goal }: Parameters<NavigationRuntime["navigate"]>[0]) => {
-    const resolved = goal.resolve({} as never);
+  const f = fixture({ carried: { bow: 1, arrow: 8 }, groundY: null,
+    cells: { ...tower, "10,63,0": "end_stone", "-15,63,0": "end_stone" }, clock: createFakeClock({ mode: "mocked" }) });
+  using _timers = f.clock.install();
+  f.bot.entity.position.set(10.5, 64, 0.5);
+  await using runtime = createNavigationRuntime(f.bot);
+  let matcherCalls = 0;
+  f.bot.findBlocks = () => { matcherCalls++; return [new Vec3(-15, 63, 0)]; };
+  let scores: number[] = [];
+  const navigate: NavigationRuntime["navigate"] = async ({ goal }) => {
+    const resolved = goal.resolve(navigationObservation(10, 64, 0));
     assert.equal(resolved.kind, "active");
-    if (resolved.kind === "active") {
-      const near = { feet: { x: 10, y: 64, z: 0 } } as never;
-      const far = { feet: { x: -15, y: 64, z: 0 } } as never;
-      assert.equal(resolved.isSatisfied(near, {} as never), false);
-      assert.equal(resolved.isSatisfied(far, {} as never), true, "a clear shot over 30 horizontal blocks is eligible");
-      assert.ok(resolved.heuristic(far) < resolved.heuristic(near), "guide toward the valid opening, even when it is farther from the tower");
-      checked = true;
-    }
-    return { status: "failed", reason: "search checked", elapsedMs: 1 } as const;
-  } } as unknown as NavigationRuntime;
+    const near = planningStart(new Vec3(10, 64, 0), 0).node;
+    const far = planningStart(new Vec3(-15, 64, 0), 0).node;
+    assert.equal(resolved.isSatisfied(near, runtime.world), false);
+    assert.equal(resolved.isSatisfied(far, runtime.world), true, "a clear shot over 30 horizontal blocks is eligible");
+    scores = [resolved.heuristic(far), resolved.heuristic(near)];
+    return { status: "stopped", reason: "search checked", elapsedMs: 1 } as const;
+  };
   using observation = new CrystalObservation(f.bot, 42, "bow");
-  await f.run(new EndCombat(f.bot, navigation, { needed: false } as FootingRecovery).crystal(42, new AbortController().signal, observation));
-  assert.equal(checked, true);
+  await f.run(new EndCombat(f.bot, { ...runtime, navigate }, { needed: false } as FootingRecovery)
+    .crystal(42, new AbortController().signal, observation));
+  assert.equal(matcherCalls, 0, "the synchronous firing matcher never runs");
+  assert.deepEqual(scores, [0, 100], "a 25-block approach scores 100 movement ticks");
+});
+
+for (const populated of [false, true]) test(populated ? "crystal hints keep 32 openings with stable ties"
+  : "a crystal goal with zero hints still accepts and rechecks unsampled support", async () => {
+  const cells: Record<string, string> = {};
+  if (populated) {
+    cells["6,63,0"] = cells["-6,63,0"] = "end_stone";
+    for (let i = 0; i < 31; i++) cells[`${Math.floor(i / 7)},63,${i % 7 - 3}`] = "end_stone";
+  }
+  const { bot, clock, target, world } = fixture({ cells, groundY: null, clock: createFakeClock({ mode: "mocked" }) });
+  using _timers = clock.install();
+  bot.entity.position.set(0.5, 64, 0.5);
+  await using runtime = createNavigationRuntime(bot);
+  const active = (await crystalOpeningGoal({ bot, world: runtime.world, target: target.position, revision: "test",
+    signal: new AbortController().signal, obsolete: () => false, eligible: () => true }))?.resolve(navigationObservation(0, 64, 0));
+  assert.equal(active?.kind, "active");
+  const at = (x: number) => planningStart(new Vec3(x, 64, 0), 0).node;
+  const supported = (x: number) => active.isSatisfied(at(x), runtime.world);
+  if (populated)
+    assert.deepEqual([active.heuristic(at(6)), active.heuristic(at(-6)), supported(-6)], [0, 24, true]);
+  else {
+    assert.deepEqual([active.heuristic(at(0)), active.progress?.(at(0)), supported(0)], [0, 0, false]);
+    const floor = new Vec3(0, 63, 0);
+    world.setCell(floor, "end_stone");
+    assert.equal(supported(0), true);
+    world.setCell(floor, "air");
+    assert.equal(supported(0), false);
+  }
+});
+
+test("the timed opening slice abandons a cursor after it has visited an opening", async () => {
+  const loadedColumns = Array.from({ length: 81 }, (_, i) => [Math.floor(i / 9) - 4, i % 9 - 4] as const);
+  const { bot, clock, target } = fixture({ groundY: 63, loadedColumns });
+  await using runtime = createNavigationRuntime(bot);
+  const stop = new AbortController();
+  let reads = 0, atAbort = 0;
+  // Use the real event loop for compute slicing. The shared mocked clock does not advance during a synchronous slice.
+  const goal = crystalOpeningGoal({ bot, world: runtime.world, target: target.position, revision: "test",
+    signal: stop.signal, obsolete: () => false, eligible: () => {
+      if (++reads !== 1) return false;
+      setImmediate(() => { atAbort = reads; stop.abort(new Error("cancel during packed scan")); });
+      return true;
+    } });
+  await assert.rejects(goal, /cancel during packed scan/);
+  await clock.advance(50);
+  assert.ok(atAbort > 0);
+  assert.equal(reads, atAbort, "the abandoned cursor never evaluates another candidate");
 });
 
 test("explicit melee reports staircase supplies instead of falling back to a carried bow", async () => {

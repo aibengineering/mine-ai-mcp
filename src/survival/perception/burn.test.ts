@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
-import { burnLeft, recordFireContact } from "./burn.js";
+import { Vec3 } from "vec3";
+import { fireAt } from "./body.js";
+import { burnLeft, recordFireContact, releaseBurnObservation } from "./burn.js";
 import { readFireDanger } from "./fire-danger.js";
 
 /** The server's burn after a fire block, read in tick counts by contract check `fire-block-burn`: the longest of 5 runs at 20 and at 10 tps (2026-11-21: 177 for a soul fire block at 20 tps). */
@@ -158,4 +160,34 @@ test("burning episodes of one life add one death listener, and a death still cle
   assert.ok(burnLeft(bot).ticks > 0, "the second life burns");
   bot.emit("death");
   assert.deepEqual(burnLeft(bot), { ticks: 0, hp: 0 }, "the second death clears the episode too");
+});
+
+test("releasing burn observation detaches once, forgets lava and rearms for a later fire contact", () => {
+  const { bot } = burningBody();
+  const added = listenersAddedSince(bot);
+  try {
+    recordFireContact(bot, "lava", bot.time.age);
+    assert.equal(added("death"), 1);
+    releaseBurnObservation(bot);
+    releaseBurnObservation(bot);
+    assert.equal(added("death"), 0, "release must detach the actual death callback");
+    assert.deepEqual(burnLeft(bot), { ticks: 0, hp: 0 }, "release must forget the old lava episode");
+    recordFireContact(bot, "fire", bot.time.age);
+    assert.equal(added("death"), 1, "release must forget the marker so the next observation rearms");
+    assert.deepEqual(burnLeft(bot), { ticks: 177, hp: 9 }, "a later fire contact does not inherit lava");
+    bot.emit("death");
+    assert.equal(added("death"), 0);
+    assert.deepEqual(burnLeft(bot), { ticks: 0, hp: 0 });
+  } finally {
+    bot.emit("death");
+    releaseBurnObservation(bot);
+  }
+});
+
+test("fireAt is true on fire and soul fire, false on a campfire and on an unloaded cell (1.21.4)", () => {
+  const { bot } = createFakeBot({ cells: { "0,64,0": "fire", "1,64,0": "soul_fire", "2,64,0": "campfire" } });
+  assert.equal(fireAt(bot, new Vec3(0, 64, 0)), true);
+  assert.equal(fireAt(bot, new Vec3(1, 64, 0)), true);
+  assert.equal(fireAt(bot, new Vec3(2, 64, 0)), false, "campfire is not in the 1.21.4 fire tag");
+  assert.equal(fireAt(bot, new Vec3(1000, 64, 1000)), false, "a cell in an unloaded chunk is not fire");
 });

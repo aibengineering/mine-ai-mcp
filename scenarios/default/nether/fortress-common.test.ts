@@ -3,17 +3,104 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
-import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
+import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { watch } from "../../../src/test-support/pending.ts";
 import { COVER_REFUSED_CODE } from "../../../src/survival/state/cover-obligation.ts";
 import { STALLED_CODE } from "../../../src/survival/state/request-stall.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../../tests/minecraft/drivers/server-ticks.ts";
 import type { Runtime } from "../../src/runtime.ts";
-import { navigateWithOneReturn, waitForIdleRunner } from "./fortress-common.ts";
+import { navigateWithOneReturn, releaseThreats, waitForIdleRunner } from "./fortress-common.ts";
+import * as common from "./fortress-common.ts";
 
 const input = { x: 4, y: 64, z: 7, range: 1 };
 const PACKET_TICKS = 20;
 /** The hand-back's own ceiling for a test: far past any scripted wait, so a hang shows as a settle error. */
 const SETTLE_MS = 5 * DRIVER_CLOCK_STOPPED_MS;
+
+test("shared tagged-release descriptor preserves original bytes and token escaping", () => {
+  assert.deepEqual(common.fortressReleaseCommands('frozen_"token'), [
+    "/execute as @e[tag=fortress_trial] run data merge entity @s {NoAI:0b}",
+    '/tellraw @s "frozen_\\"token"',
+  ]);
+});
+
+for (const rate of [20, 10, "stopped"] as const) for (const ending of ["abort", "death", "disconnect"] as const) {
+  test(`unanswered release cancels its query on ${ending} at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const commands: string[] = [];
+    const h = createFakeBot({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate },
+      overrides: { chat: (command: string) => { commands.push(command); } } });
+    if (rate === "stopped") h.server.stop();
+    const stop = new AbortController();
+    const added = listenersAddedSince(h.bot);
+    let settlements = 0;
+    const pending = releaseThreats({ bot: h.bot, signal: stop.signal });
+    void pending.then(() => settlements++, () => settlements++);
+    const state = watch(pending);
+    const rejection = assert.rejects(pending, /abort|died|disconnect/u);
+    await clock.advance(50);
+    if (ending === "abort") stop.abort(new Error("release abort"));
+    else if (ending === "death") h.combat.setHealth(0);
+    else h.bot.emit("end", "release disconnect");
+    await clock.advance(50);
+    assert.equal(state.over, true, "unanswered release must cancel its pending query");
+    await rejection;
+    for (const event of ["messagestr", "death", "end", "time"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), 0, "release poll cancelled immediately");
+    const writes = commands.length;
+    assert.equal(writes, 2);
+    await clock.advance(45_000);
+    assert.equal(commands.length, writes, "no late release writes");
+    assert.equal(settlements, 1);
+    for (const event of ["messagestr", "death", "end", "time"]) assert.equal(added(event), 0, event);
+    assert.equal(getEventListeners(stop.signal, "abort").length, 0);
+    assert.equal(clock.pendingTimers(), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("a stopped release expires on the existing stall bound and removes its pending query", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = createFakeBot({ clock, overrides: { chat: () => {} } });
+  h.server.stop();
+  const added = listenersAddedSince(h.bot);
+  const pending = releaseThreats({ bot: h.bot, signal: new AbortController().signal });
+  const state = watch(pending), rejection = assert.rejects(pending, /stalled/u);
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS - 50);
+  assert.equal(state.over, false);
+  await clock.settle(rejection, 100);
+  for (const event of ["messagestr", "death", "end"]) assert.equal(added(event), 0, event);
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+for (const rate of [20, 10]) {
+  test(`only this release's private token completes its query at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const commands: string[] = [];
+    const h = createFakeBot({ clock, server: { ticksPerSecond: rate },
+      overrides: { chat: (text: string) => { commands.push(text); } } });
+    const added = listenersAddedSince(h.bot);
+    const pending = releaseThreats({ bot: h.bot, signal: new AbortController().signal }), state = watch(pending);
+    assert.equal(commands.length, 2);
+    assert.ok(commands[1]!.startsWith("/tellraw @s "));
+    const token = JSON.parse(commands[1]!.slice("/tellraw @s ".length)) as string;
+    assert.deepEqual(commands, common.fortressReleaseCommands(token));
+    // Pure private answer input: tellraw/token transport measured by T22i, no fake command handler.
+    h.bot.emit("messagestr", "fortress_native_ai_ready", "system", undefined as never);
+    h.bot.emit("messagestr", `echo ${token}`, "system", undefined as never);
+    await clock.advance(50);
+    assert.equal(state.over, false);
+    h.bot.emit("messagestr", token, "system", undefined as never);
+    await clock.settle(pending, 50);
+    for (const event of ["messagestr", "death", "end"]) assert.equal(added(event), 0, event);
+    await clock.advance(45_000);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 type Output = Awaited<ReturnType<Runtime["run"]>>;
 const output = (result: { status: string; error?: string }, durationMs = 400) =>

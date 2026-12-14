@@ -7,6 +7,9 @@ world:
   seed: "-5335131384818472281"
   difficulty: normal
   gamerules: { doMobSpawning: false, naturalRegeneration: true }
+# The world seed fixes the enderman loot rolls (three zeros here): the hunt's pearl could never drop. Seed 11 drops it at the first kill (T13ae).
+setup:
+  - "random reset minecraft:entities/enderman 11"
 # The recorded group whose bodies obstruct local roof positions at the site.
 entities:
   - { type: enderman, pos: [-242.5, 80, 470.045], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pair"]}' }
@@ -25,9 +28,15 @@ players:
       - { item: diamond_chestplate, count: 1 }
       - { item: diamond_leggings, count: 1 }
       - { item: golden_boots, count: 1 }
-      - { item: netherrack, count: 17 }
+      # The hunt's roofs and relocations spend blocks: 17 gave the materials refusal in 5 of 30 results (T13ae).
+      # The first 10 tps gate measured up to 138 gross placements (n=20). Twice that rounds up to five stacks (T13ae).
+      - { item: netherrack, count: 320 }
       - { item: cooked_beef, count: 36 }
 client:
   command: bun
   args: ["../../src/client-host.ts", "./enderman-expedition-site.ts"]
-goal: { kind: completion, who: SiteHunter, timeout: 90 }
+# a13 T13ae accepted gate ran at timeout 240 and stillTicks 1220 with 320 netherrack.
+# Passing maxima were 704 ticks and 133.934 game s at 20 tps (n=30), and 442 ticks and 122.889 game s at 10 tps (n=20).
+# Double the maxima and round up to 20 ticks and 10 game s.
+# Evidence under <work dir>/run-data-t13ae/ includes after-revised-20, after-revised-10, and after-10 (supply).
+goal: { kind: completion, who: SiteHunter, timeout: 270, stillTicks: 1420 }

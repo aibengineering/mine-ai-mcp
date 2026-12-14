@@ -1,14 +1,16 @@
 import type { Step } from "./actions.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
-import type { Facing, Variants } from "./building/blueprint.ts";
+import type { BlockRole, Facing, Variants } from "./building/blueprint.ts";
 import type { HouseSize } from "./building/house.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
+import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
-import type { BotSnapshot, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, ItemCount, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 
@@ -47,6 +49,8 @@ export interface KnownPlace {
   readonly detail: string;
   /** A house it built for itself: its own home. */
   readonly own?: boolean;
+  /** The home record's place: the house it calls home (see {@link HomeRecord}); only AgentMemory's own list sets it. */
+  readonly home?: boolean;
   /**
    * A house it built: what is needed to build it again in place. `materials` holds only the roles built with other
    * blocks than the style's; any such role makes the house temporary. Older notes have none.
@@ -59,13 +63,31 @@ export interface KnownPlace {
     readonly materials: Materials;
     /** Substitute stairs and slabs, saved at build time; older notes keep full blocks. */
     readonly shapes?: Variants;
+    /** The roles built as plain full blocks even with the style's own block (a house from a list of blocks); older notes have none. */
+    readonly plainRoles?: readonly BlockRole[];
     readonly owner?: string;
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;
   };
 }
 
+/**
+ * The house the character calls home: its first own house, or the one it set with `set_home`. Kept apart from its
+ * places: a home is never forgotten by the newer places (see AgentMemory.knownPlaces).
+ */
+export interface HomeRecord {
+  readonly name: string;
+  readonly door: Position;
+  readonly facing: Facing;
+  readonly dimension: string;
+  /** The house's bounding box, as built. */
+  readonly min: Position;
+  readonly max: Position;
+  readonly house: NonNullable<KnownPlace["house"]>;
+}
+
 export interface ChatInput {
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly message: PlayerMessage;
   /** Recent chat around the agent, oldest first, including its own lines. */
@@ -131,6 +153,10 @@ export const MAX_STEP_FAILURES = 2;
 export const MAX_REFUSALS = 3;
 /** How far it must have moved since a step last failed for the step to be allowed again. */
 export const MOVED_BLOCKS = 8;
+/** What lifts the refusal of a step that failed twice (`agent/failed-steps.ts` `changed`). */
+export const REFUSAL_LIFTS = `what you carry changes, you are ${MOVED_BLOCKS} or more blocks from where it failed, or bedtime starts or ends`;
+/** Steps of the current objective shown to the work tier: the latest ones are what it needs. */
+export const PROMPT_STEPS = 10;
 
 /** A step that failed lately, for any objective (its key from `stepKey`); its second failure refuses it. */
 export interface EarlierFailure {
@@ -139,13 +165,22 @@ export interface EarlierFailure {
   readonly detail: string;
   readonly objective: string;
   readonly minutesAgo: number;
-  /** How many times it failed in the last {@link FAILED_STEP_MINUTES} minutes (the latest is the one shown). */
+  /**
+   * How many times it failed in the last {@link FAILED_STEP_MINUTES} minutes in the current bed window (by day or at
+   * bedtime; a failure with an unknown window counts in both). The latest is the one shown.
+   */
   readonly count: number;
-  /** The inventory or the position differs from the state after its last failure: a refused step is then allowed again. */
+  /**
+   * The inventory or the position differs from the state after its last failure, or the bed window differs from the
+   * window of its last failure: a refused step is then allowed again.
+   */
   readonly changed: boolean;
 }
 
 export interface WorkInput {
+  readonly stay?: import("./agent/stay.ts").StayView | null;
+  readonly made?: MadeSoFar | null;
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly objective: Objective;
   readonly snapshot: BotSnapshot;
@@ -160,6 +195,8 @@ export interface WorkInput {
   readonly earlierFailures?: readonly EarlierFailure[];
   /** It owns a house with temporary parts: only then is `improve_house` offered in the skill list. */
   readonly ownsTemporaryHouse?: boolean;
+  /** It has a home record: only then is `store_items` offered in the skill list. */
+  readonly hasHome?: boolean;
   /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.
@@ -171,6 +208,10 @@ export interface WorkInput {
     /** The step label running now, null when none runs. */
     readonly running: string | null;
     readonly deciding: boolean;
+    /** The step an earlier situation chose that has not started (it waits on the stack): another step replaces it, carry on lets it run. */
+    readonly chosen?: string;
+    /** The step the last answer picked though the menu hid it (`view.withheld`), and why: this call asks again. */
+    readonly refused?: { readonly pick: string; readonly reason: string };
   };
   /** Step key -> refusals since that step last ran; mutable, owned by the agent's work for this objective (counted here, reset there). */
   readonly refused?: Map<string, number>;
@@ -183,7 +224,10 @@ export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string }
   | { readonly kind: "done"; readonly summary: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
-  | { readonly kind: "give_up"; readonly reason: string };
+  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
+
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies";
+export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /** The same sentence once case, punctuation and spacing are set aside. */
 export function sameWords(a: string, b: string): boolean {
@@ -192,6 +236,8 @@ export function sameWords(a: string, b: string): boolean {
 }
 
 export interface GoalInput {
+  readonly stay?: import("./agent/stay.ts").StayView | null;
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly snapshot: BotSnapshot;
   readonly places: readonly KnownPlace[];
@@ -210,6 +256,7 @@ export interface GoalInput {
    * the first, else the second. Empty when none is available.
    */
   readonly drawn: readonly Activity[];
+  readonly basics?: readonly string[];
   /** The chance of each available activity, most likely first: the kinds of work its "for" may name. */
   readonly chances: readonly ActivityChance[];
 }

@@ -341,6 +341,8 @@ test("a held call whose signal aborts leaves the line; the next one gets the slo
   assert.deepEqual(fake.entered, ["running", "next"]);
   assert.equal(stayer.listeners(), 0, "the waiter that got the slot dropped its listener");
   assert.equal(queue.inFlight(), 0);
+  assert.equal(queue.waiting(), 0);
+  assert.equal(queue.free(), true, "no slot is left held (plan 2026-12-13-l6fix-nightfall T2 test 4: a stopped work call waiting for a slot)");
 });
 
 test("a held call whose signal is already aborted never reaches the model", async () => {

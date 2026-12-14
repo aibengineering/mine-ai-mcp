@@ -1,6 +1,8 @@
 import type { ResponseContinuation } from "../contract.js";
 import type { AnsweredEntry, Facts } from "../../state/answered.js";
-import type { HostileResponseResult, HostileSettlement } from "./response-result.js";
+import type {
+  DeflectResponseResult, EvadeResponseResult, FightResponseResult, HostileResponseResult, HostileSettlement,
+} from "./response-result.js";
 import { evadeDetail } from "../../responses/evade-detail.js";
 import { chainSuffix } from "../../state/threat-chains.js";
 import { stallReason } from "../../state/request-stall.js";
@@ -28,6 +30,8 @@ export function completeResponse(physical: HostileResponseResult, signal: AbortS
 function responseSummary(physical: HostileResponseResult): { outcome: string; error: string | null } {
   switch (physical.response) {
     case "evade":
+      if (physical.result.kind === "reconsidered")
+        return { outcome: "reconsidered", error: `A ranged contact joined: the evade stopped for a ${physical.result.hide.reason} hide; the next hostile decision reads it again` };
       return physical.result.kind === "separated"
         ? { outcome: "safe_separation", error: null }
         : { outcome: physical.result.kind === "failed" ? "failed" : "capability_limit", error: physical.result.reason };
@@ -60,6 +64,7 @@ function responseSummary(physical: HostileResponseResult): { outcome: string; er
         case "capability_blocked":
           return { outcome: "capability_limit", error: `${result.reason}: ${result.observation}` };
         case "defence_required":
+        case "handed_over":
           return { outcome: "disengaged", error: result.observation };
         case "failed":
           return { outcome: "failed", error: result.observation };
@@ -125,11 +130,28 @@ export function responseContinuation(settlement: HostileSettlement): ResponseCon
             : physical.result.kind === "reflected";
     if (resume) return settlement.chain && settlement.chain.responses >= 2
       ? { kind: "resume", reason: settlementReason(settlement, true) } : { kind: "resume" };
-    if (physical.response === "evade" && physical.result.kind === "exhausted"
+    // A fight handed over for health leaves its request waiting: the reflex's next decision is the hide or evade it named.
+    if (physical.response === "fight" && physical.result.kind === "handed_over")
+      return { kind: "hold", reason: settlementReason(settlement) };
+    if (physical.response === "evade" && (physical.result.kind === "exhausted" || physical.result.kind === "reconsidered")
       || physical.response === "deflect" && physical.result.kind !== "reflected")
       return { kind: "hold", reason: settlementReason(settlement) };
   }
   return { kind: "return", reason: settlementReason(settlement) };
+}
+
+/**
+ * An unseparated second flight is spent however it ended; a first one that ran out of clock or route is told apart (D5).
+ * A clock that ended on its wall backstop (a stopped or very slow server) spent no game ticks: `flight_wall_expired`.
+ * A result with no `clockEnd` (a P4-26 receipt) keeps `flight_ran_out`.
+ */
+function flightFailure({ reason, result }: EvadeResponseResult): AnsweredEntry["failure"] | null {
+  if (result.kind === "separated" || result.kind === "reconsidered") return null;
+  if (reason === "second_flight") return { kind: "second_flight_spent", why: result.reason };
+  if (result.kind === "exhausted" && result.endedBy === "clock" && result.clockEnd === "wall")
+    return { kind: "flight_wall_expired", why: result.reason };
+  const ranOut = result.kind === "exhausted" && (result.endedBy === "clock" || result.endedBy === "route_completed");
+  return { kind: ranOut ? "flight_ran_out" : result.kind, why: result.reason };
 }
 
 export function responseFailure(settlement: HostileSettlement): AnsweredEntry["failure"] | null {
@@ -141,9 +163,9 @@ export function responseFailure(settlement: HostileSettlement): AnsweredEntry["f
   switch (physical.response) {
     case "fight": {
       const result = physical.result;
-      if (["died", "contact_ended", "cancelled", "bot_died"].includes(result.kind)) return null;
+      if (["died", "contact_ended", "cancelled", "bot_died", "handed_over"].includes(result.kind)) return null;
       return {
-        kind: result.kind === "unreachable" && result.premise === "no_confirmed_damage" ? result.premise : result.kind,
+        kind: result.kind === "unreachable" && result.premise ? result.premise : result.kind,
         why: "observation" in result ? result.observation : "The target left observation without a death.",
       };
     }
@@ -152,12 +174,19 @@ export function responseFailure(settlement: HostileSettlement): AnsweredEntry["f
         ? { kind: "enclosure_failed", why: physical.result.error ?? "The enclosure could not be completed." }
         : null;
     case "evade":
-      return physical.result.kind === "separated" ? null : { kind: physical.result.kind, why: physical.result.reason };
+      return flightFailure(physical);
     case "deflect":
       return physical.result.kind === "reflected"
         ? null
         : { kind: "deflection_unobserved", why: physical.result.observation };
   }
+}
+
+/** A non-hide result as plain facts: a handed-over evade carries its hide's threats as copies, like every other threat list here. */
+function resultFacts(result: FightResponseResult["result"] | EvadeResponseResult["result"] | DeflectResponseResult["result"]): Facts {
+  return result.kind === "reconsidered"
+    ? { ...result, hide: { ...result.hide, threats: result.hide.threats.map(threat => ({ ...threat, position: { ...threat.position } })) } }
+    : { ...result };
 }
 
 export function describeResponse(settlement: HostileSettlement): Facts {
@@ -169,7 +198,7 @@ export function describeResponse(settlement: HostileSettlement): Facts {
         ...receipt.followUp,
         startPosition: { ...receipt.followUp.startPosition }, ends: receipt.followUp.ends.map(end => ({ ...end })),
       } : receipt.followUp),
-      result: { ...receipt.followUp.result },
+      result: resultFacts(receipt.followUp.result),
       finalPosition: { ...receipt.followUp.finalPosition },
       threats: receipt.followUp.threats.map(threat => ({ ...threat, position: { ...threat.position } })),
       finalDistances: receipt.followUp.finalDistances.map(entry => ({ ...entry })),
@@ -185,7 +214,7 @@ export function describeResponse(settlement: HostileSettlement): Facts {
           result:
             settlement.physical.response === "hide"
               ? { ...settlement.physical.result, error: settlement.physical.result.error ?? null }
-              : { ...settlement.physical.result },
+              : resultFacts(settlement.physical.result),
         }
       : null,
   };

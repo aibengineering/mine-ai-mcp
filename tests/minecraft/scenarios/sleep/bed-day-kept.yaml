@@ -1,0 +1,40 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-day-kept
+tags: [regression, exclusive]
+description: A bed sleep by day places a bed and sets the respawn point; no night is slept, so the take-back does not run and the bed stays.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sleep-take-back.ts]
+reset: []
+setup:
+  - fill -6 -62 -6 6 -62 6 stone
+  - fill -6 -61 -6 6 -61 6 water
+  - fill -7 -61 -7 7 -60 -7 stone
+  - fill -7 -61 7 7 -60 7 stone
+  - fill -7 -61 -7 -7 -60 7 stone
+  - fill 7 -61 -7 7 -60 7 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 0 -61 0 stone
+  - fill 2 -61 0 3 -61 0 stone
+  - difficulty peaceful
+  - gamerule playersSleepingPercentage 101
+  - gamerule doDaylightCycle true
+  - time set 6000
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+params:
+  protect:
+    corner_a: { x: 2, y: -60, z: 0 }
+    corner_b: { x: 3, y: -60, z: 0 }
+    label: bed-day-kept footprint
+  expectTakeBack: none
+goal:
+  kind: all
+  goals:
+    - { kind: blocksAt, block: red_bed, positions: [[2, -60, 0], [3, -60, 0]] }
+    - { kind: completion, who: Actor }

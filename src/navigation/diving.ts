@@ -390,6 +390,8 @@ export class Diving {
 
   /** The air the server has not reported yet, observed before the first route is planned. */
   async #observeAir(options: NavigateOptions, session: DiveSession, lifetime: AbortSignal): Promise<void> {
+    // A dry route consumes no breath; unknown air must not hold it before its first search.
+    if (!botEyesInWater(this.bot)) return;
     // Servers omit unchanged default air metadata on login. Observe the first
     // shallow head immersion before admitting any dive; full air is inferred only by
     // `air-supply.ts` (a body never under water since it spawned), never here.
@@ -472,6 +474,7 @@ export class Diving {
       const air = airSupplyTicks(this.bot) ?? FULL_AIR_TICKS;
       const dive = options.movements.allowSwimming ? { dive: { origin: this.bot.entity.position.clone(), airTicks: air, toAir: true } } : {};
       return await navigate({ movements: { ...options.movements, ...dive }, goal, signal: options.signal,
+        ...(options.routeAdmission && { routeAdmission: options.routeAdmission }),
         timeoutMs: serverPacedWallMs(budget.ticks),
         stopSignal: AbortSignal.any([budget.signal, session.cancelled.signal, ended.signal, ...(stopSignal ? [stopSignal] : [])]) });
     } finally {

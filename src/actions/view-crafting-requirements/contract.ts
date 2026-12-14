@@ -11,7 +11,8 @@ import {
 export const VIEW_CRAFTING_REQUIREMENTS = "view_crafting_requirements" as const;
 export const VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION =
   "Inspect one shared recursive crafting plan for every requested item. Reports selected recipe trees, carried materials, missing leaf materials, and crafting-table requirements without crafting anything. " +
-  "Where recipes accept several materials (any wood's planks for sticks, a table or wooden tools) and none is carried, prefer names the ones to plan with, in order, e.g. the logs that grow nearby; otherwise the first in registry order is named.";
+  "Where recipes accept several materials (any wood's planks for sticks, a table or wooden tools) and none is carried, prefer names the ones to plan with, in order, e.g. the logs that grow nearby; otherwise the first in registry order is named. " +
+  "Avoid softly penalizes missing leaves ahead of seen and prefer; it does not assert absence, carried units remain usable, and the best concrete unmet plan is returned if all alternatives need avoided leaves.";
 
 /** Preferred materials one request may name: every wood and a few more. */
 export const MAX_PREFERRED_MATERIALS = 32;
@@ -22,13 +23,15 @@ export const viewCraftingRequirementsInputSchema = craftingRequestInputSchema.ex
     .max(MAX_PREFERRED_MATERIALS)
     .optional()
     .describe("Materials to plan with, in order, where recipes accept several and none is carried (e.g. nearby logs)."),
+  avoid: z.array(z.string().min(1)).optional().describe("Soft penalty on missing leaves ahead of seen and prefer; carried units remain usable. This does not assert absence; if all alternatives need avoided leaves, the best concrete unmet plan is returned."),
 });
 export interface ViewCraftingRequirementsRequest extends CraftingRequest {
   readonly prefer?: readonly string[];
+  readonly avoid?: readonly string[];
 }
 export function parseViewCraftingRequirementsRequest(input: unknown): ViewCraftingRequirementsRequest {
-  const { prefer, ...rest } = viewCraftingRequirementsInputSchema.parse(input ?? {});
-  return { ...parseCraftingRequest(rest), prefer: prefer ?? [] };
+  const { prefer, avoid, ...rest } = viewCraftingRequirementsInputSchema.parse(input ?? {});
+  return { ...parseCraftingRequest(rest), prefer: prefer ?? [], avoid: avoid ?? [] };
 }
 
 const requestedItemSchema = z.strictObject({

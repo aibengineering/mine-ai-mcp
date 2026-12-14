@@ -41,6 +41,7 @@ export class TemplateBuildRig {
   /** The pid file's content: `{ pid, root }` per registered server. */
   readonly pidFile: { pid: number; root: string }[] = [];
   readonly calls: BuildCall[] = [];
+  readonly buildStarted = Promise.withResolvers<void>();
   readonly servers: FakeBuildServer[] = [];
   readonly leased: number[] = [];
   readonly released: number[] = [];
@@ -103,6 +104,7 @@ export class TemplateBuildRig {
           startServer: () => ports.startServer(options.version, join(this.storeDir, "build.tmp-1"), {}),
         };
         this.calls.push(call);
+        this.buildStarted.resolve();
       }),
     });
     // A real build ends when the daemon stops (its server stops, or its start is refused). A fake build has no server, so the

@@ -32,6 +32,7 @@ client:
   command: bun
   args: ["../../src/client-host.ts", "./enderman-expedition.ts"]
 params:
+  allow_below_margin: true
   approach: [100, 56, 2]
 goal:
   kind: all

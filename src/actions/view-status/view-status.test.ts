@@ -9,9 +9,152 @@ import { watchServerTags } from "../../world/server-tags.js";
 import { recordFireContact } from "../../survival/perception/burn.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
+import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
+import { recordEvent } from "../../bot-data/event-log.js";
+import { createMobSightings } from "../../world/mob-sightings.js";
+
+test("status exposes recent death ages and preserves unknown old records", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  for (const payload of [
+    { dimension: "overworld", position: { x: 1.234, y: 64, z: 0 }, cause: null },
+    { dimension: "overworld", position: { x: 2, y: 64, z: 0 }, cause: "fell", worldAge: 23_980 },
+    { dimension: "overworld", position: { x: 3, y: 64, z: 0 }, cause: null, worldAge: 24_001 },
+  ]) recordEvent(data, bot.username, { type: "player_death", observedAt: "now", summary: "died", payload });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const recent = Reflect.get(situation, "recentDeaths");
+  assert.ok(Array.isArray(recent));
+  assert.deepEqual(recent.map((death) => death.worldTicksAgo), [null, 20, null]);
+  assert.equal("carried" in recent[2], false);
+  assert.equal(Reflect.get(situation.lastDeath!, "worldTicksAgo"), null);
+  assert.match(formatViewStatusResult({ status: "succeeded", situation }), /Recent deaths: 3/);
+  const old = { ...situation, lastDeath: { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, observedAt: "old", cause: null } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: old }).success, true);
+  const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null, carried: [{ item: "bread", count: 1 }] };
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "new", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1.234, y: 64, z: 0 }, cause: null, worldAge: 24_000, context,
+  } });
+  const current = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: current });
+  assert.equal(parsed.situation.lastDeath?.worldTicksAgo, 0);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.worldTicksAgo, 0);
+  assert.deepEqual(parsed.situation.lastDeath?.carried, [{ item: "bread", count: 1 }]);
+  assert.deepEqual(parsed.situation.recentDeaths?.[0]?.carried, [{ item: "bread", count: 1 }]);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.position.x, 1.23);
+  assert.match(formatViewStatusResult(parsed), /Recent deaths: 4, newest 0 ticks ago/);
+  for (const field of ["lastDeath", "recentDeaths"] as const) {
+    for (const carried of [undefined, []] as const) {
+      const { carried: _carried, ...withoutCarried } = parsed.situation.lastDeath!;
+      const death = carried === undefined ? withoutCarried : { ...withoutCarried, carried };
+      const changed = { ...parsed.situation, [field]: field === "lastDeath" ? death : [death] };
+      assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: changed }).success, true);
+    }
+    for (const [count, valid] of [[0, false], [-1, false], [0.5, false], [1, true]] as const) {
+      const death = { ...parsed.situation.lastDeath!, carried: [{ item: "bread", count }] };
+      const changed = { ...parsed.situation, [field]: field === "lastDeath" ? death : [death] };
+      assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: changed }).success, valid, `${field} ${count}`);
+    }
+  }
+  const noTime = createFakeBot({ server: { timePacketYet: false } }).bot;
+  Object.assign(noTime, { username: bot.username });
+  assert.equal(observeLiveSituation(noTime, data, idleActivity).recentDeaths?.[0]?.worldTicksAgo, null);
+});
+
+test("status death records carry pileChecked once a visit checked the pile", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1, y: 64, z: 0 }, cause: null, worldAge: 24_000 } });
+  recordEvent(data, bot.username, { type: "death_pile_checked", observedAt: "visit", summary: "looked", payload: {
+    deathObservedAt: "died", outcome: "empty" } });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
+  assert.equal(parsed.situation.lastDeath?.pileChecked, true);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.pileChecked, true);
+});
+
+test("status action forwards changing source evidence without inventory changes", async (t) => {
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2 } });
+  let stone = "cobblestone";
+  const seen = (item: string) => ({ count: item === stone ? 10 : 0, nearest: item === stone ? 1 : null });
+  const action = createViewStatusAction(bot, temporaryBotData({ botId: bot.username, closeAfter: t }), idleActivity, undefined, undefined, undefined, seen);
+  for (const expected of ["cobblestone", "cobbled_deepslate"]) {
+    stone = expected;
+    const result = viewStatusResultSchema.parse(await action.execute({}, {}));
+    assert.ok(result.situation.toolUpgrade?.ingredients.includes(expected));
+  }
+});
+
+test("status reads current floored cave feet, preserving unknown and the 512-read budget", async (t) => {
+  const cases: { name: string; options: FakeBotOptions; roof?: number; want: boolean | null }[] = [
+    { name: "cave at negative fractional feet", options: { position: { x: -0.2, y: 64.9, z: 0.8 }, cells: { "-1,70,0": "stone" } }, want: true },
+    { name: "open", options: {}, want: false },
+    { name: "unloaded", options: { loadedColumns: [] }, want: null },
+    { name: "last budgeted read", options: {}, roof: 575, want: true },
+    { name: "budget exhausted", options: {}, roof: 576, want: null },
+  ];
+  for (const { name, options, roof, want } of cases) {
+    await t.test(name, async (t) => {
+      const { bot, world } = createFakeBot({ groundY: 63, ...options });
+      if (roof !== undefined) {
+        Object.assign(bot.game, { height: 1024 });
+        world.setCell(new Vec3(0, roof, 0), "stone");
+      }
+      const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+      const action = createViewStatusAction(bot, data, idleActivity);
+      for (let read = 0; read < 2; read++) {
+        const result = viewStatusResultSchema.parse(await action.execute({}, {}));
+        assert.equal(result.situation.inCave, want, name);
+        const text = formatViewStatusResult(result);
+        assert.ok(text.includes(`in cave: ${want === null ? "unknown" : want ? "yes" : "no"}`), name);
+      }
+    });
+  }
+});
+
+test("status rereads a changed roof and feet without waiting for cave history", async (t) => {
+  const { bot, world } = createFakeBot({ groundY: 63, cells: { "0,70,0": "stone" } });
+  const action = createViewStatusAction(bot, temporaryBotData({ botId: bot.username, closeAfter: t }), idleActivity);
+  assert.equal((await action.execute({}, {})).situation.inCave, true);
+  world.setCell(new Vec3(0, 70, 0), "air");
+  assert.equal((await action.execute({}, {})).situation.inCave, false);
+  world.setCell(new Vec3(1, 70, 0), "stone");
+  bot.entity.position.set(1.8, 64.9, 0.2);
+  assert.equal((await action.execute({}, {})).situation.inCave, true);
+});
+
+test("sightings lists the mob species with places and none loaded, never a dropped item, arrow or player", (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const registry = h.bot.registry.entitiesByName;
+  const gone = (name: string, x: number) => {
+    const item = name === "item" ? { name: "dirt", count: 1 } : undefined;
+    const entity = h.entities.spawn({ name, entityType: registry[name]!.id, position: new Vec3(x, 64, 0), item });
+    h.entities.remove(entity.id);
+  };
+  gone("cow", 100.5);
+  gone("sheep", 105.5);
+  gone("pig", 110.5);
+  h.entities.spawn({ name: "pig", entityType: registry.pig!.id, position: new Vec3(120.5, 64, 0) });
+  gone("item", 40.5);
+  gone("arrow", 60.5);
+  gone("player", 80.5);
+  try {
+    const situation = observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.deepEqual(situation.sightings, [
+      { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
+      { species: "sheep", places: [{ x: 105, y: 64, z: 0, distance: 105, minutesAgo: 0, count: 1 }] },
+    ]);
+    assert.match(formatViewStatusResult({ status: "succeeded", situation }), /^- Out of sight \(go_to X Z walks to one\): a cow went out of sight 0 minutes ago at 100 0, 100 blocks from you; a sheep went out of sight 0 minutes ago at 105 0, 105 blocks from you$/mu);
+    const empty = observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.equal("sightings" in empty, false);
+    assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: empty }), /Out of sight/u);
+  } finally { sightings.dispose(); }
+});
 
 test("status names unknown melee cost instead of pricing a hoglin harmless", (t) => {
   const { bot } = createFakeBot({ entities: { 2: { name: "hoglin", position: new Vec3(2.5, 64, 0.5) } } });
@@ -152,6 +295,7 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
       { slot: 45, location: "off-hand", name: "shield", count: 1, held: false, durability: { remaining: 336, maximum: 336 }, families: ["shield"] },
     ],
     foods: [],
+    rawFood: { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 },
   });
   // Players, the bot's own entity, and dropped items are in no mob category, and
   // the loaded-mob summary reaches entities the bounded threat list cannot: the
@@ -416,4 +560,72 @@ test("a carried diamond_sword reports families [sword]; item_families names ship
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
   assert.equal(observeLiveSituation(bot, data, idleActivity).item_families.source, "server");
+});
+
+test("a carried raw food names its cooked form", (t) => {
+  const bot = liveBot({ carried: { 9: { name: "beef", count: 3 }, 10: { name: "bread", count: 2 } } });
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const foods = observeLiveSituation(bot, data, idleActivity).inventory.foods;
+  // Most filling first: bread (5 points) before beef (3).
+  assert.deepEqual(foods, [
+    { name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null },
+    { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } },
+  ]);
+  const text = formatViewStatusResult(viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) }));
+  assert.match(text, /beef x3 \(3 hunger points, 1\.8 saturation each; cooks into cooked_beef, 8\)/);
+  // Guard: the literals above follow the registry; a data change fails here, not silently.
+  assert.equal(bot.registry.foodsByName.beef?.foodPoints, 3);
+  assert.equal(bot.registry.foodsByName.cooked_beef?.foodPoints, 8);
+});
+
+test("the raw-food rule follows policy edits and reset", async (t) => {
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const never = liveBot({ carried: { 9: { name: "beef", count: 3 } } });
+  const policy = new SurvivalPolicyState(never);
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { food: { raw: { allow: "never" } } }, lifetime: { kind: "session" }, reason: "test" });
+  assert.deepEqual(observeLiveSituation(never, data, idleActivity).inventory.rawFood, {
+    allow: "never",
+    hungerAtMost: 6,
+    healthBelow: 10,
+    regenerationHunger: 18,
+  });
+  await policy.reset("test reset");
+  assert.equal(observeLiveSituation(never, data, idleActivity).inventory.rawFood.allow, "emergency_only");
+});
+
+test("hostilesNow counts around each death", (t) => {
+  const { bot } = createFakeBot({
+    position: { x: 0.5, y: 64, z: 0.5 },
+    groundY: 63,
+    loadedColumns: [[0, 0], [7, 0]],
+    entities: {
+      2: { name: "zombie", position: { x: 115.5, y: 64, z: 0.5 } },
+      3: { name: "zombie", position: { x: 8.5, y: 64, z: 0.5 } },
+    },
+  });
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  const payload = (x: number) => ({ dimension: "overworld", position: { x, y: 64, z: 0.5 }, cause: null, worldAge: 24_000 });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "unloaded", summary: "died", payload: payload(400.5) });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "near", summary: "died", payload: payload(120.5) });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
+  assert.deepEqual(parsed.situation.lastDeath?.hostilesNow, [{ name: "zombie", count: 1, nearest: 5 }]);
+  assert.equal(parsed.situation.recentDeaths?.[1]?.hostilesNow, null);
+  const withoutFacts = { ...parsed.situation, lastDeath: { ...parsed.situation.lastDeath!, hostilesNow: undefined, place: undefined } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: withoutFacts }).success, true);
+});
+
+test("a death's place and hostilesNow parse when present and bad values are refused", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null,
+    place: { inCave: null, surfaceY: 59, hostiles: [{ name: "zombie", count: 2, nearest: 3 }] } };
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1, y: 31, z: 0 }, cause: null, worldAge: 24_000, context } });
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) });
+  assert.deepEqual(parsed.situation.lastDeath?.place, context.place);
+  const badCount = { ...parsed.situation.lastDeath!, place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 0, nearest: 3 }] } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: { ...parsed.situation, lastDeath: badCount } }).success, false);
 });

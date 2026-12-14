@@ -1,13 +1,13 @@
 import { Vec3 } from "vec3";
 import { driveHorizontalSteering } from "../../../navigation/steering/local-steering.js";
-import { standingCell } from "../../positioning/combat/geometry.js";
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { clearPlannedRay, standingCell } from "../../positioning/combat/geometry.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { observedEyeHeight } from "../../../world/block-visibility.js";
 import { clearCombatRay } from "../../../world/entity-geometry.js";
 import type { CombatOutcome } from "../../control/combat/contract.js";
 import { serverPacedWallMs } from "../../../world/world-age.js";
 import { positionThreat } from "../../perception/combat/observations.js";
-import { roofLurePath, type RoofPosition } from "../../positioning/combat/planner.js";
+import { roofLurePath, roofMeleeOpening, type RoofPosition } from "../../positioning/combat/planner.js";
 import type { ProgressBudget } from "../../state/budgets.js";
 import { aimPoint } from "../../weapons/aim.js";
 import { canMeleeTarget } from "../../weapons/melee.js";
@@ -22,6 +22,8 @@ import type { FightWeapons } from "./weapons.js";
 
 export type TacticalStep =
   { readonly kind: "ready" | "continue" } | { readonly kind: "outcome"; readonly outcome: CombatOutcome };
+/** One walk out from the roof, kept while its report is still owed. */
+interface Lure { readonly home: Vec3; readonly targetStart: Vec3; readonly responded: () => boolean }
 /** Provocation, roof preparation and confirmed-damage windows for one quarry. */
 export class EndermanFight {
   state: EndermanRoof = { kind: "unprepared" };
@@ -30,6 +32,9 @@ export class EndermanFight {
   private stationarySince = 0;
   private nextBaitTick = 0;
   private returnPath: Vec3[] = [];
+  /** The lure's end cell while the bot stays on it to be looked back at. */
+  private gazeStand: Vec3 | null = null;
+  private heldLure: Lure | null = null;
   constructor(
     readonly scene: FightScene,
     readonly weapons: FightWeapons,
@@ -144,11 +149,15 @@ export class EndermanFight {
   private async lureRoof(cell: Vec3, provoke: boolean): Promise<void> {
     this.nextBaitTick = this.scene.elapsedTicks + 20;
     if (!this.scene.position.hasHeightProtection() || !this.scene.bot.entity.onGround) return;
-    const path = roofLurePath(this.scene.navigation.world, cell, this.scene.requestedTarget.position);
+    const target = positionThreat(this.scene.bot, this.scene.requestedTarget);
+    const opening = provoke ? this.gazeOpening : (at: Vec3) =>
+      roofMeleeOpening(this.scene.navigation.world, at, target, observedEyeHeight(this.scene.bot.entity));
+    const path = roofLurePath(this.scene.navigation.world, cell, target.position, [], opening);
     if (path.length < 2) return;
     const initial = this.scene.requestedTarget.position.clone();
     const responded = () => provoke ? this.scene.roofTargetHostile()
       : this.scene.requestedTarget.position.distanceTo(initial) >= 0.2;
+    const lure: Lure = { home: cell, targetStart: initial, responded };
     const stop = () => responded() || this.scene.settled() || ("budget" in this.state && this.state.budget.exhausted) || this.weapons.contact() !== null;
     if (this.weapons.currentLoadout().shield) await this.weapons.raiseGuard();
     this.scene.reportDecision({ kind: "response", evidence: {
@@ -165,38 +174,84 @@ export class EndermanFight {
             this.returnPath.push(path[index - 1]!);
             const moved = await this.steerRoof(path[index]!, signal, stop, provoke);
             if (moved.kind !== "arrived") break;
+            if (provoke && index === path.length - 1) this.gazeStand = path[index]!;
           }
-          this.scene.reportDecision({ kind: "response", evidence: {
-            boundary: "enderman_roof_bait", stage: "return", targetId: this.scene.targetId,
-            responded: responded(), targetStart: { ...initial }, targetNow: { ...this.scene.requestedTarget.position },
-            position: { ...this.scene.bot.entity.position },
-          } });
-          await this.returnToRoof(signal);
+          // The server answers only a held stare, so turning back on arrival never provokes.
+          const stays = this.holdsGaze();
+          this.reportLureTurn(lure, stays ? "gaze_hold" : "return");
+          if (!stays) await this.returnToRoof(signal);
         });
       } finally { this.locomotion.footing.start(); }
     });
+    // A held lure finishes when its deferred walk home does.
+    if (this.gazeStand) this.heldLure = lure;
+    else this.finishLure(lure);
+  }
+  private reportLureTurn(lure: Lure, stage: "gaze_hold" | "return") {
+    this.scene.reportDecision({ kind: "response", evidence: {
+      boundary: "enderman_roof_bait", stage, targetId: this.scene.targetId,
+      responded: lure.responded(), targetStart: { ...lure.targetStart },
+      targetNow: { ...this.scene.requestedTarget.position }, position: { ...this.scene.bot.entity.position },
+    } });
+  }
+  private finishLure(lure: Lure) {
     this.nextBaitTick = this.scene.elapsedTicks + 20;
     this.scene.reportDecision({ kind: "response", evidence: {
       boundary: "enderman_roof_bait", stage: "finished", targetId: this.scene.targetId,
-      position: { ...this.scene.bot.entity.position }, centered: this.scene.position.at(cell),
+      position: { ...this.scene.bot.entity.position }, centered: this.scene.position.at(lure.home),
     } });
   }
-  async maintain(): Promise<TacticalStep> {
-    if (this.returnPath.length) {
-      const returned = await this.locomotion.positionEffect(async (signal) => {
-        await this.locomotion.footing.stop(signal);
-        try { await this.scene.execution.run("lure", () => this.returnToRoof(signal)); }
-        finally { this.locomotion.footing.start(); }
-      });
-      if (returned.kind === "interrupted") return { kind: "continue" };
-      if (this.returnPath.length && this.scene.bot.entity.onGround) {
-        // Changed terrain can invalidate the saved path. Replan protection
-        // from the observed position rather than retrying a blocked return.
-        this.returnPath = [];
-        this.setRoof({ kind: "unprepared" });
-      }
-      return { kind: "continue" };
+  private readonly gazeOpening = (at: Vec3) => clearPlannedRay(this.scene.navigation.world, [],
+    at.offset(0.5, observedEyeHeight(this.scene.bot.entity), 0.5), aimPoint(this.scene.bot, this.scene.requestedTarget));
+  private eyeInSight(): boolean {
+    const eye = this.scene.bot.entity.position.offset(0, observedEyeHeight(this.scene.bot.entity), 0);
+    return clearCombatRay(this.scene.bot.world, eye, aimPoint(this.scene.bot, this.scene.requestedTarget));
+  }
+  /** Stay on the reached opening only while the stare can still be answered; anything else releases it for good. */
+  private holdsGaze(): boolean {
+    // A selected protected recovery pauses the quarry clocks, so the provocation window could no longer end the hold.
+    const holds = this.gazeStand !== null && this.state.kind === "provoking" && !this.state.budget.exhausted &&
+      this.scene.recoveryTarget === null &&
+      !this.scene.settled() && !this.scene.roofTargetHostile() && this.weapons.contact() === null &&
+      this.scene.bot.entity.position.floored().equals(this.gazeStand) && this.eyeInSight();
+    if (!holds) this.gazeStand = null;
+    return holds;
+  }
+  /** One turn of looking the quarry in the eyes from where the body stands. */
+  private async stare(guarded: boolean): Promise<TacticalStep> {
+    if (guarded) await this.weapons.raiseGuard();
+    await this.scene.execution.run("lure", async () => {
+      await this.weapons.face(this.scene.requestedTarget);
+      await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
+    });
+    return { kind: "continue" };
+  }
+  /** Walk the saved lure corridor back, first holding the stare while its opening can still be answered. */
+  private async resumeLure(): Promise<TacticalStep> {
+    const wasHolding = this.gazeStand !== null;
+    // Preparation never runs from the exposed opening: it builds and commits where the body stands.
+    if (this.holdsGaze()) return this.stare(this.weapons.currentLoadout().shield !== null);
+    if (wasHolding && this.heldLure) this.reportLureTurn(this.heldLure, "return");
+    const returned = await this.locomotion.positionEffect(async (signal) => {
+      await this.locomotion.footing.stop(signal);
+      try { await this.scene.execution.run("lure", () => this.returnToRoof(signal)); }
+      finally { this.locomotion.footing.start(); }
+    });
+    if (returned.kind === "interrupted") return { kind: "continue" };
+    if (this.returnPath.length && this.scene.bot.entity.onGround) {
+      // Changed terrain can invalidate the saved path. Replan protection
+      // from the observed position rather than retrying a blocked return.
+      this.returnPath = [];
+      this.setRoof({ kind: "unprepared" });
     }
+    if (!this.returnPath.length && this.heldLure) {
+      this.finishLure(this.heldLure);
+      this.heldLure = null;
+    }
+    return { kind: "continue" };
+  }
+  async maintain(): Promise<TacticalStep> {
+    if (this.returnPath.length) return this.resumeLure();
     if (this.state.kind === "committed") {
       const unusable = this.scene.movement === "pursue" &&
         standingCell(this.scene.navigation.world, this.state.cell) &&
@@ -374,8 +429,7 @@ export class EndermanFight {
             ),
           };
         if (this.state.plan.placements.length === 0 && this.scene.position.hasHeightProtection() &&
-          roofLurePath(this.scene.navigation.world, this.state.plan.cell, this.scene.requestedTarget.position).some((at) =>
-            clearCombatRay(this.scene.bot.world, at.offset(0.5, observedEyeHeight(this.scene.bot.entity), 0.5), aimPoint(this.scene.bot, this.scene.requestedTarget)))) {
+          roofLurePath(this.scene.navigation.world, this.state.plan.cell, this.scene.requestedTarget.position, [], this.gazeOpening).some(this.gazeOpening)) {
           await this.lureRoof(this.state.plan.cell, true);
           return { kind: "continue" };
         }
@@ -401,12 +455,7 @@ export class EndermanFight {
           this.setRoof({ ...this.state, plan: planned.plan });
           return { kind: "continue" };
         }
-        if (guarded) await this.weapons.raiseGuard();
-        await this.scene.execution.run("lure", async () => {
-          await this.weapons.face(this.scene.requestedTarget);
-          await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal);
-        });
-        return { kind: "continue" };
+        return this.stare(guarded);
       }
       // Native hostility is the admission for construction, not a look or a
       // fixed delay. Stop staring and build the previously priced roof now.
@@ -451,7 +500,7 @@ export class EndermanFight {
       if (guarded) await this.weapons.raiseGuard();
       await this.scene.execution.run("hold", async () => {
         await this.weapons.faceGuard();
-        await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal);
+        await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
       });
       return { kind: "continue" };
     }

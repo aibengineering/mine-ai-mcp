@@ -26,7 +26,9 @@
  */
 import type { Bot } from "mineflayer";
 import { monotonicNow } from "../../../utils/monotonic-clock.js";
+import { createTurnYield, type TurnYieldOptions } from "../../../utils/turn-yield.js";
 import { nearEntityGoal, type BlockPosition, type MovementPolicy, type Navigate } from "../../index.js";
+import type { WaterPursuitAllowance } from "./water-pursuit.js";
 
 /** A loaded Mineflayer entity, which is what `matches` is asked about. */
 export type MinecraftEntity = Bot["entities"][number];
@@ -93,7 +95,7 @@ export type EngagementOutcome =
    * reach, as an enderman does when it teleports onto a canopy. That is a stop
    * on this target, like a refused route, and the next loaded one is pursued.
    */
-  | { readonly kind: "unreachable"; readonly reason: string }
+  | { readonly kind: "unreachable"; readonly reason: string; readonly waterStop?: true }
   /**
    * The fight ended without a verdict on the target, and the hunt ends with it.
    * The reason is the caller's own account of what happened, which the settle
@@ -116,6 +118,8 @@ export interface HuntRequest {
   /** Moving quarry whose long approaches should be reconsidered while the route owns the body. */
   readonly reconsiderApproach?: boolean;
   readonly signal?: AbortSignal;
+  /** Logical request allowance retained by the caller across resumable process runs. */
+  readonly waterPursuit?: WaterPursuitAllowance;
   /**
    * Route execution, injectable so the process can be exercised without a
    * server. Every bug this loop can have is in how it reacts to a route's
@@ -129,6 +133,8 @@ export interface HuntRequest {
   /** Target sightings when selection changes, plus the refreshed final target when the hunt stops. */
   readonly onTargets?: (targets: readonly HuntTarget[]) => void | Promise<void>;
   readonly onTargetChanged?: (change: HuntTargetChange) => void;
+  /** The clock and turn of the pursuit's event-loop yield; tests drive them. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 export interface HuntResult {
@@ -170,7 +176,7 @@ export class HuntTargeting {
 
   /** Whether any target was given up on for refusing routes, which "no targets" would hide. */
   get abandoned(): boolean {
-    return this.#lastStop !== null;
+    return this.#lastStop !== null || this.request.waterPursuit?.exhausted() === true;
   }
 
   /** One entity as a target: where it is, and how far the bot is from it. */
@@ -205,10 +211,13 @@ export class HuntTargeting {
    * There is no radius: the client-loaded set is the census bound.
    */
   scan(): readonly HuntTarget[] {
+    const water = this.request.waterPursuit;
+    const excludeWater = water?.exhausted() === true;
     const targets = Object.values(this.bot.entities ?? {})
       .filter((entity) => entity.id !== this.bot.entity?.id)
       .filter((entity) => !this.#retired.has(entity.id))
       .filter((entity) => this.request.matches(entity))
+      .filter((entity) => !excludeWater || !water!.isWater(entity.id))
       .map((entity) => this.#sight(entity));
     for (const target of targets) this.#normalizeStop(target);
     const eligible = targets.filter((target) => (this.#stops.get(target.id)?.count ?? 0) < MAX_TARGET_STOPS);
@@ -278,7 +287,12 @@ export class HuntTargeting {
     this.#selectionReason = reason;
   }
 
-  stop(target: HuntTarget, reason: string): void {
+  /**
+   * Record a stop on this target. A stop the allowance generated (its own expiry, already told in
+   * `reason()`) is not fed back as ordinary failure context, so the final reason states it once.
+   */
+  stop(target: HuntTarget, reason: string, generated: boolean = false): void {
+    if (!generated) this.request.waterPursuit?.recordStop(reason);
     const previous = this.#stops.get(target.id);
     this.#stops.set(target.id, {
       count: (previous?.count ?? 0) + 1,
@@ -306,7 +320,11 @@ export class HuntTargeting {
     status: HuntResult["status"],
     stop?: { readonly target: HuntTarget; readonly reason: string },
   ): Promise<HuntResult> {
+    this.request.signal?.throwIfAborted();
     if (this.request.isSatisfied()) return { status: "satisfied", reason: null };
+    if ((status === "unreachable" || status === "no_targets") && this.request.waterPursuit?.exhausted()) {
+      return { status: "unreachable", reason: this.request.waterPursuit.reason() };
+    }
     const observed = stop ?? this.#lastStop;
     if (!observed) return { status, reason: null };
     // The physical engagement may have moved both bodies since selection.
@@ -318,115 +336,124 @@ export class HuntTargeting {
   }
 }
 
+/** A substantially closer alternative must stay in the selected quarry's safety tier. */
+function closerQuarry(bot: Bot, request: HuntRequest, targeting: HuntTargeting, id: number): HuntTarget | null {
+  const current = targeting.sight(id);
+  const alternative = targeting.scan().find((target) => target.id !== id);
+  if (!current || !alternative ||
+    (request.targetTier?.(bot.entities[alternative.id]!) ?? 0) >
+      (request.targetTier?.(bot.entities[current.id]!) ?? 0) ||
+    alternative.distance > current.distance * RECONSIDER_DISTANCE_RATIO) return null;
+  return alternative;
+}
+
+/** Own just this route's reconsideration listeners and stop signal. */
+function watchApproach(bot: Bot, request: HuntRequest, targeting: HuntTargeting, entity: MinecraftEntity) {
+  const reconsider = new AbortController();
+  let ticks = 0;
+  let selectedPosition = entity.position.clone();
+  const consider = (reason: string) => {
+    if (reconsider.signal.aborted) return;
+    const alternative = closerQuarry(bot, request, targeting, entity.id);
+    if (!alternative) return;
+    targeting.prefer(alternative, reason);
+    reconsider.abort(reason);
+  };
+  const onPhysicsTick = () => {
+    if (++ticks % RECONSIDER_EVERY_TICKS === 0) consider("closer target during approach");
+  };
+  const onEntityMoved = (moved: MinecraftEntity) => {
+    if (moved.id !== entity.id) return;
+    const teleported = selectedPosition.distanceTo(moved.position) >= TELEPORT_DISTANCE;
+    selectedPosition = moved.position.clone();
+    if (teleported) consider("selected target teleported");
+  };
+  if (request.reconsiderApproach) {
+    bot.on("physicsTick", onPhysicsTick);
+    bot.on("entityMoved", onEntityMoved);
+  }
+  return {
+    signal: request.reconsiderApproach ? reconsider.signal : undefined,
+    [Symbol.dispose]: () => {
+      if (!request.reconsiderApproach) return;
+      bot.off("physicsTick", onPhysicsTick);
+      bot.off("entityMoved", onEntityMoved);
+    },
+  };
+}
+
+/** Join the local route before charging stops or the next physical step begins. */
+async function approachQuarry(bot: Bot, request: HuntRequest, targeting: HuntTargeting, entity: MinecraftEntity) {
+  using reconsider = watchApproach(bot, request, targeting, entity);
+  using waterLeg = request.waterPursuit?.start(entity.id, "route");
+  const stopSignal = waterLeg && reconsider.signal
+    ? AbortSignal.any([waterLeg.signal, reconsider.signal])
+    : waterLeg?.signal ?? reconsider.signal;
+  // No maximumRadius: this is the hunt's walk, not a reflex detour. The
+  // quarry's hostile field must not price the approach away from it.
+  const route = await request.route({
+    movements: request.movements,
+    goal: nearEntityGoal({ id: entity.id }, request.contactRange),
+    stepField: null,
+    ...(request.signal && { signal: request.signal }),
+    ...(stopSignal && { stopSignal }),
+  });
+  request.signal?.throwIfAborted();
+  return reconsider.signal?.aborted ? null : { route, waterExpired: waterLeg?.expired === true };
+}
+
+/** Preserve target-local stops and closing checks after the physical approach joins. */
+function recordApproach(bot: Bot, request: HuntRequest, targeting: HuntTargeting, target: HuntTarget,
+  approach: NonNullable<Awaited<ReturnType<typeof approachQuarry>>>): void {
+  const { route, waterExpired } = approach;
+  const remaining = bot.entities[target.id];
+  const arrived = targeting.sight(target.id);
+  if (!remaining || !request.matches(remaining) || arrived === null) {
+    targeting.retire(target.id, "The previous target was no longer loaded after its approach.");
+    return;
+  }
+  if (route.status === "stopped") {
+    targeting.stop(target, route.reason, waterExpired);
+    return;
+  }
+  if (arrived.distance > request.contactRange && !targeting.recordClosing(arrived)) {
+    targeting.stop(arrived, "the route completed without closing on the target");
+  }
+}
+
+/** Pursue eligible loaded quarry, preserving caller ownership across local approach stops. */
 export async function hunt(bot: Bot, request: HuntRequest): Promise<HuntResult> {
   const targeting = new HuntTargeting(bot, request);
-
-  while (!request.isSatisfied()) {
+  const turn = createTurnYield("hunt-process hunt", request.turnYield);
+  for (;;) {
+    await turn();
+    // Asked after the turn: a pickup handled during it can have met the quantity.
+    if (request.isSatisfied()) break;
     request.signal?.throwIfAborted();
     const targets = targeting.scan();
     await targeting.announce(targets);
-    // Nothing matching left, which is not the same as nothing matching ever: a
-    // target given up on for refusing every route was found and could not be
-    // reached, and saying "none loaded" would hide that.
+    // Found-but-unreachable quarry must not be reported as never loaded.
     if (targets.length === 0) return targeting.settle(targeting.abandoned ? "unreachable" : "no_targets");
-
     const target = targets[0]!;
     targeting.select(target);
     const entity = bot.entities[target.id];
     if (!entity) continue;
     const refused = request.preflight?.(entity);
     if (refused) return targeting.settle("capability_blocked", { target, reason: refused });
-    if (target.distance <= request.contactRange) {
-      const engagement = await request.engage(target.id);
-      if (engagement.kind === "stopped") return targeting.settle("stopped", { target, reason: engagement.reason });
-      if (engagement.kind === "unreachable") {
-        targeting.stop(target, engagement.reason);
-        continue;
-      }
-      // Defeated or vanished, the target has no verdict left to give; the next
-      // loaded one is the hunt's answer, not this one again.
-      targeting.retire(
-        target.id,
-        engagement.kind === "defeated" ? "The previous engagement was completed." : "The previous target was lost.",
-      );
+    if (target.distance > request.contactRange) {
+      const route = await approachQuarry(bot, request, targeting, entity);
+      if (route) recordApproach(bot, request, targeting, target, route);
       continue;
     }
-
-    // No `maximumRadius`: the reflex's approach is a detour bound, and this is
-    // the walk itself. `stepField: null` for the same reason the fight's routes
-    // say it — a pursuit walks toward the very thing a hostile field prices.
-    const reconsider = new AbortController();
-    let reconsidered = false;
-    let ticks = 0;
-    let selectedPosition = entity.position.clone();
-    const consider = (reason: string) => {
-      if (reconsidered) return;
-      const current = targeting.sight(target.id);
-      const alternative = targeting.scan().find(({ id }) => id !== target.id);
-      if (
-        !current ||
-        !alternative ||
-        alternative.id === current.id ||
-        (request.targetTier?.(bot.entities[alternative.id]!) ?? 0) >
-          (request.targetTier?.(bot.entities[current.id]!) ?? 0) ||
-        alternative.distance > current.distance * RECONSIDER_DISTANCE_RATIO
-      )
-        return;
-      reconsidered = true;
-      targeting.prefer(alternative, reason);
-      reconsider.abort(reason);
-    };
-    const onPhysicsTick = () => {
-      if (++ticks % RECONSIDER_EVERY_TICKS === 0) consider("closer target during approach");
-    };
-    const onEntityMoved = (moved: MinecraftEntity) => {
-      if (moved.id !== target.id) return;
-      const teleported = selectedPosition.distanceTo(moved.position) >= TELEPORT_DISTANCE;
-      selectedPosition = moved.position.clone();
-      if (teleported) consider("selected target teleported");
-    };
-    if (request.reconsiderApproach) {
-      bot.on("physicsTick", onPhysicsTick);
-      bot.on("entityMoved", onEntityMoved);
-    }
-    let route;
-    try {
-      route = await request.route({
-        movements: request.movements,
-        goal: nearEntityGoal({ id: target.id }, request.contactRange),
-        stepField: null,
-        ...(request.signal && { signal: request.signal }),
-        ...(request.reconsiderApproach && { stopSignal: reconsider.signal }),
-      });
-    } finally {
-      if (request.reconsiderApproach) {
-        bot.off("physicsTick", onPhysicsTick);
-        bot.off("entityMoved", onEntityMoved);
-      }
-    }
-    if (reconsidered) continue;
-    // A target can die or unload while navigation returns its invalid goal.
-    // That ends this target's pursuit, not the hunt's reachability; settling
-    // with no targets also lets the caller gather any resulting loaded drops.
-    const remaining = bot.entities[target.id];
-    if (!remaining || !request.matches(remaining)) {
-      targeting.retire(target.id, "The previous target was no longer loaded after its approach.");
+    const engagement = await request.engage(target.id);
+    request.signal?.throwIfAborted();
+    if (engagement.kind === "stopped") return targeting.settle("stopped", { target, reason: engagement.reason });
+    if (engagement.kind === "unreachable") {
+      targeting.stop(target, engagement.reason, engagement.waterStop === true);
       continue;
     }
-    if (route.status === "stopped") {
-      targeting.stop(target, route.reason);
-      continue;
-    }
-
-    const arrived = targeting.sight(target.id);
-    if (arrived === null) {
-      targeting.retire(target.id, "The previous target was no longer loaded after its approach.");
-      continue;
-    }
-    if (arrived.distance > request.contactRange && !targeting.recordClosing(arrived)) {
-      targeting.stop(arrived, `the route completed without closing on the target`);
-    }
+    targeting.retire(target.id,
+      engagement.kind === "defeated" ? "The previous engagement was completed." : "The previous target was lost.");
   }
-
   return targeting.settle("satisfied");
 }

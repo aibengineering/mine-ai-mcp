@@ -1,0 +1,60 @@
+template: ../../../templates/flat-single-action.yaml
+name: p426-hide-knocked-skeleton
+tags: [reliability]
+description: Independent P4-26 owned-phase knock evidence and successor request; the bot starts on the second layer, one terrace below the apex. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/hurt-no-food.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -60 -64 80 -40 64 air"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  # Each layer reaches two further to +x, the way the knock pushes: the shaft dug where the knocked body lands keeps a
+  # solid head side, so the hide can finish its shelter (even steps left it open in 29 of 29 surviving trials, 2026-12-06).
+  - "fill -11 -60 -11 13 -60 11 dirt"
+  - "fill -10 -59 -10 12 -59 10 dirt"
+  - "fill -9 -58 -9 11 -58 9 dirt"
+  - "fill -8 -57 -8 10 -57 8 dirt"
+  - "fill -7 -56 -7 9 -56 7 dirt"
+  - "fill -6 -55 -6 8 -55 6 dirt"
+  - "fill -5 -54 -5 7 -54 5 dirt"
+  - "fill -4 -53 -4 6 -53 4 dirt"
+  - "fill -3 -52 -3 5 -52 3 dirt"
+  - "fill -2 -51 -2 4 -51 2 dirt"
+  - "fill -1 -50 -1 3 -50 1 dirt"
+  - "setblock 0 -49 0 grass_block"
+setup: [difficulty normal]
+players:
+  - name: Actor
+    # The start is one terrace below the apex: at the apex a shaft's cap has no solid face and the shell estimate
+    # refuses the hide (Task 1b), so the scene would end in an evade it does not prove.
+    pos: [1.8, -49, 0.5]
+    health: 6
+    op: true
+    # Too few to wall in, a three-cell shaft's drops included: the hide digs a shaft, an owned phase wherever the body
+    # stops, and the knock pends in the shaft dig (30 of 30 trials, 2026-12-06). Walling in has an owned phase only for
+    # a body off its cell's middle, which the takeover's timing decides.
+    inventory: [{ item: dirt, count: 6 }]
+params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
+  mode: knock
+  hide_policy: when_exposed
+  mobs: [{ type: skeleton, at: [-5.5, -48, 0.5] }, { type: zombie, at: [-2.5, -48, 0.5] }]
+  observe_ticks: 560
+  target: [48, -60, 0]
+  next_target: [8, -60, 8]
+  # All six new scenes at 20/10 tps, max 340 ticks; two times that measured maximum.
+  successor_ticks: 680
+  foreground_ticks: 1100
+goal:
+  kind: completion
+  who: Actor
+  timeout: 360
+  stillTicks: 1160 # two times measured max 580 (protective hold since 27711e00), rounded up to 20

@@ -225,6 +225,39 @@ test("the refusal says where, the last refusal counts, when the next try comes a
   assert.match(text, /needs no walking/u);
 });
 
+test("the refusal ends with the facts read as it is built, whole after a long last refusal", () => {
+  const clock = manualClock();
+  const body = bodyAt();
+  let carried = "No block carried to build with.";
+  const watch = new PinnedWatch({ position: body.position, clock, facts: () => carried });
+  for (let n = 0; n < 3; n++) watch.recordFailure(`no path ${"x".repeat(1_000)}`);
+  clock.advance(10 * MINUTE);
+  assert.equal(watch.refusal(), null, "nothing to say before an escape failed");
+  watch.escapeFailed();
+  assert.ok(watch.refusal()?.endsWith("needs no walking. No block carried to build with."), watch.refusal() ?? "");
+  carried = "Carried to build with: 3 oak_planks.";
+  assert.ok(watch.refusal()?.endsWith("needs no walking. Carried to build with: 3 oak_planks."), watch.refusal() ?? "");
+});
+
+/** The last refusal the `[PINNED]` message quotes when the escape failed with `reason`. */
+function quoted(reason: string): string {
+  const made = watchWith();
+  for (let n = 0; n < 3; n++) made.watch.recordFailure(reason);
+  made.clock.advance(10 * MINUTE);
+  made.watch.escapeFailed();
+  return /\(last refusal: (.*)\)\. Going anywhere/u.exec(made.watch.refusal() ?? "")?.[1] ?? "";
+}
+
+test("a long last refusal keeps its start and its end, the way down it closes with, within 400 characters", () => {
+  const start = "[NAVIGATION_STOPPED] Pathfinder stopped: no path found";
+  const end = "The nearest way down is a drop of 21 blocks to 1 -60 1024, about 18 health (your danger line is 8 and you have 20).";
+  const long = quoted(`${start}; ${"every reachable place was searched; ".repeat(20)}${end}`);
+  assert.ok(long.startsWith(start) && long.endsWith(end) && long.includes(" ... "), long);
+  assert.equal(long.length, 400);
+  assert.equal(quoted("x".repeat(400)), "x".repeat(400), "400 characters are quoted whole");
+  assert.equal(quoted(`a${"x".repeat(399)}b`), `a${"x".repeat(197)} ... ${"x".repeat(196)}b`, "one character more is shortened in the middle");
+});
+
 test("a short window is told in seconds", () => {
   const clock = manualClock();
   const body = bodyAt();

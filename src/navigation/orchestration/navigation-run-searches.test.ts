@@ -1,10 +1,15 @@
 // navigation run: what each search plans with after a movement failure, the step field snapshot and a caged bot.
-import { exactBlockGoal, nearGoal } from "../goals/index.js";
+import { HORIZONTAL_TICKS_PER_BLOCK, exactBlockGoal, nearGoal } from "../goals/index.js";
 import type { PlannedStep } from "../movements/movement.js";
 import { createMovementPolicy } from "../movements/policy.js";
 import { createNavigator } from "./navigator.js";
 import assert from "node:assert/strict";
+import { mkdtempDisposable } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { readOpenSections } from "../../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../../diagnostics/freeze-watch.js";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { type FakeBot, createFakeBot } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
@@ -325,6 +330,154 @@ test("the step field's fingerprint is part of a search's identity", async () => 
   // A field that has moved is a different question, not the run going in
   // circles, so the fingerprint has to be in the identity that says so.
   assert.match(outcome.failure.observation, /\|field:zombie@2,63,0$/);
+});
+
+// ── The dark price (plan 2026-12-11-l5-death-trips-a2 Task 2) ────────────────
+
+/** A policy whose dark price is a spy: how often it was built, from which cells, and the fingerprint it gives. */
+function darkSpyPolicy(fingerprint = "dark:test") {
+  const starts: Array<{ x: number; y: number; z: number }> = [];
+  const policy = createMovementPolicy({
+    allowSprinting: false,
+    darkStepPrice: (start) => {
+      starts.push(start);
+      return { costAt: () => 0, fingerprint, heuristicScale: 1, progressScale: 1 };
+    },
+  });
+  return { policy, starts };
+}
+
+test("each search builds its dark price once, from the cell it starts in; a request may opt out, and an escape is never given one", async () => {
+  const { policy, starts } = darkSpyPolicy();
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-once" });
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy, searchLimits: EARLY_COMMIT });
+  assert.equal(outcome.kind, "completed");
+  if (outcome.kind !== "completed") return;
+  assert.ok(outcome.evidence.searches > 1, `expected several searches, saw ${outcome.evidence.searches}`);
+  assert.equal(starts.length, outcome.evidence.searches, "once per search: not once per run, not once per cell");
+  assert.deepEqual(starts[0], { x: 0, y: 63, z: 0 });
+
+  const asked = starts.length;
+  const optedOut = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy, darkCost: false });
+  assert.equal(optedOut.kind, "completed");
+  assert.equal(starts.length, asked, "the request opted out: the hook is never asked");
+
+  const escaping = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy, escape: true });
+  assert.equal(escaping.kind, "completed");
+  assert.equal(starts.length, asked, "an escape walks at the old prices");
+});
+
+test("the dark price's second argument is the goal's estimate of the search's own start, for the first search and for each continuation", async () => {
+  // The goal is exact at x 5 (range 0): its estimate of a start at x is 4 ticks a block, `|5 - x|` blocks (`goals/index.ts`, `ticksToReach`).
+  const starts: Array<{ x: number; y: number; z: number }> = [];
+  const estimates: number[] = [];
+  const policy = createMovementPolicy({
+    allowSprinting: false,
+    darkStepPrice: (start, estimate) => {
+      starts.push(start);
+      estimates.push(estimate);
+      return { costAt: () => 0, fingerprint: "dark:estimate", heuristicScale: 1, progressScale: 1 };
+    },
+  });
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-estimate" });
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy, searchLimits: EARLY_COMMIT });
+  assert.equal(outcome.kind, "completed");
+  assert.ok(starts.length > 1, `expected continuations, saw ${starts.length} searches`);
+  assert.equal(estimates[0], 20, "the first search: 5 blocks at 4 ticks");
+  starts.forEach((start, index) => assert.equal(estimates[index], HORIZONTAL_TICKS_PER_BLOCK * Math.abs(5 - start.x), `search ${index} from x ${start.x}`));
+});
+
+/** A sea four deep over stone at y 58, x -6..6, z -4..4, with air above it: a bot on its floor starts a search in water. */
+function seaWorld(): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -6; x <= 6; x++)
+    for (let z = -4; z <= 4; z++)
+      for (let y = 58; y <= 66; y++)
+        world.load({ x, y, z }, y === 58 ? { stateId: 1 } : y <= 62
+          ? { stateId: 2, traits: { empty: true, liquid: "water", liquidSource: true, safeToBreak: false } } : { stateId: 0 });
+  return world;
+}
+
+test("a walk on dry ground is priced although its policy carries a dive admission: the admission is on every walk once the air is known", async () => {
+  // The dive session adds `dive` to every request whose air supply is known, a dry walk included (`diving.ts:327`), so a policy with one is not a dive.
+  const { policy, starts } = darkSpyPolicy();
+  const withAdmission = createMovementPolicy({ allowSprinting: false, darkStepPrice: policy.darkStepPrice, dive: { origin: { x: 0, y: 63, z: 0 }, airTicks: 300 } });
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-dry-admission" });
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy: withAdmission });
+  assert.equal(outcome.kind, "completed");
+  assert.deepEqual(starts[0], { x: 0, y: 63, z: 0 }, "the search was given the dark price, asked from its start cell");
+});
+
+test("a dive walks at the old prices: a search that starts in water is never given a dark price", async () => {
+  const { policy, starts } = darkSpyPolicy();
+  const diving = createMovementPolicy({ allowSprinting: false, darkStepPrice: policy.darkStepPrice, dive: { origin: { x: 0, y: 59, z: 0 }, airTicks: 300 } });
+  const bot = new FakeNavigationBot();
+  bot.current = { ...observation(0, 59, 0), stance: "swimming" };
+  const searches: string[] = [];
+  const navigator = createNavigator({ world: seaWorld(), bot, createId: () => "dark-dive", telemetry: onEvent((event) => { if (event.kind === "search_started") searches.push(event.searchId); }) });
+  await settle(navigator, { goal: nearGoal({ x: 3, y: 59, z: 0 }, 0), policy: diving, searchLimits: EARLY_COMMIT });
+  assert.ok(searches.length > 0, "the dive searched");
+  assert.equal(starts.length, 0, "a dive is bounded by its air: the old prices");
+});
+
+test("a walk ends on the lit ground past a dark band and the next walk back through the band finishes: the price is no ban", async () => {
+  // Dark band x 1..4 (each cell costs a block's ticks more); x 5 and x 0 are lit. A search starting in the band scales its estimate, as the production price does.
+  const dark = (x: number) => x >= 1 && x <= 4;
+  const policy = createMovementPolicy({
+    allowSprinting: false,
+    darkStepPrice: (start) => ({ costAt: (x) => (dark(x) ? 4 : 0), fingerprint: "dark:band", heuristicScale: dark(start.x) ? 2 : 1, progressScale: dark(start.x) ? 2 : 1 }),
+  });
+  const bot = new FakeNavigationBot();
+  const navigator = createNavigator({ world: flatWorld(), bot, createId: () => "dark-next-action" });
+  const there = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy, searchLimits: EARLY_COMMIT });
+  assert.equal(there.kind, "completed");
+  assert.equal(bot.current.position.x, 5.5, "the walk ended on the lit ground past the band");
+  const back = await settle(navigator, { goal: nearGoal({ x: 0, y: 63, z: 0 }, 0), policy, searchLimits: EARLY_COMMIT });
+  assert.equal(back.kind, "completed", "the way back through the dark cells is priced, never refused");
+  assert.equal(bot.current.position.x, 0.5);
+});
+
+test("the dark price's fingerprint is part of a search's identity", async () => {
+  const { policy } = darkSpyPolicy("dark:night");
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-identity" });
+  const outcome = await settle(navigator, {
+    goal: exactBlockGoal({ x: 20, y: 63, z: 0 }),
+    policy,
+    onCalculationFailure: () => ({ kind: "continue" }),
+  });
+  assert.equal(outcome.kind, "failed");
+  if (outcome.kind !== "failed" || outcome.failure.kind !== "no_progress") throw new Error(`the run ended ${outcome.kind}`);
+  assert.equal(outcome.failure.reason, "repeated_search");
+  assert.match(outcome.failure.observation, /\|dark:dark:night\|field:none$/, "the same question at another hour is a new search, not a repeat");
+});
+
+test("each search slice runs as an open section the freeze file names, closed between slices and after the run", async () => {
+  await using dir = await mkdtempDisposable(path.join(os.tmpdir(), "search-sections-"));
+  using _watch = startFreezeWatch({ dir: dir.path, botName: "Test", stallMs: 60_000 });
+  const openNames = () => readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+  const expanding: string[][] = [];
+  const betweenSlices: string[][] = [];
+  const navigator = createNavigator({
+    world: flatWorld(),
+    bot: new FakeNavigationBot(),
+    telemetry: onEvent((event) => {
+      if (event.kind === "search_slice") betweenSlices.push(openNames());
+    }),
+  });
+  // The step field is priced while the search expands, so its reads see what a freeze record taken then would hold.
+  navigator.setStepFieldProvider(() => ({
+    costAt: () => {
+      expanding.push(openNames());
+      return 0;
+    },
+    fingerprint: "sections",
+  }));
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy: walking() });
+  assert.equal(outcome.kind, "completed");
+  assert.ok(expanding.length > 0 && betweenSlices.length > 0);
+  for (const names of expanding) assert.deepEqual(names, ["navigation search slice"]);
+  for (const names of betweenSlices) assert.deepEqual(names, []);
+  assert.deepEqual(openNames(), []);
 });
 
 // ── The bot is not where the search thought ──────────────────────────────────

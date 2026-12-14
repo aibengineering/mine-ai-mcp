@@ -46,14 +46,21 @@ export { centerOnCell, horizontalControlsToward, steeringPortFor } from "./steer
 export { bucketAvailable, placeWaterInto, waterLandingSupply, waterableLanding } from "./mineflayer/water-landing.js";
 export { SupportedPositionHold } from "./steering/supported-position.js";
 export { dropColumn, hasSupportedCorridor, heldByBlockAt, knockbackCorridorHazard, MAXIMUM_BUCKET_DROP, type KnockbackHazard } from "./world/block-geometry.js";
-export { isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, standsOnDryGround } from "./world/block-geometry.js";
+export { isDry, isDryAir, isLiquid, isPassable, isHeadPassable, isSafeSupport, isWater, navigationFeet, standsOnDryGround, standsOnDryGroundThroughDoors } from "./world/block-geometry.js";
 export { bodyDependsOnBlock } from "./world/body-support.js";
 
 // The navigation transaction.
 export { DEFAULT_CONTINUATION_SEARCH_LIMITS, DEFAULT_SEARCH_LIMITS } from "./navigate.js";
 export type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
-export { describeCalculationFailure, type NavigationCalculationFailure } from "./orchestration/process-events.js";
-export { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER } from "./orchestration/escape-policy.js";
+export {
+  describeCalculationFailure,
+  type NavigationCalculationFailure,
+  type NavigationSearchSettled,
+} from "./orchestration/process-events.js";
+export type { PolicyCause } from "./movements/policy.js";
+export { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE } from "./orchestration/escape-policy.js";
+export { MAXIMUM_WATER_LANDING_FALL } from "./movements/catalogue.js";
+export type { FallRule } from "../world/fall-damage.js";
 
 // Goals: what a route is asked to satisfy.
 export type { Goal } from "./goals/goal.js";
@@ -80,11 +87,12 @@ export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/mov
 export { selectHarvestTool } from "./mineflayer/movement-policy.js";
 export { longestBreakDurationMs } from "./mineflayer/break-duration.js";
 export { SWIM_UP_TICKS } from "./world/swimming.js";
-export { liveBlockReader, observeMineflayerBlock } from "./mineflayer/world.js";
+export { liveBlockReader, observeMineflayerBlock, stateObservation } from "./mineflayer/world.js";
 export { cellHoldsWater, waterAtOf } from "./world/deep-water.js";
 export type { MineflayerBlock } from "./mineflayer/world.js";
 export { BREAK_OPENS_INTO_LIQUID } from "./movements/policy.js";
-export type { MovementPolicy } from "./movements/policy.js";
+export type { MovementPolicy, HurtingDropSnapshot } from "./movements/policy.js";
+export type { RefusedDrop } from "./movements/catalogue.js";
 export type { StepField, StepFieldProvider } from "./step-field.js";
 export type { RouteAdmission, RouteAdmissionProvider } from "./route-admission.js";
 // What a caller's route admission needs to judge a planned route: the steps and a world that holds their edits.

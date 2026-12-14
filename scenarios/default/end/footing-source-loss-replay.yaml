@@ -1,0 +1,22 @@
+template: footing-launch-bucket.yaml
+name: end-footing-source-loss-replay
+tags: [regression]
+description: >-
+  A directed three-block drop pours beside a higher dry support, then a labelled
+  packet moves the body onto it. Reclaim that same issued supply
+  after failed protection and protect a second fall using run 6's raw packet.
+  Both engagement and the prelude impulse are artificial; this is a fresh call.
+setup:
+  - "kill @e[type=ender_dragon]"
+  - "kill @e[type=enderman]"
+  - "fill 15 63 -38 42 100 -20 air"
+  - "fill 15 62 -38 42 62 -20 end_stone"
+  - "setblock 33 76 -29 end_stone"
+  - "fill 34 77 -30 36 77 -28 end_stone"
+  - "setblock 33 79 -29 glass"
+params:
+  launch: replay
+  prelude:
+    source: { x: 33, y: 77, z: -29 }
+    release: { x: 33, y: 79, z: -29 }
+    velocity: { x: 3200, y: 1600, z: 0 }

@@ -26,6 +26,7 @@ players:
 client:
   command: bun
   args: ["../../../src/client-host.ts", "./generated-basalt-hunt.ts"]
+params: { allow_below_margin: true }
 goal:
   kind: all
 

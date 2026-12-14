@@ -1,5 +1,6 @@
 // A craft request a reflex splits into attempts: the second crafts only what is left, with no effect doubled.
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
@@ -303,3 +304,150 @@ test("a resume whose station cannot make its table after earlier crafts is parti
   assert.equal(result.status, "partial");
   assert.equal(result.craft.items[0]!.gained, 4);
 });
+
+// A native craft call the executor abandoned (Mineflayer patch craft-lifetime.js) is a controlled promise: orchestration of the resume, no Minecraft answer.
+type Bot = ReturnType<typeof craftingBot>["bot"];
+type NativeOptions = { readonly onCrafted?: (output: { readonly id: number; readonly count: number }) => void };
+
+/** The first native craft call starts `onCall`'s server effect and hangs until `abandoned()`; the later calls are the fixture's own. */
+function holdFirstNativeCraft(bot: Bot, onCall: () => void) {
+  const original = bot.craft.bind(bot);
+  let options: NativeOptions | undefined;
+  let reject = (_error: Error) => {};
+  let held = false;
+  let started = () => {};
+  const hasStarted = new Promise<void>((resolve) => (started = resolve));
+  Object.assign(bot, {
+    craft: (recipe: Parameters<Bot["craft"]>[0], applications: number, table: Parameters<Bot["craft"]>[2], given?: NativeOptions) => {
+      if (held) return original(recipe, applications, table);
+      held = true;
+      options = given;
+      onCall();
+      return new Promise<void>((_resolve, fail) => ((reject = fail), started()));
+    },
+  });
+  return {
+    hasStarted,
+    receipt: (output: { readonly id: number; readonly count: number }) => options?.onCrafted?.(output),
+    abandoned: () => reject(new Error("Crafting was abandoned (cancelled or disconnected): it sends no more inventory clicks")),
+  };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  /**
+   * A 2x2 craft the first attempt took its logs into, abandoned by a reflex. `answer.apply` is what the server does
+   * `answer.afterTicks` of ITS ticks after the resume starts (the executor's close of window 0 sent the grid back).
+   */
+  async function abandonedGridCraft(
+    count: number,
+    logs: number,
+    answer?: { afterTicks: number; apply: (scene: { counts: Map<number, number>; bot: Bot; native: ReturnType<typeof holdFirstNativeCraft> }) => void },
+  ) {
+    const clock = createFakeClock({ mode: "mocked" });
+    const installed = clock.install();
+    const { bot, counts, craftCalls, harness } = craftingBot({ oak_log: logs }, false, [], { clock, server: { ticksPerSecond } });
+    const logId = bot.registry.itemsByName.oak_log!.id;
+    const native = holdFirstNativeCraft(bot, () => counts.set(logId, logs - 1)); // the grid holds one log
+    const run = beginCraftItem(bot, navigation, { items: [{ itemName: "oak_planks", count }] }, () => {});
+    const first = new AbortController();
+    const running = run({ signal: first.signal });
+    await native.hasStarted;
+    first.abort(new Error("reflex took the body"));
+    await assert.rejects(running, /reflex took the body/);
+    native.abandoned();
+    const second = new AbortController();
+    const resumed = run({ signal: second.signal });
+    let ticks = 0;
+    const stopAnswer = harness.server.onTick(() => ++ticks === answer?.afterTicks && answer.apply({ counts, bot, native }));
+    return { clock, counts, craftCalls, harness, resumed, second, bot, [Symbol.dispose]: () => (stopAnswer(), installed[Symbol.dispose]()) };
+  }
+
+  test(`a resume after an abandoned 2x2 craft waits for the returned log before it plans (${ticksPerSecond} tps)`, async () => {
+    using scene = await abandonedGridCraft(4, 1, { afterTicks: 20, apply: ({ counts, bot }) => counts.set(bot.registry.itemsByName.oak_log!.id, 1) });
+    // The log is back at tick 20; the wait is 40 ticks: at tick 35 nothing is planned yet (the second time packet is not in).
+    await scene.clock.advance((35 * 1_000) / ticksPerSecond, 50);
+    assert.deepEqual(scene.craftCalls, [], "not planned before the server's answer window passed");
+    const result = await scene.clock.settle(scene.resumed, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.craftCalls, ["oak_planks"]);
+  });
+
+  test(`a receipt the abandoned call proves while the resume waits is credited before the resume plans (${ticksPerSecond} tps)`, async () => {
+    // 8 planks are two applications: the abandoned first one is the server's, its receipt comes ten ticks into the resume.
+    using scene = await abandonedGridCraft(8, 2, {
+      afterTicks: 10,
+      apply: ({ counts, bot, native }) => {
+        counts.set(bot.registry.itemsByName.oak_planks!.id, 4);
+        native.receipt({ id: bot.registry.itemsByName.oak_planks!.id, count: 4 });
+        native.abandoned(); // its cleanup then rejects
+      },
+    });
+    const result = await scene.clock.settle(scene.resumed, 8_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.craftCalls, ["oak_planks"], "one more application, not two");
+    assert.equal(result.craft.items[0]!.gained, 8);
+  });
+
+  test(`a second abort during that wait ends the attempt at once with no timer left (${ticksPerSecond} tps)`, async () => {
+    using scene = await abandonedGridCraft(4, 1);
+    const ended = assert.rejects(scene.resumed, /second reflex/);
+    await scene.clock.advance(250, 50);
+    scene.second.abort(new Error("second reflex"));
+    await ended;
+    assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  });
+
+  test(`with the server stopped the wait ends once after the clock-stopped bound and the attempt ends by its own bounds (${ticksPerSecond} tps)`, async () => {
+    using scene = await abandonedGridCraft(4, 1);
+    scene.harness.server.stop();
+    const startedAt = scene.clock.now();
+    const result = await scene.clock.settle(scene.resumed, 30_000);
+    assert.equal(result.status, "failed", "the log was never returned: the client's counts are what is planned from");
+    assert.match(result.error, /CRAFT_MATERIALS_MISSING/);
+    assert.ok(scene.clock.now() - startedAt >= 20_000, "the wait held for the stopped-clock bound");
+    assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  });
+
+  /**
+   * A window closed holding `held` (what the patch's `closeWindow` records, set here: `craftingBot` stubs the close), the
+   * server's answer `answerAfterTicks` of ITS ticks later (an orchestration stand-in: the real server is
+   * `craft-cursor-cancel.yaml` and `craft-player-cancel.yaml`), then a fresh request for `item`.
+   */
+  async function requestAfterHoldingClose(held: string, item: string, carried: Readonly<Record<string, number>>, answer: (scene: { counts: Map<number, number>; bot: Bot }) => void) {
+    const clock = createFakeClock({ mode: "mocked" });
+    const installed = clock.install();
+    const { bot, counts, craftCalls, harness } = craftingBot(carried, false, [], { clock, server: { ticksPerSecond } });
+    const heldId = bot.registry.itemsByName[held]!.id;
+    const Item = (createRequire(import.meta.url)("prismarine-item") as (registry: Bot["registry"]) => typeof import("prismarine-item").Item)(bot.registry);
+    bot.inventory.selectedItem = new Item(heldId, 4, 0);
+    const closedAt = bot.time.age;
+    bot.cursorHeldAtClose = { age: closedAt };
+    const cursorAtCraft: unknown[] = [];
+    const original = bot.craft.bind(bot);
+    bot.craft = async (...argumentsValue) => {
+      cursorAtCraft.push(bot.inventory.selectedItem);
+      await original(...argumentsValue);
+    };
+    let ticks = 0;
+    const stopAnswer = harness.server.onTick(() => ++ticks === 20 && answer({ counts, bot }));
+    const result = beginCraftItem(bot, navigation, { items: [{ itemName: item, count: 4 }] }, () => {})(freshAttempt());
+    return { clock, closedAt, craftCalls, cursorAtCraft, result, bot, [Symbol.dispose]: () => (stopAnswer(), installed[Symbol.dispose]()) };
+  }
+
+  test(`a fresh request inside the 40 ticks after a close that held planks waits for them and plans with them (${ticksPerSecond} tps)`, async () => {
+    // Old: it planned at once, found no planks (the cursor's are in no count) and ended CRAFT_MATERIALS_MISSING in milliseconds.
+    using scene = await requestAfterHoldingClose("oak_planks", "stick", {}, ({ counts, bot }) => counts.set(bot.registry.itemsByName.oak_planks!.id, 4));
+    const result = await scene.clock.settle(scene.result, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.craftCalls, ["stick"]);
+    assert.ok(scene.bot.time.age >= scene.closedAt + 40, "planned only once the server's answer time had passed");
+  });
+
+  test(`a 2x2 request after a close that held a log finds an empty cursor at its first native craft (${ticksPerSecond} tps)`, async () => {
+    // Old: the craft found the stale log on the cursor, skipped its pickup and clicked the grid with an empty server cursor.
+    using scene = await requestAfterHoldingClose("oak_log", "oak_planks", { oak_log: 1 }, () => {});
+    const result = await scene.clock.settle(scene.result, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.cursorAtCraft, [null]);
+  });
+}

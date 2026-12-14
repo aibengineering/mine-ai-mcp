@@ -36,7 +36,9 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
   // The same failure between other steps is the same loop (live 2026-10-09: Ayla's farm in a cave failed "25 not
   // tillable (air)" 20 times in 11 minutes, each time after a different step; Vex's explore for coal_ore, 9 times in
   // four ways). The detail names what failed, so a step written differently that fails the same way counts too.
-  if (record.outcome === "failed" && state.steps.filter((step) => step.outcome === "failed" && step.detail === record.detail).length >= same) {
+  // A failure that differs only in its numbers ("no path to 10 64 20", then "no path to 11 64 20") is the same loop
+  // when the inventory was the same known one (carried) at both, not when the inventory was unknown or changed.
+  if (record.outcome === "failed" && sameFailureCount(state, record) >= same) {
     return `${record.step} failed the same way ${same} times: ${record.detail}`;
   }
   return skillFailureVerdict(state, record, skill, limits.maxSkillFailuresInARow);
@@ -45,12 +47,28 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
 /**
  * A step done each time but leaving the inventory different gained something (live 2026-10-09: three "collected 32
  * cobblestone" in a row ended an objective as "changed nothing"): only an unchanged inventory means it is stuck. A drop
- * is never "gaining": one that worked needs no repeat, and drop, pick up, drop moves the inventory too (live 2026-10-10
- * run 7: one drop step 26 times in a row).
+ * or a store is never "gaining": one that worked needs no repeat, and drop, pick up, drop moves the inventory too (live
+ * 2026-10-10 run 7: one drop step 26 times in a row); a store, a fetch and a store of the same item are no progress.
  */
 function gainedInventory(state: LoopState, record: StepRecord, skill: string, same: number): boolean {
   const carriedLast = state.carried.slice(-same);
-  return record.outcome === "done" && skill !== "drop_item" && carriedLast.some((kept) => kept !== carriedLast[0]);
+  return record.outcome === "done" && skill !== "drop_item" && skill !== "store_items" && carriedLast.some((kept) => kept !== carriedLast[0]);
+}
+
+/** Failed steps (the newest included) with the record's detail, or the record's class under the same known carried inventory. */
+function sameFailureCount(state: LoopState, record: StepRecord): number {
+  const current = state.carried.at(-1) ?? null;
+  return state.steps.filter((step, index) => {
+    if (step.outcome !== "failed") return false;
+    if (step.detail === record.detail) return true;
+    const kept = state.carried[index] ?? null;
+    return failureClass(step.detail) === failureClass(record.detail) && kept !== null && current !== null && kept === current;
+  }).length;
+}
+
+/** A failure's class: its detail with each number (an optional minus sign, digits, an optional decimal part) replaced by `#`. */
+export function failureClass(detail: string): string {
+  return detail.replace(/-?\d+(\.\d+)?/g, "#");
 }
 
 /** Counts one skill's failures in a row (any other outcome resets it; an interrupted step leaves it) and ends the objective at the limit. */

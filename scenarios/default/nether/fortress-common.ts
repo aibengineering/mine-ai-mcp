@@ -1,5 +1,6 @@
 /** Arrangement checks and observed combat evidence shared by the fortress trials. */
 import { NAVIGATE } from "@aibengineering/mine-ai-mcp";
+import { randomUUID } from "node:crypto";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { waitForWorldAge } from "../../../src/world/world-age.ts";
 import { DRIVER_CLOCK_STOPPED_MS, waitServerTicks } from "../../../tests/minecraft/drivers/server-ticks.ts";
@@ -7,7 +8,7 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import type { Vec3 } from "vec3";
 import { z } from "zod";
-import { declaredEntitiesArranged, standStill, wearArmor } from "../../src/runtime.ts";
+import { declaredEntitiesArranged, standStill, waitForScenarioFact, wearArmor } from "../../src/runtime.ts";
 import type { Runtime } from "../../src/runtime.ts";
 import type { MineAiScenarioContext } from "../../src/scenario-client.ts";
 import { isReturn, requestOf } from "./withdrawal-judge.ts";
@@ -43,30 +44,28 @@ export async function prepareFortress(context: MineAiScenarioContext): Promise<v
   );
 }
 
+/** Share the tagged release and its private acknowledgement with frozen declarations. */
+export function fortressReleaseCommands(token: string) {
+  return ["/execute as @e[tag=fortress_trial] run data merge entity @s {NoAI:0b}", `/tellraw @s ${JSON.stringify(token)}`] as const;
+}
+
 /** The final arrangement command; no operator writes follow it in either trial. */
-export async function releaseThreats(context: MineAiScenarioContext): Promise<void> {
+export async function releaseThreats(context: Pick<MineAiScenarioContext, "bot" | "signal">): Promise<void> {
   const { bot } = context;
-  let acknowledge = () => {};
-  let rejectAcknowledgement = (_reason: unknown) => {};
-  const acknowledged = new Promise<void>((resolve, reject) => {
-    acknowledge = resolve;
-    rejectAcknowledgement = reject;
-  });
-  const abort = () => rejectAcknowledgement(context.signal.reason);
+  context.signal.throwIfAborted();
+  let acknowledged = false;
+  const token = `fortress_native_ai_ready_${randomUUID()}`;
   const message = (text: string) => {
-    if (text.includes("fortress_native_ai_ready")) acknowledge();
+    if (text === token) acknowledged = true;
   };
   bot.on("messagestr", message);
-  context.signal.addEventListener("abort", abort, { once: true });
   try {
-    bot.chat("/execute as @e[tag=fortress_trial] run data merge entity @s {NoAI:0b}");
     // The connection's commands execute in order. This message confirms AI
     // release was processed before the first measured action can attack.
-    bot.chat("/say fortress_native_ai_ready");
-    await acknowledged;
+    for (const command of fortressReleaseCommands(token)) bot.chat(command);
+    await waitForScenarioFact(context, () => acknowledged, "native AI release", Infinity);
   } finally {
     bot.off("messagestr", message);
-    context.signal.removeEventListener("abort", abort);
   }
 }
 
