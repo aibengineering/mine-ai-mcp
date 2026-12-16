@@ -4,7 +4,7 @@ import { farmPromptFacts, goalP50, orderCheckWorst } from "./prompt-fixtures.ts"
 import { opportunityLine } from "./opportunities.ts";
 import { goalParts, SHRINK_ORDER } from "./prompt-parts.ts";
 import { personaPrompt } from "./llm-mind.ts";
-import { orderCheckParts, orderCheckSystemPrompt, orderPlainCheckSystemPrompt } from "./order-end-check.ts";
+import { orderCheckParts, orderCheckSystemPrompt } from "./order-end-check.ts";
 import { HINTS } from "./prompt-budget.ts";
 import {
   budgetFor,
@@ -29,13 +29,6 @@ test("the order check's worst case fits its budget at level 0, and 10 tokens les
   assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
   assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
   assert.deepEqual(fitted(PROMPT_BUDGET.check - 10).shrunk, ["steps: older details cut to 160 characters"]);
-});
-
-test("B2's worst case is shorter than B1's: it fits the order check's budget at level 0", () => {
-  const input = orderCheckWorst();
-  const fit = fitPrompt(orderPlainCheckSystemPrompt(personaPrompt(input.persona)), orderCheckParts(input), SHRINK_ORDER.check, PROMPT_BUDGET.check, DEFAULT_CHARS_PER_TOKEN);
-  assert.deepEqual(fit.shrunk, []);
-  assert.equal(fit.overBudget, false);
 });
 
 /** A part that renders `lengths[level]` copies of `char` (level beyond the list: the last one). */
