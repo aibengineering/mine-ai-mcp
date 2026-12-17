@@ -333,7 +333,7 @@ test("rare-drop budget stops before switching an exhausted recipe leaf", async (
   assert.deepEqual(collections(runtime), [["oak_leaves", 1]]);
 });
 
-test("kept-stock abandonment precedes exhausted recipe replanning", async () => {
+test("a fetch whose fence craft would spend the kept planks collects the two logs, then stops with the replacement guard's sentence", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
   runtime.recipes = HOUSE_RECIPES;
@@ -346,9 +346,9 @@ test("kept-stock abandonment precedes exhausted recipe replanning", async () => 
   };
   runtime.failures.collect_block = MISS;
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_fence", count: 3 }] }, contextFor(runtime));
-  // After the join of origin/main: a craft that takes carried planks is held (ReplacementGuard, `kept-replacement.ts`):
-  // the planks are fetched first and, none being near, the step stops naming the craft instead of using them up
-  // (the same stop as `get-items-walks-and-means.test.ts`, "not a means fetch"). Main's older answer was "done, used 6 oak_planks".
+  // The ReplacementGuard (`kept-replacement.ts`, phase5-poc's: main has no such guard) holds a craft that takes carried
+  // planks: the planks are fetched first and, none being near, the step stops naming the craft instead of using them up
+  // (the same stop as `get-items-walks-and-means.test.ts`, "not a means fetch"). Main alone ended "done, used 6 oak_planks".
   assert.equal(result.status, "failed", JSON.stringify(result));
   assert.match(result.detail, /^oak_fence would be crafted from 6 of the oak_planks you carry, and no more oak_planks could be got/u);
   assert.deepEqual(collections(runtime), [["oak_log", 2]]);
