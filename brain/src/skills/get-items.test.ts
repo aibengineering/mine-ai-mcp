@@ -16,6 +16,7 @@ import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { gatherMaterials, keepInputRefusal, type GatherContext } from "../gathering/gather-materials.ts";
 import { planRound } from "../gathering/plan-round.ts";
+import { ReplacementGuard } from "../kept-replacement.ts";
 import { carried } from "../gathering/stacks.ts";
 import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
@@ -924,7 +925,7 @@ test("a kept input refused a second time is not kept again", async () => {
   assert.ok(typeof plan !== "string");
   const step = { status: "failed", detail: "[NO_TARGET_IN_RANGE] none usable", unavailable: "sand", sourceExhausted: "sand" } as const;
   const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
-  const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [] }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
+  const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [], guard: new ReplacementGuard(wanted, []) }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
   assert.equal(keepInputRefusal(outcome, inventory), true);
   assert.equal(keepInputRefusal(outcome, inventory), false);
 });

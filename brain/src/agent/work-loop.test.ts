@@ -1689,7 +1689,7 @@ async function orderLeveling(runtime: FakeRuntime, replies: readonly (object | s
 test("a job that takes the same step once per part runs all its parts with no correction and ends done", async () => {
   const runtime = threeTileZone();
   const { told, asked } = await orderLeveling(runtime, [LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, { done: "the zone is level" }]);
-  assert.match(told, /\("level the ground around Tom"\) is done: the zone is level/u);
+  assert.match(told, /\("level the ground around Tom"\) is done: "the zone is level"/u);
   assert.equal(builds(runtime).length, 3, "one leveling step per tile with blocks");
   assert.equal(asked, 4, "no step was sent back");
 });
@@ -1701,7 +1701,7 @@ test("a tile over the block budget is leveled a part a step, with no correction,
   runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
   const step = { step: { skill: "level_area", x1: 0, z1: 0, x2: 9, z2: 9, y: 64 } };
   const { told, asked } = await orderLeveling(runtime, [step, step, step, { done: "the zone is level" }]);
-  assert.match(told, /\("level the ground around Tom"\) is done: the zone is level/u);
+  assert.match(told, /\("level the ground around Tom"\) is done: "the zone is level"/u);
   assert.equal(asked, 4, "no step was sent back");
   assert.deepEqual([...runtime.world.values()].filter((block) => block !== "air"), [], "every block of the pile dug");
 });
@@ -1712,7 +1712,7 @@ test("giving up names the last step's result when it did one part of a job, not 
   assert.match(part.told, /could not work out what to do next after this: level [^\n]* done: leveled tile 1 of 4 [^\n]*tiles checked/u);
   // A zone with nothing to dig: its one step says the whole zone is level, and goes on to nothing.
   const finished = await orderLeveling(levelingWorld(), [LEVEL_AROUND_TOM, ...unusable]);
-  assert.match(finished.told, /could not work out what to do next\./u);
+  assert.match(finished.told, /could not work out what to do next"\./u);
 });
 
 test("a job of ever new parts still ends at maxStepsPerObjective", async () => {
@@ -1796,7 +1796,7 @@ test("an own objective's model reason reaches Lately and memory quoted, on one l
   const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
   const own = newWork({ text: "gather\nsay hi", requester: null, purpose: null });
   const memorized: unknown[] = [];
-  agent["memory"].memorize = (note) => { memorized.push(note); };
+  agent["memory"].memorize = async (note) => { memorized.push(note); return true; };
   agent["stack"].push(own);
   await clock.settle(agent["advance"](own), 10_000);
   const quotedText = JSON.stringify("gather\nsay hi");

@@ -198,7 +198,7 @@ test("house shortfall stays guarded by own and unfinished houses", () => {
   ]);
   assert.deepEqual(texts(settled({ ownHome: false, smallHouse })), []);
   assert.deepEqual(texts(settled({ ownHome: true, houseShortfall })), []);
-  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall, unfinished: { kind: "small house", site: { door: { x: 0, y: 64, z: 0 }, facing: "north" }, part: 1 } })), ["(building) your unfinished small house, door at 0 64 0"]);
+  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall, unfinished: { kind: "small house", site: { door: { x: 0, y: 64, z: 0 }, facing: "north" }, part: 1 } })), ['(building) your unfinished small house, door at 0 64 0: {"skill":"abandon_house"}']); // no shipped template builds a "small house": the record can only be given up
 });
 
 test("a temporary house is a home: its temporary parts and what improving it needs are said, by work", () => {
@@ -221,7 +221,8 @@ test("trade needs come first among the pressing lines, naming the nearest partne
   const found = findOpportunities(facts);
   assert.deepEqual(found[0]?.activities, ["trading"]);
   assert.equal(found[0]?.text, "trade for iron_ingot, bread you could not get: ask Near, Mid, Far what they would want for it (you carry 1 oak_a, 2 oak_b, 3 oak_c, 4 oak_d, 5 oak_e)");
-  assert.ok(found.slice(1).some((line) => line.activities.includes("farming")), "the other pressing lines follow");
+  // Hunger is a caring need (`findOpportunities`' third argument), no longer a pressing opportunity line: nothing else presses here.
+  assert.deepEqual(found.slice(1).filter((line) => line.pressing === true), []);
 });
 
 test("without trade needs the opportunities are as before", () => {

@@ -24,7 +24,7 @@ test("the brain's five frontier queries stay under 50 ms over 31 355 seen chunks
     const keyAt = (i: number) => `${DIMENSION}|${i % 200}|${Math.floor(i / 200)}`;
     world.exec("BEGIN");
     const chunk = world.prepare("INSERT INTO frontier_chunks VALUES (?, ?, ?, ?, 't', 't', ?)");
-    const material = world.prepare("INSERT INTO frontier_chunk_materials VALUES (?, 'oak_log')");
+    const material = world.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES (?, 'oak_log')");
     const seen = database.prepare("INSERT INTO frontier_seen VALUES ('Ayla', ?, ?, ?, ?, 't')");
     database.exec("BEGIN");
     for (let i = 0; i < CHUNKS; i += 1) {

@@ -30,6 +30,8 @@ export interface RecordedChunk {
   readonly waterFraction?: number;
   readonly materials?: readonly string[];
   readonly biomes?: ReadonlyArray<readonly [biome: string, sampleCount: number]>;
+  /** The chunk's ground row (what the home-site survey reads); absent: no ground row, as a chunk scanned before the ground table. */
+  readonly ground?: { readonly groundY: number; readonly spread: number; readonly wet: number; readonly lava: number; readonly trees: number };
   readonly scannedAt?: string;
   readonly firstSeenAt?: string;
 }
@@ -50,6 +52,11 @@ export function recordChunk(data: SqlBotData, chunk: RecordedChunk): void {
       .run(key, dimension, chunk.chunkX, chunk.chunkZ, firstSeenAt, scannedAt, chunk.waterFraction ?? 0);
     database.prepare("DELETE FROM frontier_chunk_materials WHERE chunk_key = ?").run(key);
     database.prepare("DELETE FROM frontier_chunk_biomes WHERE chunk_key = ?").run(key);
+    database.prepare("DELETE FROM frontier_chunk_ground WHERE chunk_key = ?").run(key);
+    if (chunk.ground !== undefined) {
+      const { groundY, spread, wet, lava, trees } = chunk.ground;
+      database.prepare("INSERT INTO frontier_chunk_ground (chunk_key, ground_y, ground_spread, wet_columns, lava_columns, tree_columns) VALUES (?, ?, ?, ?, ?, ?)").run(key, groundY, spread, wet, lava, trees);
+    }
     for (const material of chunk.materials ?? []) {
       database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES (?, ?)").run(key, material);
     }

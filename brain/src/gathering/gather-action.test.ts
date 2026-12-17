@@ -46,9 +46,12 @@ for (const lossCount of [1, 3]) test(lossCount === 1 ? "a pickaxe tier lost on t
       runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 } };
     },
   };
+  // Only the first planks craft comes before the pickaxe is remade: the loss is cleared once it is (a later planks craft, for the bill the remade pickaxe's own crafts ate, sees none).
+  let planksCrafts = 0;
   runtime.succeedEffects.craft_item = (input) => {
     if ((input.items as { item_name: string }[]).some(({ item_name }) => item_name === "oak_planks")) {
-      assert.ok(toolsLost.has("pickaxe"), "the walk home recorded the pickaxe loss before the next round");
+      planksCrafts += 1;
+      if (planksCrafts === 1) assert.ok(toolsLost.has("pickaxe"), "the walk home recorded the pickaxe loss before the next round");
     }
   };
   const context = contextFor(runtime, { toolsLost });
@@ -59,8 +62,10 @@ for (const lossCount of [1, 3]) test(lossCount === 1 ? "a pickaxe tier lost on t
     return;
   }
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(runtime.submitted.map(describeCall), ["navigate", "craft oak_planks at table", "craft wooden_pickaxe at table", "collect stone"]);
+  // The fake plans as the game does (carried intermediates first): the pickaxe's craft takes the 4 planks the bill asked for, so they are crafted again after the stone.
+  assert.deepEqual(runtime.submitted.map(describeCall), ["navigate", "craft oak_planks at table", "craft wooden_pickaxe at table", "collect stone", "craft oak_planks at table"]);
   assert.equal((await runtime.status()).inventory.find(({ name }) => name === "cobblestone")?.count, 1);
+  assert.equal((await runtime.status()).inventory.find(({ name }) => name === "oak_planks")?.count, 4);
 });
 
 for (const lossCount of [1, 3]) test(lossCount === 1 ? "a far walk that lost the tool, then a collect refused for it: the round replans" : "the third loss hits wornOutTool before another remake", async () => {

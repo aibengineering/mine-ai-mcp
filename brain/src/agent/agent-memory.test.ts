@@ -551,7 +551,7 @@ test("the home cut from the places still counts as an own home: no 'no house of 
     await until(() => planner.requests.length === 1);
     const request = planner.requests[0]?.[1]?.content ?? "";
     assert.doesNotMatch(request, /no house of your own/u);
-    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
+    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(the house's own: oak_planks\)/u);
     else assert.doesNotMatch(request, /is temporary/u);
   }
 });

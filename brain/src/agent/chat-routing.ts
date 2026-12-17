@@ -172,7 +172,7 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
  * the line is under {@link CHAT_RETRY_MS} old and its speaker has said nothing since (a stale reply is dropped unspoken
  * anyway); any other failure drops the line, as it always did.
  */
-async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, talkedTo: { name: string; secondsAgo: number } | undefined, call: { made: boolean }): Promise<HeardDecision | null> {
+export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, talkedTo: { name: string; secondsAgo: number } | undefined, call: { made: boolean } = { made: false }): Promise<HeardDecision | null> {
   const { persona, mind, log, runtime } = host.options;
   const { state } = host;
   for (;;) {

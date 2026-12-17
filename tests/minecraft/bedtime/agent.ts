@@ -60,7 +60,7 @@ export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: A
       },
       listTools: () => client.listTools(),
       close: () => client.close(),
-    });
+    }, bot.username);
     const tiers = scriptedMind();
     const pending = new Set<Promise<unknown>>();
     const next = tiers.mind.next.bind(tiers.mind);

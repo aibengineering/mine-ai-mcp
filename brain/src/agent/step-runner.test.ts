@@ -81,7 +81,7 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   const mind = scriptedMind().mind;
   let calls = 0;
   mind.signLines = async (input, signal) => {
-    assert.equal(input.persona, persona);
+    assert.deepEqual(input.persona, persona); // the runner's own copy (`stepRunnerFor` builds it with `testPersona`)
     assert.equal(input.occasion, "claim");
     assert.equal(input.owner, "Ayla");
     assert.equal(signal.aborted, false);
@@ -156,7 +156,7 @@ test("a skill's context carries claims", async () => {
   const { runner, memory } = stepRunnerFor(runtime);
   const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
-  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, []);
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], undefined, () => undefined);
   assert.deepEqual(context.claims, []);
   // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
   const { x, y, z } = runtime.snapshot.position;

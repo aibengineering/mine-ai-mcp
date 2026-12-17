@@ -44,8 +44,8 @@ test("a progress fact that asks something of a player is narrated at once, whate
   assert.deepEqual(asked(), [["first", true], ["second", true], ["third", false], ["fourth", true], ["fifth", false], ["sixth", true]], "a repeated fact is dropped, at once or not");
   // An ordinary fact is a phase being started; one sent at once is a thing to ask for, never "Now you start" it.
   const prompts = tiers.chat.requests.map((turns) => turns[1]?.content ?? "");
-  assert.deepEqual(prompts.map((prompt) => /Now you start (\w+)\./u.exec(prompt)?.[1]), ["first", undefined, undefined, "sixth"]);
-  assert.match(prompts[1]!, /\("build a wall"\)\. second\.\n\nAsk that of the player it names, in one short line, in character\./u);
+  assert.deepEqual(prompts.map((prompt) => /Now you start "(\w+)"\./u.exec(prompt)?.[1]), ["first", undefined, undefined, "sixth"]);
+  assert.match(prompts[1]!, /\("build a wall"\)\. "second"\.\n\nAsk that of the player it names, in one short line, in character\./u);
 });
 
 test("an order's build stopped by a player is narrated at once through the whole agent, inside the throttle", onClock(async (clock, scope) => {
@@ -67,6 +67,6 @@ test("an order's build stopped by a player is narrated at once through the whole
   }
   const occupied = events.filter((event) => event.kind === "progress" && event.fact.startsWith("Tester stands in a cell"));
   assert.deepEqual(occupied.map((event) => event.kind === "progress" && event.asked), [true]);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /Tester stands in a cell of a stone wall at 6 69 -14: it cannot be placed until they step out\.\n\nAsk that of the player it names/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /"Tester stands in a cell of a stone wall at 6 69 -14: it cannot be placed until they step out"\.\n\nAsk that of the player it names/u);
   assert.deepEqual(runtime.said.slice(0, 2), ["Sure.", "Please step out, Tester."]);
 }));

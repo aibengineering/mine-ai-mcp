@@ -29,6 +29,10 @@ async function fixture(rate: number) {
     position: new Vec3(0.5, 64, 0.5), carried: { diamond_sword: 1, cobblestone: 32 } }); // cap blocks: the hide's shell closes (P4-26 part 3); 32 as the occupied-shelter fixture of hostile.test.ts, over WALL_IN_BLOCKS so the ring closes too
   const { bot } = h;
   bot.food = 6; // below the regeneration hunger and no food carried: no recovery source, so no healing hide
+  // The fake installs Mineflayer's window plugins (some thirty client listeners, `entity_status` among them) at its first
+  // slot change, the hide shell's first placed block: installed here, the listener baselines of the tests below stay the
+  // plugins' own and count only what the reflex adds.
+  bot.updateHeldItem();
   const navigation = createNavigationRuntime(bot);
   const perception = new CombatPerception(bot);
   const footing = new FootingRecovery(bot, navigation.world);

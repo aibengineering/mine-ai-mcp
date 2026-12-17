@@ -186,7 +186,7 @@ function queryEvidence(runtime: FakeRuntime, protectedRead: boolean, rowsCount: 
     const full = botDataQueryResultSchema.parse({ columns, rows, returnedRows: rows.length, truncated: isProtected === protectedRead && evidence === "truncated" });
     const query = isProtected === protectedRead && evidence === "absent" ? { columns, rows } : full;
     return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query } } } } };
-  } });
+  } }, "Ayla");
   runtime.readSeenPlaces = (block, from, beyond, limit, dimension) => adapter.readSeenPlaces(block, from, beyond, limit, dimension ?? "overworld");
   runtime.readProtectedRegions = () => adapter.readProtectedRegions();
 }
@@ -346,10 +346,13 @@ test("kept-stock abandonment precedes exhausted recipe replanning", async () => 
   };
   runtime.failures.collect_block = MISS;
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_fence", count: 3 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.detail, /used 6 oak_planks/u);
+  // After the join of origin/main: a craft that takes carried planks is held (ReplacementGuard, `kept-replacement.ts`):
+  // the planks are fetched first and, none being near, the step stops naming the craft instead of using them up
+  // (the same stop as `get-items-walks-and-means.test.ts`, "not a means fetch"). Main's older answer was "done, used 6 oak_planks".
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.detail, /^oak_fence would be crafted from 6 of the oak_planks you carry, and no more oak_planks could be got/u);
   assert.deepEqual(collections(runtime), [["oak_log", 2]]);
-  assert.equal(count(runtime, "oak_fence"), 3);
+  assert.equal(count(runtime, "oak_fence"), 0);
 });
 
 test("variant setbacks consume the existing 24 rounds without losing partial gains", async () => {

@@ -34,5 +34,5 @@ test("a death during a wait, which sends no action, is recorded as the death, no
   runtime.die("Zombie", { cancelRunning: false });
   runtime.snapshot = { ...runtime.snapshot, players: [{ ...TESTER, position: null }] };
   await clock.advance(2_000);
-  assert.deepEqual(outcomes(), ["interrupted: you died during this step at 0 64 0 (Zombie)"]);
+  assert.deepEqual(outcomes(), ["interrupted: you died during this step at 0 64 0 (\"Zombie\")"]);
 }));

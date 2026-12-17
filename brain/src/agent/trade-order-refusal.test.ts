@@ -208,7 +208,8 @@ test("a give order whose line re-states the agreed trade is refused with the ope
   const { agent, chat, events, logs, id } = await withAgreedTrade(t);
   chat.reply({ ...ACCEPT_THEO, ...GIVE_ORDER, work: "none" });
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
-  assert.deepEqual(takenObjectives(events), []);
+  // The agreed trade's own hand-off (a wait for their side, no requester) is taken meanwhile; the order of Theo's is not.
+  assert.deepEqual(takenObjectives(events).filter((line) => line.startsWith("Theo:")), []);
   assert.ok(logs.includes(`not taken: Theo and I have trade ${id} open; its hand-off is how items move (${JSON.stringify(GIVE_ORDER.request)})`), logs.join("\n"));
   assert.ok(!logs.some((line) => line.includes("came to nothing")), logs.join("\n"));
 });

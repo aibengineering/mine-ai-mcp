@@ -120,18 +120,18 @@ const PINNED_MATERIALS: Readonly<Record<string, string>> = {
 
 /** `PINNED_USAGE`: the full build usage line of each family as it is now, re-taken with the walls clause (T10) and the send-first order (plan a3 T16). */
 const PINNED_USAGE: Readonly<Record<string, string>> = {
-  "africa": "c9f3142e73d9cd62474196b8e7fa04b0bdabc6d2eb31023a293a04e818f5c475",
-  "east-asia": "67187ddb63838cbc15fc9536459fef99a51574cf89a64f814b2bd756097f946f",
-  "europe": "8bbe82168782a5cfb9828d1400c311fba7fea5a41b071d52628f614378bda080",
-  "north-america": "be4e75e732e7044bd1aa8495bce7671dcc38ddf4abf0a8dd6ff3a76aff08e583",
+  "africa": "1c716226c6016b4e4d822e8e23101bed49551072d4c42887056f133dcc6b3bb1",
+  "east-asia": "6c57d9dda642c3e178a511548a41f5627458a02c46f2b9fb7dce83c20a27d348",
+  "europe": "5cd7aaad489cda00a815a5ff747da6956363c0321aaefb319cbce3c352536b1d",
+  "north-america": "ad53651db16f2254cfeb68b1aeb884bb10160cda4a6db6ec65f47187d3afd312",
 };
 
 /** `PINNED_HOUSE_USAGE`: the houses-only build usage line of each family, at 608ad01f: the house text the walls clause leaves as it was. */
 const PINNED_HOUSE_USAGE: Readonly<Record<string, string>> = {
-  "africa": "647c71af4ac48220796a9e02a01cd82bb9eaf1fea514e3066c0071fe86326901",
-  "east-asia": "08912462c800aeee42f1c3020c10c93cae6511cc99f6b44fac4d7fbff3e554fd",
-  "europe": "d5085150b1b8617c6040ad9e3cbe3022224dcbce2fc547d2e63464b6ae2aa7b9",
-  "north-america": "c19def7454fab9103dbdef4b6a8fbf3908d5fcb067cf4e632dfb0439941d9f02",
+  "africa": "8a2ca833eaaa3ada2db3d28b0f664929b498b7a22fea69515a1cf430ca09d9a3",
+  "east-asia": "3df8402777ca43768baeadac79e4a6b608a6f51079fa6c4ef3db0061557b05b7",
+  "europe": "262369ad5d1bdbd77167a49014b7d6da86bd359460baa330e517dbbbb244bb90",
+  "north-america": "40f003fee51eb70d2c997a4c2f9c9e55cd7fee0b01157c4d7754ef29899f9f50",
 };
 
 /** `PINNED_CATALOGUE`: the catalogue line of each shipped house, at 608ad01f (walls have no catalogue line in the house lists). */

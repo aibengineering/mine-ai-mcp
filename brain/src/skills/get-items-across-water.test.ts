@@ -105,7 +105,7 @@ for (const stage of ["collect", "navigate"] as const) test(`a failed far ${stage
   assert.deepEqual(runtime.waterReads.map(({ from }) => from), [{ x: 0, y: 64, z: 0 }, { x: 320, y: 80, z: 24 }]);
   assert.deepEqual(runtime.waterReads.map(({ dimension }) => dimension), ["minecraft:overworld", "minecraft:overworld"]);
   assert.deepEqual(runtime.submitted.filter(({ tool, input }) => tool === "navigate" && "near_y" in input).map(({ input }) => input), [
-    { x: 300, z: 8, near_y: 64, range: 12 }, { x: 500, z: 8, near_y: 80, range: 12 },
+    { x: 300, z: 8, near_y: 64, range: 12, keep_items: ["oak_log"] }, { x: 500, z: 8, near_y: 80, range: 12, keep_items: ["oak_log"] },
   ]);
 });
 

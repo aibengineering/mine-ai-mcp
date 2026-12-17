@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chestSpots, type Position } from "./blueprint.ts";
-import { house, HOUSE_SIZES } from "./house.ts";
+import { housesOf, TEMPLATES, classicTemplate } from "./templates.ts";
 import { STYLES } from "./styles.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 
 const DOOR: Position = { x: 0, y: 64, z: 0 };
 
-/** The small house of a style, as `planHouse` builds it. */
+/** The small house of a style, as its classic template draws it. */
 function smallHouse(styleId: string) {
-  return house({ ...HOUSE_SIZES.small, ...STYLES.get(styleId)!.house });
+  return classicTemplate(styleId, "small")!.blueprint;
 }
 
 /** A world read where every cell near the door is air, then `blocks` replaces some of them. */
@@ -63,10 +63,9 @@ test("a taken spot and its side neighbours are no spots, and with every spot tak
   assert.deepEqual(chestSpots(house3, DOOR, "north", every, openArea()), []);
 });
 
-test("no spot is the doorstep outside the front wall, whatever the overhang", () => {
-  for (const overhang of [0, 1, 2]) {
-    const blueprint = house({ width: 5, depth: 5, wallHeight: 3, roof: "gable", overhang });
-    const outside = chestSpots(blueprint, DOOR, "north", [], openArea()).filter((spot) => spot.z <= DOOR.z);
-    assert.deepEqual(outside, [], `overhang ${overhang}`);
+test("no spot is the doorstep outside the front wall, whatever the roof overhang of the house", () => {
+  for (const template of housesOf(TEMPLATES)) {
+    const outside = chestSpots(template.blueprint, DOOR, "north", [], openArea()).filter((spot) => spot.z <= DOOR.z);
+    assert.deepEqual(outside, [], template.id);
   }
 });

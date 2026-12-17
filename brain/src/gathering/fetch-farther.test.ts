@@ -624,7 +624,7 @@ function queryPages(runtime: FakeRuntime, count: number, truncated: boolean, sou
       : (source ? Array.from({ length: count }, (_, index) => [300 + index * 160, 8, 0]) : [[300, 8, 0]]);
     const query = botDataQueryResultSchema.parse({ columns, rows, returnedRows: rows.length, truncated: protectedRead !== source && truncated });
     return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query } } } } };
-  } });
+  } }, "Ayla");
   runtime.readSeenPlaces = (block, from, beyond, limit, dimension) => adapter.readSeenPlaces(block, from, beyond, limit, dimension ?? "overworld");
   runtime.readProtectedRegions = () => adapter.readProtectedRegions();
 }
