@@ -150,6 +150,21 @@ scene("the next action from a skipped night and from a menu asked without the di
   });
 });
 
+scene("dry ground that lies in another bot's area is no ground: the search finds no spot and the menu is asked without the dig", async (clock) => {
+  await withRig(clock, { home: 400 }, async (r) => {
+    r.state.water = false;
+    assert.ok((await searchShelter(r.runtime, r.runtime.snapshot, [])).spots.length > 0, "dry ground, no peer: spots");
+    // Bruno's house covers every column the search reads; his row has no id of hers.
+    r.runtime.peers = [{ regionId: -1, label: "house", owner: "Bruno", holder: "Bruno", min: { x: -30, y: 40, z: -30 }, max: { x: 30, y: 90, z: 30 } }];
+    assert.equal((await searchShelter(r.runtime, r.runtime.snapshot, [])).spots.length, 0, "the search offers nothing in a peer's area");
+    r.tiers.action.reply({ done: "carry on" });
+    await r.raise("night"); await r.settle();
+    const requested = r.rows("requested")[0]!;
+    assert.equal(requested.offeredForms!.includes(DIG), false, "the menu carries no dig");
+    assert.ok(requested.noGround?.startsWith(NO_GROUND), String(requested.noGround));
+  });
+});
+
 scene("a carry-on answer to the far-home menu ends the event once and the ordinary work finishes", async (clock) => {
   await withRig(clock, { home: 400 }, async (r) => {
     const work = ordinary(r); r.runtime.durations.collect_block = 100;

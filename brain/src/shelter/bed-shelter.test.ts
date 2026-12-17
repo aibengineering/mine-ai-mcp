@@ -207,6 +207,16 @@ test("no column with a pocket nor a plain one: failed with the bed search's own 
   assert.deepEqual(r.runtime.submitted, []);
 });
 
+test("every dry spot lies in another bot's area: no ground for a shelter with a bed, nothing submitted", async () => {
+  const r = rig();
+  // Bruno's house covers everything the search reads (its box is 15 wide, 9 high around her); his row has no id of hers.
+  r.runtime.peers = [{ regionId: -1, label: "house", owner: "Bruno", holder: "Bruno", min: { x: -30, y: 40, z: -30 }, max: { x: 30, y: 90, z: 30 } }];
+  const result = await run(r.context);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /^no ground for a shelter with a bed: /u);
+  assert.deepEqual(r.runtime.submitted, []);
+});
+
 test("shelterPhase is called true then false, the false also on a stop", async () => {
   for (const stop of [false, true]) {
     const r = rig({ timeOfDay: 12_100 });
