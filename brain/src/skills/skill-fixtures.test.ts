@@ -1,4 +1,11 @@
 // Helpers shared by the skill tests of this folder: the skill context, recipes and call descriptions.
+import assert from "node:assert/strict";
+import { Vec3 } from "vec3";
+import { collectBlockResultSchema, parseCollectBlockRequest } from "#src/actions/collect-block/contract.ts";
+import { settle } from "#src/actions/collect-block/collect-block.ts";
+import type { MineResult } from "#src/navigation/processes/mining/mine-process.ts";
+import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
+import { harvestToolsOf } from "#src/world/block-kind.ts";
 import { Body } from "../body.ts";
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import { type SkillContext } from "../skills.ts";
@@ -9,6 +16,21 @@ import { FakeRuntime } from "../testing.ts";
 export function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
   runtime.blockTags = { air: ["air"], ...runtime.blockTags };
   return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, ...extra };
+}
+
+/** A fetch whose first collect can miss, then travel to a known dry place with changed equipment. */
+export function caveFetchRuntime(farther: boolean): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } };
+  if (farther) {
+    runtime.seen = { oak_log: { dimension: "overworld", x: 300, z: 8 } };
+    runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.", effect: () => {
+      runtime.snapshot = { ...runtime.snapshot, armour: { worn: [{ slot: "torso", item: "iron_chestplate" }], carried: [] },
+        combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.96 } };
+    } };
+  }
+  return runtime;
 }
 
 export function builds(runtime: FakeRuntime) {
@@ -96,4 +118,37 @@ export const bodyDownError = () => new BodyDown({ at: new Date(Date.now() + 30_0
 /** An own area of the house `label` around `door`, as the runtime keeps it across a restart. */
 export function ownAreaAround(runtime: FakeRuntime, regionId: number, label: string, door: { x: number; y: number; z: number }): void {
   runtime.areas.push({ regionId, owner: "self", label, min: { x: door.x - 3, y: door.y - 1, z: door.z - 3 }, max: { x: door.x + 3, y: door.y + 8, z: door.z + 3 } });
+}
+
+/**
+ * A failed `collect_block` as the runtime's own `settle` states it: the failure text and the receipt, never hand-typed
+ * (R5a review N1). `tool` says whether the refusal names a boundary no carried tool can harvest, the one fact the
+ * receipt's `sealed.toolRefused` carries for the brain (plan 2026-12-06-p4-level4-review-fixes-a2 R5b).
+ */
+export const COLLECT_REFUSAL_SHAPES = {
+  /** D2: routing searches made no progress. */
+  "routing refusal": { tool: true },
+  /** D1: every loaded target is walled in by a block a carried tool could harvest. */
+  "all sealed, tool": { tool: true },
+  /** D1 with no tool class (protected or unbreakable only): the text carries no tool clause. */
+  "all sealed, no tool": { tool: false },
+  /** The mixed rejection summary, one boundary a tool could harvest. */
+  "mixed rejection, tool": { tool: true },
+  /** The mixed rejection summary with no tool boundary. */
+  "mixed rejection, no tool": { tool: false },
+} as const;
+export type CollectRefusalShape = keyof typeof COLLECT_REFUSAL_SHAPES;
+
+export function collectRefusal(shape: CollectRefusalShape, block = "gravel"): { readonly error: string; readonly result: Record<string, unknown> } {
+  const { bot } = createFakeBot();
+  const tools = harvestToolsOf(bot, "stone");
+  const stone = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools, faceCount: 6 }], toolClass: "pickaxe" as const, tools };
+  const bedrock = { blocks: [{ name: "bedrock", cause: "protected", toolClass: null, tools: [], faceCount: 6 }], toolClass: null, tools: [] };
+  const sealed = COLLECT_REFUSAL_SHAPES[shape].tool ? stone : bedrock;
+  const mined: MineResult = shape === "routing refusal" ? { status: "unreachable", broken: [], reason: null, sealed: [stone], routingRefusal: { unproductiveSearches: 4, limit: 4, walked: 0 } }
+    : shape.startsWith("all sealed") ? { status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [sealed] }
+      : { status: "unreachable", broken: [], attempted: true, sealed: [sealed], reason: `1 loaded matching block(s) cannot be mined: walled in by ${sealed.blocks[0]!.name}` };
+  const result = collectBlockResultSchema.parse(settle(bot, parseCollectBlockRequest({ block_name: block }), {}, new Set([block]), new Vec3(0, 64, 0), mined));
+  assert.equal(result.status, "failed", shape);
+  return { error: result.error ?? "", result };
 }

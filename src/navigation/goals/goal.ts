@@ -13,6 +13,7 @@ import type { DigContext } from "../movements/policy.js";
 export interface PlanningNode {
   readonly feet: BlockPosition;
   readonly remainingScaffolds: number;
+  readonly hurtDrops?: 0 | 1;
   readonly overlayId: string;
 }
 

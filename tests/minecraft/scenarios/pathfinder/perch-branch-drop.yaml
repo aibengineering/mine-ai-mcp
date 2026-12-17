@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+
+name: perch-branch-drop
+tags: [regression]
+description: >-
+  A bot on a lone branch six blocks above grass cannot find a zero-damage route.
+  After three failed navigates the pinned escape takes one survivable fall, then the next navigate completes.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+
+reset:
+  - "fill -8 -60 -8 12 -48 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [12, -61, 8] }
+  - setblock: { block: oak_log, at: [0, -55, 0] }
+
+players:
+  - name: PerchBot
+    pos: [0.5, -54, 0.5]
+
+tick:
+  - "gamemode spectator @a[name=!PerchBot,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pinned-escape.ts]
+
+params:
+  pinnedWindowMs: 2000 # wall: the existing pinned watch measures stationary real time; the driver waits server ticks.
+  waitServerTicks: 70
+  target: [2, -60, 0]
+  followUpTarget: [6, -60, 0]
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: reach, who: PerchBot, pos: [6.5, -60, 0.5], radius: 1.0 }
+    - { kind: health, who: PerchBot, health: 17 }
+    - { kind: completion, who: PerchBot }

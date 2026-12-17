@@ -52,6 +52,7 @@ test("the importer summary counts direct, deeper and dropped tests and names eac
       dropped: 3,
       depthOneOverCap: false,
       outsideSuite: ["scenarios/flat/x.test.ts"],
+      stringOnly: 0,
     },
     ["src/broken.ts"],
   );
@@ -65,8 +66,16 @@ test("the importer summary counts direct, deeper and dropped tests and names eac
 
 test("direct tests alone over the cap are named in the summary", () => {
   const tests = Array.from({ length: 2 }, (_, i) => ({ file: `src/t${i}.test.ts`, depth: 1, from: "src/a.ts" }));
-  const lines = importerReport({ tests, dropped: 4, depthOneOverCap: true, outsideSuite: [] }, []);
+  const lines = importerReport({ tests, dropped: 4, depthOneOverCap: true, outsideSuite: [], stringOnly: 0 }, []);
   expect(lines).toContain(`check: depths 0 and 1 alone are 2 test files, over the cap of ${IMPORTER_TEST_CAP}`);
+});
+
+test("a test reached only through a string path is named in the summary, with its count", () => {
+  const tests = [{ file: "tests/minecraft/drivers/productive-progress.test.ts", depth: 2, from: "tests/minecraft/client-host.ts" }];
+  const lines = importerReport({ tests, dropped: 0, depthOneOverCap: false, outsideSuite: [], stringOnly: 1 }, []);
+  expect(lines).toContain("check: 1 test file(s) reached only through a string path (a name in its source, not an import): run by check");
+  const none = importerReport({ tests, dropped: 0, depthOneOverCap: false, outsideSuite: [], stringOnly: 0 }, []);
+  expect(none.some((line) => line.includes("reached only through a string path"))).toBe(false);
 });
 
 test("the suite call of check passes the 30 s limit before its paths; the arguments after --all stay last", () => {

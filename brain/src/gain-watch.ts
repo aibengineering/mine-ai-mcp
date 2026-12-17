@@ -37,24 +37,29 @@ function tellListeners(listeners: readonly ((snapshot: BotSnapshot) => void)[], 
   }
 }
 
+const carried = (snapshot: BotSnapshot, item: string) => snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
+
+function totals(snapshot: BotSnapshot): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const stack of snapshot.inventory) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
+  return counts;
+}
+
+const signature = (snapshot: BotSnapshot) => JSON.stringify([...totals(snapshot)].sort());
+
 /**
  * A step is aborted when it shows no result and no progress for {@link NO_GAIN_MINUTES} minutes (live 2026-10-09:
  * single steps ran 10-22 minutes, a squid hunt gained nothing for 30; run 14: a step with no item target waited for
  * ever). A step out to obtain items (see `targetItems`) progresses when an item rises in the inventory or a fetch
  * gets nearer to the place it travels to; any other step, on any sign of life: an action ending, a phase or a
- * progress fact from the skill, a changed inventory, or the bot moving. The deadline is checked on every tick by the
+ * progress fact from the skill, a changed inventory, or the bot moving (a `sleep` step also: a sleeping bot whose time
+ * of day changed between two samples). The deadline is checked on every tick by the
  * monotonic clock (a wall clock that steps, as WSL's does after the host wakes, would cut the window: review V3),
  * whether or not the inventory read answers. `view_status` only reads, so the inventory is looked at while
  * the action runs. `stalled` says why it was stopped.
  */
 export function watchGain(step: Step, before: BotSnapshot, controller: AbortController, { runtime, log, minutes, sampleMs, onSnapshot = [] }: GainWatchDeps): GainWatch {
   const targets = targetItems(step);
-  const carried = (snapshot: BotSnapshot, item: string) => snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-  const totals = (snapshot: BotSnapshot) => {
-    const counts = new Map<string, number>();
-    for (const stack of snapshot.inventory) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
-    return counts;
-  };
   const start = new Map(targets.map(({ item }) => [item, carried(before, item)]));
   // Any item rising above its best counts, not only the targets: a chain still gathering the logs for the planks for
   // the stairs is progressing (live 2026-10-10 run 8: "get 48 dark_oak_stairs" was stopped with 20 logs gathered).
@@ -67,9 +72,10 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
   let target: { readonly x: number; readonly z: number } | null = null;
   let nearest: number | null = null;
   // Any other step: the inventory as last seen and the place last counted as moved from.
-  const signature = (snapshot: BotSnapshot) => JSON.stringify([...totals(snapshot)].sort());
   let seen = signature(before);
   let anchor = before.position;
+  // The time of day of the previous sample, for the sleep step's sign of life.
+  let seenTimeOfDay = before.clock?.timeOfDay;
   const stall = () => {
     // Another abort (a death, an order) came first: the step is no longer waiting for a gain, and its reason stays.
     if (stalled !== null || controller.signal.aborted || performance.now() - lastGainAt < minutes * 60_000) return;
@@ -101,6 +107,11 @@ export function watchGain(step: Step, before: BotSnapshot, controller: AbortCont
           lastGainAt = now;
         }
       }
+      // A `sleep` step answers only once the bot is out of bed, minutes later (report 2026-11-29-p410sc-sleep-answer-analysis):
+      // a sleeper whose time of day moves is alive. A stopped server freezes the time, so the stop still works.
+      const timeOfDay = snapshot.clock?.timeOfDay;
+      if (step.skill === "sleep" && snapshot.clock?.sleeping === true && timeOfDay !== undefined && timeOfDay !== seenTimeOfDay) lastGainAt = now;
+      seenTimeOfDay = timeOfDay;
       if (targets.length === 0) {
         const inventory = signature(snapshot);
         if (inventory !== seen || Math.hypot(snapshot.position.x - anchor.x, snapshot.position.y - anchor.y, snapshot.position.z - anchor.z) >= NEARER_BLOCKS) {

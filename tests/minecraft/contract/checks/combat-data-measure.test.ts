@@ -9,7 +9,9 @@ import { ZERO_ARENA, arenaFrame } from "../../arena/frame.ts";
 import { fakeHarnessFor } from "../fake-harness.ts";
 import { ANSWER_WALL_MS } from "../server-answer.ts";
 import { type ContractSubject, fakeContractSubject } from "../subject.ts";
-import { afterGameTicks } from "./combat-data-measure.ts";
+import * as measure from "./combat-data-measure.ts";
+import { afterGameTicks, createMeasureReader } from "./combat-data-measure.ts";
+const { declareMeasureBatch, measureDeclarations } = measure;
 
 const FIXTURE = { cells: {}, carried: {}, position: [0.5, -60, 0.5] } as const;
 const WANTED_TICKS = 60;
@@ -125,3 +127,52 @@ test("afterGameTicks names the ticks seen when the server's query rejects", asyn
   const rejecting = { ...subject, serverGameTime: () => Promise.reject(new Error("/time query gametime: no answer after 3000 ms")) };
   await assert.rejects(harness.clock.settle(afterGameTicks(rejecting, since, WANTED_TICKS), OUTER_MS), /afterGameTicks: .*moved 0 of 60 ticks, then the game time query failed: .*no answer after 3000 ms/);
 });
+
+for (const rate of [20, 10]) {
+  test(`reserved reader freezes actual command bytes before sending at ${rate} tps`, async () => {
+    const { harness: h, subject } = subjectOn(rate);
+    using _clock = h.clock.install();
+    h.bot.username = "ReservedActor";
+    const listeners = h.bot.listenerCount("messagestr"), timers = h.clock.pendingGlobalTimers();
+    const sent: string[] = [], send = h.bot.chat, commands = ["if entity @s"];
+    h.bot.chat = command => { sent.push(command); send(command); };
+    const declared = declareMeasureBatch(h.bot.username, commands);
+    for (const previous of [-1, 0.5, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1])
+      assert.throws(() => declareMeasureBatch(h.bot.username, commands, previous), /declaration batch/i);
+    const last = declareMeasureBatch(h.bot.username, commands, Number.MAX_SAFE_INTEGER - 1);
+    assert.equal(last.prefix, "combat-measure 9007199254740991 ");
+    commands[0] = "if entity @s[nbt={Health:1f}]";
+    assert.deepEqual(declared.sends, ['/execute store success storage mine_ai:cm p0_ReservedActor int 1 store result storage mine_ai:cm v0_ReservedActor int 1 if entity @s',
+      '/tellraw @s {"text":"combat-measure 1 ","extra":[{"nbt":"p0_ReservedActor","storage":"mine_ai:cm"},{"text":" "},{"nbt":"v0_ReservedActor","storage":"mine_ai:cm"},{"text":" "}]}']);
+    assert.equal(sent.length, 0);
+    assert.ok(Object.isFrozen(declared) && Object.isFrozen(declared.commands) && Object.isFrozen(declared.sends));
+    measureDeclarations.set(h.bot, declared);
+    assert.deepEqual(await h.clock.settle(createMeasureReader(subject).read(["if entity @s"]), 200), [{ present: true, raw: 1 }]);
+    assert.deepEqual(sent, declared.sends);
+    const next = declareMeasureBatch(h.bot.username, ["if entity @s"], 1);
+    measureDeclarations.set(h.bot, next);
+    assert.deepEqual(await h.clock.settle(createMeasureReader(subject).read(next.commands), 200), [{ present: true, raw: 1 }]);
+    assert.equal(next.prefix, "combat-measure 2 ");
+    await assert.rejects(createMeasureReader(subject).read(next.commands, AbortSignal.abort(new Error("cancelled"))), /cancelled/);
+    assert.deepEqual(sent, [...declared.sends, ...next.sends]);
+    assert.equal(h.bot.listenerCount("messagestr"), listeners);
+    assert.equal(h.clock.pendingGlobalTimers(), timers);
+  });
+}
+for (const fault of ["intervening", "wrong bot", "reused", "commands", "sends", "prefix"] as const) {
+  test(`reserved reader refuses ${fault} before sending or registering a listener`, async () => {
+    const { harness: h, subject } = subjectOn(20);
+    using _clock = h.clock.install();
+    const commands = ["if entity @s"], declaration = declareMeasureBatch(fault === "wrong bot" ? "OtherActor" : h.bot.username, commands);
+    if (fault === "reused") measureDeclarations.set(h.bot, declaration);
+    if (fault === "intervening" || fault === "reused") await h.clock.settle(createMeasureReader(subject).read(commands), 200);
+    if (fault === "reused") assert.throws(() => measure.consumeMeasureDeclaration(h.bot, declaration), /declaration/i);
+    measureDeclarations.set(h.bot, fault === "sends" ? { ...declaration, sends: ["/say changed"] } :
+      fault === "prefix" ? { ...declaration, prefix: "wrong " } : declaration);
+    const before = h.bot.listenerCount("messagestr"), sent: string[] = [];
+    h.bot.chat = command => { sent.push(command); };
+    assert.throws(() => createMeasureReader(subject).read(fault === "commands" ? ["if entity @s[nbt={Health:1f}]"] : commands), /declaration/i);
+    assert.deepEqual(sent, []);
+    assert.equal(h.bot.listenerCount("messagestr"), before);
+  });
+}

@@ -140,6 +140,24 @@ test("a restore that throws quarantines the lane and leaves the server healthy",
   assert.equal(end.result.outcome, "pass", "the verdict stands; only the lane is lost");
 });
 
+test("cleanup faults retain trial fields and quarantine even after a successful deferred restore", async () => {
+  for (const restore of [false, true]) {
+    const evidence = { ...result("error"), clientTransportFailure: "client 'Actor': first loss", transportFailure: "rcon loss", cleanupFailure: "client stop failed" };
+    let restored = 0;
+    const runTrial: TrialRunner = async input => {
+      await input.onPrepared();
+      if (restore) input.deferReset(async () => { restored++; });
+      return evidence;
+    };
+    const end = await executeTrial({ runTrial, config }, job());
+    assert.equal(end.result, evidence);
+    assert.equal(end.lane, "quarantined");
+    assert.equal(end.serverSick, true);
+    assert.equal(end.restored, false);
+    assert.equal(restored, Number(restore));
+  }
+});
+
 test("a runner that throws is an error result and the lane is quarantined (no restore was handed over)", async () => {
   const end = await executeTrial({ runTrial: async () => { throw new Error("boom"); }, config }, job());
   assert.equal(end.result.outcome, "error");

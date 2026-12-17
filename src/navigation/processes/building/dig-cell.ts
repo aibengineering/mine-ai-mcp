@@ -1,6 +1,7 @@
 // Breaking what stands in one cell of a build, and counting what came out.
 import type { Bot } from "mineflayer";
 import { asVec3 } from "../../../utils/index.js";
+import type { RefusalCause } from "../../../world/index.js";
 import type { MovementPolicy } from "../../index.js";
 import type { BuildCell } from "./build-cell.js";
 import type { BuildRequest, BuildTargeting } from "./build-process.js";
@@ -18,13 +19,22 @@ export async function digCell(
   holds: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const heldBefore = bot.blockAt(asVec3(target.position))?.name;
+  const before = bot.blockAt(asVec3(target.position));
+  const changed = () => {
+    const now = bot.blockAt(asVec3(target.position));
+    return now?.name !== before?.name || now?.stateId !== before?.stateId;
+  };
+  const refuse = (reason: string, cause: RefusalCause) =>
+    targeting.refuse(target, `${holds} there could not be cleared: ${reason}`, cause);
   try {
     const dug = await request.breakInPlace({ movements, position: target.position, signal });
-    if (dug.status === "broken") targeting.progress.dug += 1;
-    else targeting.refuse(target, `${holds} there could not be cleared: ${dug.reason}`, dug.cause === "policy" ? "policy" : "placement");
+    if (dug.status !== "broken") refuse(dug.reason, dug.cause === "policy" ? "policy" : "placement");
+    // `broken` is credited only for a change seen: a break that cleared nothing would be dug again for ever (run 54).
+    else if (changed()) targeting.progress.dug += 1;
+    else refuse("the dig left it in place", "placement");
   } catch (error) {
-    if (bot.blockAt(asVec3(target.position))?.name !== heldBefore) targeting.progress.dug += 1;
+    // The name only: a dig the abort cut short may have changed the block's state, and the resume digs it again.
+    if (bot.blockAt(asVec3(target.position))?.name !== before?.name) targeting.progress.dug += 1;
     throw error;
   }
 }

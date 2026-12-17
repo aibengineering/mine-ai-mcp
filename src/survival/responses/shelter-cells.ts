@@ -78,12 +78,12 @@ export function diggable(block: WorldBlock | null): block is WorldBlock {
 }
 
 /** The cells that make a closed box around a bot standing at `feet`: four sides at each level, and the cap. */
-function shell(feet: Vec3): readonly Vec3[] {
+export function shelterShell(feet: Vec3): readonly Vec3[] {
   return protectionShell(feet, [feet]);
 }
 
 export function enclosedInPlace(bot: Bot, blockNames?: readonly string[]): boolean {
-  return shell(shelterFeet(bot)).every((cell) => {
+  return shelterShell(shelterFeet(bot)).every((cell) => {
     const block = bot.blockAt(cell);
     return fullProtectionBlock(block) && (!blockNames || blockNames.includes(block!.name));
   });
@@ -106,7 +106,7 @@ export function* shelterIntruders(bot: Bot, context: ResponseContext): Generator
     if (
       delta.y >= -1 &&
       delta.y <= SHAFT_REACH &&
-      [feet, feet.offset(0, 1, 0), ...shell(feet)].some((cell) => cellIntersectsBody(cell, entity))
+      [feet, feet.offset(0, 1, 0), ...shelterShell(feet)].some((cell) => cellIntersectsBody(cell, entity))
     )
       yield entity;
   }
@@ -164,7 +164,7 @@ export function marginBoxCells(bot: Bot, feet: Vec3, margin = PROJECTILE_HIT_MAR
   const { width, height } = entityDimensions(bot, bot.entity);
   const box = { position: position.offset(0, -margin, 0), width: width + 2 * margin, height: height + 2 * margin };
   const half = box.width / 2;
-  const excluded = new Set([feet, feet.offset(0, 1, 0), ...shell(feet)].map((cell) => cell.toString()));
+  const excluded = new Set([feet, feet.offset(0, 1, 0), ...shelterShell(feet)].map((cell) => cell.toString()));
   const xs = wholeNumbersAcross(position.x - half, position.x + half);
   const ys = wholeNumbersAcross(box.position.y, box.position.y + box.height);
   const zs = wholeNumbersAcross(position.z - half, position.z + half);

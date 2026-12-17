@@ -5,6 +5,7 @@
  * not execute — those belong to `search/` and `execution/`.
  */
 import type { NavigationBot } from "../bot.js";
+import type { SupportedWalkGuard } from "../execution/movement-controller.js";
 import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
@@ -23,11 +24,15 @@ import type {
   NavigationArrivalResult,
   NavigationCalculationFailureEvent,
   NavigationCalculationFailureResult,
+  NavigationSearchSettled,
 } from "./process-events.js";
 
 export interface NavigationRequest {
   readonly goal: Goal;
   readonly policy: MovementPolicy;
+  /** Additional run-local veto; cannot waive the shared runtime obligation or interrupt an executing operation. */
+  readonly routeAdmission?: RouteAdmissionProvider;
+  readonly supportedWalkGuard?: SupportedWalkGuard;
   /**
    * Resolve a reached spatial goal without necessarily ending this run.
    *
@@ -47,11 +52,23 @@ export interface NavigationRequest {
     event: NavigationCalculationFailureEvent,
   ) => NavigationCalculationFailureResult | Promise<NavigationCalculationFailureResult>;
   /**
+   * Told once per terminal calculation of this run's searches, foreground or plan-ahead: complete, partial or failed.
+   * Synchronous, with no wait, deadline or ownership: an observation, never a decision. Omitted, nothing changes.
+   */
+  readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
+  /** Told the cell of each break the server confirmed for this run, once, including a pinned body's ceiling break. Synchronous; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
+  /**
    * Starts the run as an escape: the bot's style rule against digging straight down is set aside from the first
    * search (every safety rule stays), for a caller that knows the bot is pinned. Without it, a run sets the rule aside
    * once on its own after a search finds the start shut in by that rule alone.
    */
   readonly escape?: boolean;
+  /**
+   * After an escape's ordinary searches fail, admit one surviving dry fall per segment unless disabled. A function is read
+   * when the retry would arm, so a caller can decide from the state its first searches left.
+   */
+  readonly hurtingDropRetry?: boolean | (() => boolean);
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */
   readonly signal?: AbortSignal;
   /** Search budget used while the bot is waiting for its first route or a replan. */
@@ -69,6 +86,12 @@ export interface NavigationRequest {
    * say so here.
    */
   readonly stepField?: null | undefined;
+  /**
+   * Opts this run out of the dark price (`MovementPolicy.darkStepPrice`: a dark cell costs twice). `false` is the only value a caller can
+   * supply. Every ordinary walk pays; what must walk at the old prices says so here: an evade, a fight's own steps, the End, a flight.
+   * An `escape` run is never priced either.
+   */
+  readonly darkCost?: false | undefined;
   /** Told of each block this run's route placed (scaffold) once the world confirmed it, with its block state; also of a placement whose click went out when the run was cut (the block may stand, or not: the caller digs what it finds). */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
 }
@@ -121,6 +144,15 @@ interface SharedRunState {
   readonly routeAdmission: () => RouteAdmission | null;
 }
 
+/** Read both obligations at each check, short-circuiting on the shared refusal before consulting the request. */
+function composeRouteAdmission(global: RouteAdmissionProvider, local: RouteAdmissionProvider | undefined): RouteAdmissionProvider {
+  if (!local) return global;
+  return () => ({
+    refuteEndpoints: (plan, world) => global()?.refuteEndpoints?.(plan, world) ?? local()?.refuteEndpoints?.(plan, world) ?? null,
+    check: (plan, world) => global()?.check(plan, world) ?? local()?.check(plan, world) ?? null,
+  });
+}
+
 function createRunContext(
   dependencies: { readonly world: WorldView; readonly bot: NavigationBot; readonly now?: () => number },
   shared: SharedRunState,
@@ -144,7 +176,7 @@ function createRunContext(
     // and gets whatever is registered - which is itself null until the
     // session registers one.
     stepField: request.stepField === null ? null : shared.stepFieldProvider,
-    routeAdmission: shared.routeAdmission,
+    routeAdmission: composeRouteAdmission(shared.routeAdmission, request.routeAdmission),
   };
   return { context, revoke: scoped.revoke };
 }

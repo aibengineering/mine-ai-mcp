@@ -1,7 +1,7 @@
 /** What navigate reads of a destination's cells: standable ground, a column's surface, the shore near a watery target. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { canOccupyWater, cellsWithin, isSafeSupport, liveBlockReader, standsOnDryGround, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
+import { canOccupyWater, cellsWithin, isSafeSupport, liveBlockReader, standsOnDryGround, standsOnDryGroundThroughDoors, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
 import { tagsOf } from "../../world/block-tags.js";
 
 /** How far below a target to look for ground when refusing it, so the refusal can name the height instead. */
@@ -30,9 +30,28 @@ export function targetSupported(bot: Bot, target: { x: number; y: number; z: num
 /** How far around a watery target the existing shore search looks. */
 export const SHORE_SEARCH_RADIUS = 8;
 
+/**
+ * A column the walk cannot resolve by its top alone. `topStandable` is false for a column of exactly one floor under a
+ * top nobody can stand on (a house's bottom slab ridge over its door cell): that floor is the destination, and
+ * `highest` is what its height-required text names.
+ */
+export type AmbiguousSurface = {
+  readonly kind: "ambiguous";
+  readonly observation: string;
+  readonly floors: readonly number[];
+  readonly topSolid: boolean;
+  readonly topStandable: boolean;
+  readonly highest: { readonly name: string; readonly y: number };
+};
+
+/** The refusal of a column with several floors and no height named, over the floors `floors` lists. */
+export function heightRequiredText(column: { x: number; z: number }, highest: AmbiguousSurface["highest"], floors: readonly number[]): string {
+  return `[NAVIGATION_HEIGHT_REQUIRED] Column ${column.x}, ${column.z} has highest block ${highest.name} at y=${highest.y}; observed standable feet heights: ${floors.join(", ") || "none"}. Supply y (or near_y) to choose a floor.`;
+}
+
 type SurfaceObservation =
   | { readonly kind: "surface"; readonly y: number; readonly name: string; readonly solid: boolean }
-  | { readonly kind: "ambiguous"; readonly observation: string; readonly floors: readonly number[] };
+  | AmbiguousSurface;
 
 /** Omitted height may resolve only an unambiguous outdoor column, never choose among floors. */
 export function surfaceAt(bot: Bot, x: number, z: number): SurfaceObservation | null {
@@ -55,16 +74,20 @@ export function surfaceAt(bot: Bot, x: number, z: number): SurfaceObservation | 
       highest = { kind: "surface", y, name: block.name, solid: !cell.traits.empty };
       canopyOrRoof = isCanopyOrRoof(block, bot.version);
     }
-    if (y + 2 <= top && standsOnDryGround(read, { x, y: y + 1, z })) floors.push(y + 1);
+    if (y + 2 <= top && standsOnDryGroundThroughDoors(read, { x, y: y + 1, z })) floors.push(y + 1);
   }
-  if (highest && (canopyOrRoof || floors.length > 1)) {
-    return {
-      kind: "ambiguous",
-      observation: `[NAVIGATION_HEIGHT_REQUIRED] Column ${x}, ${z} has highest block ${highest.name} at y=${highest.y}; observed standable feet heights: ${floors.join(", ") || "none"}. Supply y (or near_y) to choose a floor.`,
-      floors,
-    };
-  }
-  return highest;
+  if (highest === null) return null;
+  // One floor and a solid top nobody can stand on (the cell above it is no floor): the floor is the column's place to stand.
+  const topUnstandable = highest.solid && !canopyOrRoof && floors.length === 1 && !floors.includes(highest.y + 1);
+  if (!canopyOrRoof && floors.length <= 1 && !topUnstandable) return highest;
+  return {
+    kind: "ambiguous",
+    observation: heightRequiredText({ x, z }, highest, floors),
+    floors,
+    topSolid: highest.solid,
+    topStandable: !topUnstandable,
+    highest: { name: highest.name, y: highest.y },
+  };
 }
 
 /** A top that is a canopy (the game's leaves tag) or a roof nothing breaks (the Nether's): never the ground itself. */
@@ -81,24 +104,44 @@ function isCanopyOrRoof(block: MineflayerBlock, version: string): boolean {
 export function shoreNear(bot: Bot, target: { x: number; z: number }, reach = SHORE_SEARCH_RADIUS): { x: number; z: number } | null {
   const surface = surfaceAt(bot, target.x, target.z);
   if (!surface || surface.kind === "ambiguous" || surface.solid) return target;
+  const shore = landNear(bot, target, solidGroundFloor(bot), reach);
+  return shore === null ? null : { x: shore.x, z: shore.z };
+}
+
+/** The feet height a column offers to stand on for a shore search, or null when it offers none. */
+export type ShoreFloor = (column: NonNullable<ReturnType<typeof surfaceAt>>, x: number, z: number) => number | null;
+
+/** A column whose surface is solid ground the bot can stand on: the cell above its surface. */
+export function solidGroundFloor(bot: Bot): ShoreFloor {
+  return (column, x, z) => (column.kind === "surface" && column.solid && standable(bot, new Vec3(x, column.y + 1, z)) ? column.y + 1 : null);
+}
+
+/** The nearest column within `reach` of `target` (rings of growing size) that `floorOf` gives a floor, and that floor. */
+export function landNear(
+  bot: Bot,
+  target: { x: number; z: number },
+  floorOf: ShoreFloor,
+  reach = SHORE_SEARCH_RADIUS,
+): { x: number; y: number; z: number } | null {
   for (let radius = 1; radius <= reach; radius += 1) {
-    const nearest = nearestShoreOnRing(bot, target, radius);
+    const nearest = nearestShoreOnRing(bot, target, radius, floorOf);
     if (nearest !== null) return nearest;
   }
   return null;
 }
 
-/** The standable solid column nearest `target` on the square ring `radius` blocks out from it, if any. */
-function nearestShoreOnRing(bot: Bot, target: { x: number; z: number }, radius: number): { x: number; z: number } | null {
-  let nearest: { x: number; z: number } | null = null;
+/** The column nearest `target` on the square ring `radius` blocks out from it that `floorOf` gives a floor, if any. */
+function nearestShoreOnRing(bot: Bot, target: { x: number; z: number }, radius: number, floorOf: ShoreFloor): { x: number; y: number; z: number } | null {
+  let nearest: { x: number; y: number; z: number } | null = null;
   for (let dx = -radius; dx <= radius; dx += 1) {
     for (let dz = -radius; dz <= radius; dz += 1) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
       const x = target.x + dx;
       const z = target.z + dz;
       const candidate = surfaceAt(bot, x, z);
-      if (candidate?.kind === "surface" && candidate.solid && standable(bot, new Vec3(x, candidate.y + 1, z)) &&
-        (nearest === null || Math.hypot(dx, dz) < Math.hypot(nearest.x - target.x, nearest.z - target.z))) nearest = { x, z };
+      if (candidate === null || (nearest !== null && Math.hypot(dx, dz) >= Math.hypot(nearest.x - target.x, nearest.z - target.z))) continue;
+      const y = floorOf(candidate, x, z);
+      if (y !== null) nearest = { x, y, z };
     }
   }
   return nearest;

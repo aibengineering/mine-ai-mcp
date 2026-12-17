@@ -57,8 +57,13 @@ export class OpenedContainer implements Disposable {
    * Left-click a slot. A click that lands a stack on another stack of its item is a merge in Mineflayer's prediction and
    * may be a swap on the server (two variants: contract check click-window-onto-variant), and `clickWindow` resolves when the
    * packet is written, not when the server answers: the next read of the cursor waits for the world age to move 40 ticks (the server's answer, or its quiet), whatever packets come.
+   * A window closed under the call takes no click: Mineflayer would click the player's own window (`currentWindow ||
+   * inventory`) with this window's slot numbers, moving her items while this window's stacks never change.
    */
   async clickStack(slot: number, signal?: AbortSignal): Promise<void> {
+    if (this.bot.currentWindow !== this.window) {
+      throw new Error("The container window closed under it: reopen the container and read what it holds before moving more.");
+    }
     const landsOnItsKind = this.window.selectedItem !== null && this.window.slots[slot]?.type === this.window.selectedItem.type;
     const answer = landsOnItsKind ? watchClickAnswer(this.bot, this.window, this.timing) : null;
     try {

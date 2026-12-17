@@ -18,6 +18,56 @@ import { FootingRecovery } from "../footing.js";
 import type { FightScene } from "./scene.js";
 import { runMobFight } from "./run.js";
 
+for (const rate of [20, 10]) {
+  test(`a physical pursuit reader pauses for protected phases and incidental focus at ${rate} tps`, async t => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = createFakeBot({ clock, server: { ticksPerSecond: rate }, groundY: 63,
+      carried: { diamond_sword: 1 }, entities: { 7: { name: "cow", position: new Vec3(2, 64, 0) },
+        8: { name: "cow", position: new Vec3(3, 64, 0) } } });
+    await using navigation = createNavigationRuntime(bot);
+    using perception = new CombatPerception(bot);
+    using footingRecovery = new FootingRecovery(bot, navigation.world);
+    using _pace = serverTickPace(bot);
+    using _readiness = swingReadiness(bot);
+    const survival = survivalResources();
+    using protectedProgress = new ProtectedAttackProgress(survival.budgets, 7, 300);
+    using endermanProgress = new EndermanProgress(survival.budgets, 300);
+    using quarry = new QuarryProgress(survival.budgets, 7, 300, () => bot.time.age);
+    const parent = new AbortController(), stop = new AbortController();
+    let scene: FightScene | undefined, read: (() => boolean) | undefined, removed = 0;
+    const observe = CombatTactics.prototype.observe;
+    t.mock.method(CombatTactics.prototype, "observe", function(this: CombatTactics, current, weapons) {
+      scene = current;
+      return observe.call(this, current, weapons);
+    });
+    t.mock.method(bot, "attack", () => {});
+    const pending = runMobFight(
+      { bot, navigation, perception, footingRecovery, survival, policy: new SurvivalPolicyState(bot), reportDecision: () => {} },
+      { target: bot.entities[7]!, movement: "pursue", signal: parent.signal, ownerSignal: parent.signal, minimumHealth: 0,
+        pursuit: { signal: stop.signal, reason: () => "Pursuit stopped; select another target.", confirmedDamage() {},
+          observeActivity(value) { read = value; return () => { removed++; }; } } },
+      protectedProgress, endermanProgress, { position() {}, execution() {} }, quarry);
+    try {
+      await clock.advance(50);
+      assert.ok(read, "physical fight registers the caller's live reader");
+      assert.equal(read(), true);
+      for (const phase of ["guard", "recover", "defend", "recover_footing", "return", "withdraw", "establish", "release"] as const)
+        await scene!.execution.run(phase, async () => { assert.equal(read!(), false, `${phase} pauses pursuit`); });
+      assert.equal(read(), true, "leaving a nested protected effect restores the active quarry phase");
+      scene!.focus(bot.entities[8]!);
+      assert.equal(read(), false, "incidental focus cannot spend the selected quarry allowance");
+      scene!.focus(bot.entities[7]!);
+      assert.equal(read(), true);
+    } finally {
+      parent.abort("test finished");
+      await clock.settle(pending, 5_000);
+    }
+    assert.equal(removed, 1);
+    assert.equal(read!(), false, "a retained reader is paused after physical release");
+  });
+}
+
 for (const rate of [20, 10]) for (const mode of ["bow", "melee", "guard", "footing", "clearance", "footing_abort", "clearance_abort", "footing_hit", "clearance_hit"] as const) {
   test(`${mode} without quarry damage is bounded in server ticks at ${rate} tps`, async t => {
     const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate }, position: new Vec3(0.5, 64, 0.5), groundY: 63,

@@ -18,8 +18,9 @@ const STAYED_BLOCKS = 1;
 /** A move this far ends a pinned state, whatever moved the bot. */
 const FREED_BLOCKS = 2;
 const SAMPLE_MS = 5_000;
-/** The last refusal text kept for the `[PINNED]` message. */
+/** The most of the last refusal the `[PINNED]` message quotes. */
 const REASON_CHARS = 400;
+const REASON_GAP = " ... ";
 
 export interface PinnedWatchOptions {
   readonly position: () => ProgressPosition | null;
@@ -27,11 +28,24 @@ export interface PinnedWatchOptions {
   readonly clock?: StallClock;
   /** How long the bot must stay put (default ten minutes); a scenario shortens it to see the watch within seconds. */
   readonly windowMs?: number;
+  /** What the bot can do from where it stands, read as each refusal is built; the refusal ends with it. */
+  readonly facts?: () => string;
 }
 
 /** A span for the model to read: seconds up to two minutes, minutes after. */
 function describeSpan(ms: number): string {
   return ms < 120_000 ? `${Math.ceil(ms / 1_000)} s` : `${Math.round(ms / 60_000)} min`;
+}
+
+/**
+ * A long refusal cut in its middle: its start names the failure and its end what is left to try (an escape's closes with
+ * the way down and its cost, which a cut at the end lost, perch scenarios 2026-12-05).
+ */
+function shortenReason(reason: string): string {
+  if (reason.length <= REASON_CHARS) return reason;
+  const kept = REASON_CHARS - REASON_GAP.length;
+  const head = Math.ceil(kept / 2);
+  return `${reason.slice(0, head)}${REASON_GAP}${reason.slice(head - kept)}`;
 }
 
 function distance(a: ProgressPosition, b: ProgressPosition): number {
@@ -42,6 +56,7 @@ export class PinnedWatch {
   readonly #position: () => ProgressPosition | null;
   readonly #clock: StallClock;
   readonly #windowMs: number;
+  readonly #facts: (() => string) | undefined;
   readonly #stopSampling: () => void;
   #anchor: ProgressPosition | null = null;
   #anchoredAt = 0;
@@ -55,6 +70,7 @@ export class PinnedWatch {
     this.#position = options.position;
     this.#clock = options.clock ?? MONOTONIC_CLOCK;
     this.#windowMs = options.windowMs ?? PINNED_WINDOW_MS;
+    this.#facts = options.facts;
     this.#stopSampling = this.#clock.every(() => this.#sample(), SAMPLE_MS);
     this.#sample();
   }
@@ -63,7 +79,7 @@ export class PinnedWatch {
   recordFailure(reason: string): void {
     this.#sample();
     this.#failures += 1;
-    this.#lastRefusal = reason.slice(0, REASON_CHARS);
+    this.#lastRefusal = shortenReason(reason);
     this.#sample();
   }
 
@@ -101,7 +117,8 @@ export class PinnedWatch {
       `[PINNED] Pinned within ${STAYED_BLOCKS} block of ${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)} for ` +
       `${describeSpan(this.#clock.now() - this.#anchoredAt)}: ${this.#failures} routes failed there and an escape ` +
       `failed too (last refusal: ${this.#lastRefusal}). Going anywhere will try an escape again in about ${describeSpan(untilRetry)} ` +
-      `(or at once if something moves it ${FREED_BLOCKS} blocks); until then collect what is within reach or do work that needs no walking.`
+      `(or at once if something moves it ${FREED_BLOCKS} blocks); until then collect what is within reach or do work that needs no walking.` +
+      (this.#facts ? ` ${this.#facts()}` : "")
     );
   }
 
@@ -148,4 +165,6 @@ export interface PinnedEscape {
   readonly leave: (signal: AbortSignal) => Promise<void>;
   /** While the handle is open, every route of this bot starts as an escape (`escape: true`). */
   readonly routesAsEscape: () => Disposable;
+  /** What the bot carries to build with and what `collect_block` could take for that from where it stands. */
+  readonly facts: () => string;
 }

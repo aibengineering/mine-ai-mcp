@@ -1,10 +1,14 @@
+import type { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
+import { installNativeDigClock } from "../../navigation/mineflayer/native-dig-clock.js";
 import { writeShiftKey } from "../../navigation/mineflayer/sneak.js";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
+import { collisionShapesAt } from "../../world/block-offset.js";
 import { createFakeBot } from "./fake-bot.js";
 import { createFakeClock } from "./fake-clock.js";
+import { useNativeDigging } from "./native-digging.js";
 
 /** Settle a promise's outcome into a value a test can read between clock steps. */
 function track<T>(promise: Promise<T>) {
@@ -30,6 +34,16 @@ function lookMsToward(bot: ReturnType<typeof createFakeBot>["bot"], point: Vec3)
 }
 
 const BOAT = { 7: { name: "oak_boat", position: new Vec3(0.5, 62.5, 0.5) } };
+
+test("difficulty defaults to normal", () => {
+  assert.equal(createFakeBot().bot.game.difficulty, "normal");
+});
+
+for (const difficulty of ["peaceful", "easy", "normal", "hard"] as const) {
+  test(`the configured ${difficulty} difficulty reaches the bot`, () => {
+    assert.equal(createFakeBot({ difficulty }).bot.game.difficulty, difficulty);
+  });
+}
 
 test("the bot's version and its registry's version agree, the project's default when none is given", () => {
   const { bot } = createFakeBot();
@@ -81,6 +95,19 @@ test("simulatePhysics moves the body by the game's engine before physicsTick; wi
       assert.equal(bot.entity.position.y, 64, "landed on the stone at 63");
       assert.equal(bot.entity.onGround, true);
     }
+  }
+});
+
+// `physics.js:19-20` as patched: the engine's world asks `bot.collisionShapesAt`, when set, for every block it reads.
+test("simulatePhysics collides through bot.collisionShapesAt as physics.js does, a hook set after the bot is made", async () => {
+  for (const hooked of [true, false]) {
+    // On a bamboo's top where only the box moved to its cell reaches the body (r52f's cell, 1451 290).
+    const { bot, clock } = createFakeBot({ position: { x: 1451.317, y: 77, z: 290.733 }, groundY: 60, simulatePhysics: true,
+      cells: { "1451,75,290": "dirt", "1451,76,290": "bamboo" } });
+    if (hooked) bot.collisionShapesAt = collisionShapesAt(bot);
+    await clock.advance(1_000);
+    assert.equal(bot.entity.position.y, hooked ? 77 : 76, hooked ? "held on the shifted box" : "past the data box, onto the dirt");
+    assert.equal(bot.entity.onGround, true);
   }
 });
 
@@ -138,6 +165,58 @@ test("a dig on dry ground ends at the block's digTime, then the cell is air", as
   await clock.advance(50);
   assert.deepEqual(digging, { done: true, error: null });
   assert.equal(world.blockAt(DIRT)!.name, "air");
+});
+
+// Bed digs on the native dig (the server's clock and its answer, as native-dig-clock.test.ts runs it). Contract check `bed-break` (real 1.21.4, 3 runs
+// at 20 tps and 3 at 10) measured both halves to air at one age, one item at the head cell; the cases below are the fake's own edges, not measured.
+const FOOT = new Vec3(1, 64, 0);
+const HEAD = new Vec3(2, 64, 0);
+const bedCells = (name: string) => ({
+  "1,64,0": { name, properties: { facing: "east", occupied: "false", part: "foot" } },
+  "2,64,0": { name, properties: { facing: "east", occupied: "false", part: "head" } },
+}) as const;
+
+/** Dig `dugAt` on the native dig; `during` changes the world while the dig runs. Returns the bot, the world, the items it spawned and the multi-block packets it sent. */
+async function digBed(cells: NonNullable<Parameters<typeof createFakeBot>[0]>["cells"], dugAt: Vec3, during?: (world: ReturnType<typeof createFakeBot>["world"]) => void) {
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), cells });
+  const { bot, world } = harness;
+  useNativeDigging(harness);
+  installNativeDigClock(bot);
+  const multi: { records: number[] }[] = [];
+  (bot._client as EventEmitter).on("multi_block_change", (packet: { records: number[] }) => void multi.push(packet));
+  using _timers = harness.clock.install();
+  const digging = harness.clock.settle(bot.dig(bot.blockAt(dugAt)!, "ignore"), 5_000);
+  during?.(world);
+  await digging;
+  const items = Object.values(bot.entities).filter((entity) => entity.name === "item").map((entity) => ({ at: entity.position.floored().toString(), name: entity.getDroppedItem()?.name }));
+  return { bot, world, items, multi };
+}
+
+test("a bed dug on either half goes to air in one multi-block packet with numeric records, and drops one item of its own block at the head cell", async () => {
+  for (const dugAt of [FOOT, HEAD]) {
+    const { world, items, multi } = await digBed(bedCells("red_bed"), dugAt);
+    assert.equal(world.blockAt(FOOT)!.name, "air");
+    assert.equal(world.blockAt(HEAD)!.name, "air");
+    assert.deepEqual(items, [{ at: "(2, 64, 0)", name: "red_bed" }]);
+    // 1.21.4 record: stateId << 12 | x << 8 | z << 4 | y, section-local (`blocks.js:369-372`); both cells are in one chunk.
+    assert.equal(multi.length, 1);
+    assert.deepEqual(multi[0]!.records.sort((a, b) => a - b), [(1 << 8), (2 << 8)]);
+  }
+  const blue = await digBed(bedCells("blue_bed"), FOOT);
+  assert.deepEqual(blue.items, [{ at: "(2, 64, 0)", name: "blue_bed" }]);
+});
+
+test("a bed foot whose partner is stone, or is replaced while its dig runs, is broken as one cell: no drop, the stone left", async () => {
+  const foot = bedCells("red_bed")["1,64,0"];
+  for (const dig of [
+    () => digBed({ "1,64,0": foot, "2,64,0": "stone" }, FOOT),
+    () => digBed(bedCells("red_bed"), FOOT, (live) => live.setCell(HEAD, "stone")),
+  ]) {
+    const { world, items } = await dig();
+    assert.equal(world.blockAt(FOOT)!.name, "air");
+    assert.equal(world.blockAt(HEAD)!.name, "stone");
+    assert.deepEqual(items, []);
+  }
 });
 
 test("a dig with the eye in water, or airborne, takes 5 times as long", async () => {

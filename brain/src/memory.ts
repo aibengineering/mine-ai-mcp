@@ -5,7 +5,7 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import type { KnownPlace } from "./mind.ts";
+import type { HomeRecord, KnownPlace } from "./mind.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
@@ -74,7 +74,11 @@ export type Memory =
   /** A finished conversation (spec 2026-10-18-conversations-design): `members` are the others, not the character. */
   | { readonly kind: "conversation"; readonly talk: PastConversation }
   /** What this character knows of one partner (spec 2026-10-19-relations-trading-design): one note per partner, replaced on change. */
-  | { readonly kind: "relation"; readonly relation: Relation };
+  | { readonly kind: "relation"; readonly relation: Relation }
+  /** The combat stance last chosen with `StanceKeeper.choose`; the latest one is the start stance of the next brain. */
+  | { readonly kind: "combat_stance"; readonly name: string }
+  /** The house it calls home: the latest note wins (see {@link HomeRecord}). */
+  | { readonly kind: "home"; readonly home: HomeRecord };
 
 export interface PastConversation {
   readonly id: string;
@@ -93,6 +97,8 @@ export interface Recalled {
   readonly conversations: readonly { readonly members: readonly string[]; readonly topic: string; readonly gist: string; readonly endedAt: string }[];
   /** Oldest first, one per name (the latest wins). */
   readonly places: readonly KnownPlace[];
+  /** The latest home note's house, or null when none was ever noted. */
+  readonly home: HomeRecord | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;
@@ -106,6 +112,8 @@ export interface Recalled {
   readonly relations: readonly Relation[];
   /** Relation notes that did not parse (the agent logs them). */
   readonly skipped: number;
+  /** The latest chosen combat stance's name, or null when none was ever noted. */
+  readonly combatStance: string | null;
 }
 
 /** The most relation notes read back. */
@@ -123,7 +131,7 @@ export interface RecallLimits {
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home"] as const; // not "shelter": the monitor reads those notes
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
@@ -134,8 +142,9 @@ const claimFields = {
   dimension: z.string().min(1).optional(),
   claim: z.strictObject({ position, facing, attach: z.enum(["ground", "wall"]), placed: z.boolean() }).optional(),
 };
+const plainRoles = z.array(z.enum(BUILD_ROLES));
 /** A house built: by its template, or (an older note) by its classic size and style; a classic one carries both. */
-const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), ...claimFields });
+const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -148,6 +157,7 @@ const memorySchema = z.discriminatedUnion("kind", [
       prepared: z.boolean().optional(),
       materials: materials.optional(),
       shapes: shapes.optional(),
+      plainRoles: plainRoles.optional(),
       refused: z.array(position).optional(),
       template: z.string().min(1).optional(),
       family: z.string().min(1).optional(),
@@ -199,6 +209,11 @@ const memorySchema = z.discriminatedUnion("kind", [
     }),
   }),
   z.object({ kind: z.literal("relation"), relation: relationSchema }),
+  z.object({ kind: z.literal("combat_stance"), name: z.string().min(1) }),
+  z.object({
+    kind: z.literal("home"),
+    home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema }),
+  }),
 ]);
 
 /** The note and context `note_save` stores for one memory. */
@@ -228,6 +243,11 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     case "relation": return scoring === undefined ? `My relationship record with ${memory.relation.partner}.` : describeRelation(memory.relation, memory.relation.partner, memory.relation.lastDealt, scoring);
     case "shelter": return `I dug in at ${memory.hole.x} ${memory.hole.y} ${memory.hole.z}, ${memory.hole.depth} deep, ${memory.hole.roofed ? "roofed" : "open"} (${memory.hole.at}).`;
     case "activity_time": return `I spent ${memory.time.minutes.toFixed(1)} min ${memory.time.activity}${memory.time.purpose === undefined || memory.time.purpose === memory.time.activity ? "" : ` for ${memory.time.purpose}`} (until ${memory.time.ended}).`;
+    case "combat_stance": return `I chose combat stance ${memory.name}.`;
+    case "home": {
+      const { home } = memory;
+      return `My home is ${home.name}, door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing} in ${home.dimension}.`;
+    }
   }
 }
 
@@ -243,7 +263,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ)].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1)].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /**
@@ -261,6 +281,8 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   const conversations: Recalled["conversations"][number][] = [];
   const relations = new Map<string, Relation>();
   let skipped = 0;
+  let combatStance: string | undefined;
+  let home: HomeRecord | undefined;
   for (const context of contexts) {
     const memory = parse(context);
     if (memory === null) {
@@ -268,6 +290,8 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
       continue;
     }
     if (memory.kind === "relation" && !relations.has(memory.relation.partner.toLowerCase())) relations.set(memory.relation.partner.toLowerCase(), memory.relation);
+    if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
+    if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "place" && !places.has(memory.place.name) && places.size < limits.places) places.set(memory.place.name, memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
@@ -288,7 +312,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped };
+  return { conversations, places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null };
 }
 
 function parse(context: string): Memory | null {

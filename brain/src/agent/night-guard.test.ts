@@ -60,5 +60,5 @@ test("a model-called dig_shelter with a death mid-wait ends interrupted", async 
   const step = events.find((event) => event.kind === "step");
   assert.ok(step?.kind === "step");
   assert.equal(step.outcome, "interrupted");
-  assert.equal(step.detail, "you died during this step at 0 61 0 (Zombie)");
+  assert.equal(step.detail, "you died during this step at 0 61 0 (\"Zombie\")");
 });

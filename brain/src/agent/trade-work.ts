@@ -77,7 +77,7 @@ export interface GoalDraw {
 }
 
 /** The activities the goal tier is shown and the two drawn by their chances (spec 2026-10-09-activity-draw), with trading drawn only when a partner can be asked. */
-export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot): GoalDraw {
+export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds = 0): GoalDraw {
   const { persona } = host.options;
   const hour = lastOfPlay(host.memory.times);
   const time = minutesByActivity(hour);
@@ -89,7 +89,7 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot): GoalDraw {
   const share = tradingShare(hour, Date.now(), host.startedAt());
   // Nor while no partner is seen within `relations.seekReach` blocks (the talk range): the routine walks to or calls a partner that near.
   const inReach = partnersInReach(partners(host), snapshot, seekReach(host));
-  const available = withoutRefusedTrading(availableActivities(personaSkills(persona), snapshot, partners(host)), partners(host), host.asks, monotonicNow(), share, inReach);
+  const available = withoutRefusedTrading(availableActivities(personaSkills(persona), snapshot, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
   const chances = activityChances(available, persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
   host.asks.dropRefused(partners(host), monotonicNow());

@@ -1,22 +1,24 @@
 import { sleepMs } from "./wall-timers.ts";
-import type { Step } from "./actions.ts";
+import { describeStep, type Step } from "./actions.ts";
 import { Body, HUMAN_TYPING } from "./body.ts";
 import { BodyDown, bodyDownState, bodyDownWait } from "./body-down.ts";
 import { ModelUnavailable } from "./chat-model.ts";
+import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
 import { ConversationController } from "./conversation/controller.ts";
 import type { Conversation } from "./conversation/state.ts";
 import { TillFacts } from "./farming/site.ts";
+import { summariseFights } from "./fight-record.ts";
 import { Inbox, burstLimitsOf, type Heard } from "./inbox.ts";
-import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
+import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
-import type { ChatLine, Objective } from "./mind.ts";
+import type { ChatLine, Objective, ObjectiveEnd } from "./mind.ts";
 import { trustedNames } from "./order-consent.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
 import { itemsYieldedBy } from "./relations/chat-trade.ts";
 import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
 import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
-import type { BotSnapshot, PlayerMessage } from "./runtime-client.ts";
+import { readStartupFights, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
@@ -26,15 +28,19 @@ import { takeMessage, type TalkState } from "./agent/chat-routing.ts";
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
-import { opportunitiesFor } from "./agent/house-opportunities.ts";
+import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
+import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
+import { StanceKeeper } from "./agent/stance-keeper.ts";
+import { keepAgentSettings } from "./agent/settings-keeper.ts";
 import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
+import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, type Work } from "./agent/work.ts";
 
 /** How often the agent checks for new chat. */
@@ -42,8 +48,6 @@ const DEFAULT_POLL_MS = 500;
 const STARTUP_RETRY_MS = 10_000;
 /** Chat lines kept as conversational context. */
 const HISTORY_LINES = 12;
-/** Chances of the likeliest activities kept in the brain log with each own objective. */
-const TOP_CHANCES = 5;
 
 export type { AgentOptions };
 
@@ -80,17 +84,22 @@ export class Agent {
   private readonly decideHost: DecideStepHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
+  private readonly ownObjective: OwnObjectiveHost;
   /** The goal tier's pace. */
   private readonly guards: StepGuards;
   private readonly narration: AgentNarration;
   private readonly situations: SituationDecisions;
+  private readonly stanceKeeper: StanceKeeper;
+  private combatStance: CombatStanceView | undefined;
+  private stanceObservation = 0;
   private restUntil = 0;
   private wake: (() => void) | null = null;
   private runSignal: AbortSignal = new AbortController().signal;
-  /** Calls of any tier in a row that found the model server away (reset by any answer): sets how long the next wait is. */
-  private modelFailures = 0;
   /** The work loop showed "my body is down…" and no call has gone through since (see {@link workLoop}). */
   private bodyDownShown = false;
+  private readonly workCalls = new WorkCalls(); // the work-tier call in flight, stopped by a night or bedtime question (`situation-host.ts` `raise`)
+  /** Calls of any tier in a row that found the model server away (reset by any answer): sets how long the next wait is. */
+  private readonly modelFailures: ModelFailures;
   /** Wakes the chat loop when a line arrives (it sleeps until the burst window of the last one ends). */
   private wakeChat: (() => void) | null = null;
 
@@ -110,12 +119,17 @@ export class Agent {
   private readonly conversationLook: ConversationLook;
 
   constructor(private readonly options: AgentOptions) {
+    this.modelFailures = new ModelFailures(options.log, options.pollMs ?? DEFAULT_POLL_MS, options.random ?? Math.random);
     this.soil = options.soil ?? new TillFacts();
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
     this.facts = new GameFacts(options.runtime, options.log);
     this.memory = new AgentMemory(options, this.body);
+    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
+      journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
+      note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
+    }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -148,14 +162,15 @@ export class Agent {
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
-      modelFailed: (error) => this.modelFailed(error),
-      resetModelFailures: () => { this.modelFailures = 0; },
+      modelFailed: (error) => this.modelFailures.failed(error),
+      resetModelFailures: () => this.modelFailures.reset(),
       runSignal: () => this.runSignal,
       remember: (speaker, text) => this.remember(speaker, text),
       annotate: (line, to) => this.annotate(line, to),
       speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout),
       take: (objective, whisperTo, duringTrade) => this.take(objective, whisperTo, duringTrade),
       queue: (objective, whisperTo, duringTrade) => this.queue(objective, whisperTo, duringTrade),
+      combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.tradeHost = {
       options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks,
@@ -164,9 +179,10 @@ export class Agent {
       activity: () => this.activity,
       runSignal: () => this.runSignal,
       journalState: (step) => this.journalState(step),
-      finish: (work, outcome, detail) => this.finish(work, outcome, detail),
+      // A routine ends its own objective: the same as the model's own end.
+      finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
     };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => { this.modelFailures = 0; }, finish: (work, outcome, detail) => this.finish(work, outcome, detail) };
+    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended) };
     this.runner = new StepRunner({
       options,
       body: this.body,
@@ -183,7 +199,24 @@ export class Agent {
       observe: (snapshot) => this.situations.observe(snapshot),
       startStep: (work, controller, step) => this.startStep(work, controller, step),
       endStep: (work, controller) => this.endStep(work, controller),
+      combatStance: this.stanceKeeper,
     });
+    this.ownObjective = {
+      options,
+      memory: this.memory,
+      facts: this.facts,
+      stack: this.stack,
+      guards: this.guards,
+      situations: this.situations,
+      runSignal: () => this.runSignal,
+      restUntil: () => this.restUntil,
+      lastFailed: () => this.lastFailed,
+      resetModelFailures: () => this.modelFailures.reset(),
+      journalState: (step) => this.journalState(step),
+      keepSettings: (snapshot) => this.keepSettings(snapshot),
+      draw: (snapshot, caringNeeds) => drawGoal(this.tradeHost, snapshot, caringNeeds),
+      relationsInput: () => this.relations === null ? {} : { relations: this.relations.lines(partners(this.tradeHost)) },
+    };
   }
 
   /** The conversation it is in now, if any. */
@@ -203,14 +236,15 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
-    // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing.
-    await this.options.runtime.readEvents();
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
+    // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
+    await readStartupFights(this.options.runtime, persona.username, this.options.log);
     const recalled = await this.memory.recallMemory();
     if (recalled !== null) {
       this.talks?.recalled(recalled.conversations);
       this.relations?.load(recalled);
     }
+    if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();
     await this.memory.recallAreas();
     // One failed read must not end the brain (live 2026-10-05: an unreadable modded item on the ground failed
@@ -219,7 +253,9 @@ export class Agent {
       try {
         const snapshot = await this.options.runtime.status();
         this.situations.observe(snapshot);
-        await this.keepSettings(snapshot);
+        const configured = await this.keepSettings(snapshot);
+        const stance = configured.combatStance!;
+        this.options.journal?.({ kind: "combat_stance", name: stance.name, by: "start", applied: stance.inForce, refused: stance.refused });
         break;
       } catch (error) {
         if (signal.aborted) return;
@@ -305,6 +341,7 @@ export class Agent {
   private take(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
     // A member's request is worked on while the conversation goes on, as a chance conversation does; anything else takes the body.
     if (objective.requester === null || this.state.memberBeforeLine.get(objective.requester.toLowerCase()) !== true) this.talks?.end("taken_over", this.runSignal);
+    this.situations.dropWaitingChoice("an order");
     const current = this.stack.at(-1);
     current?.step?.abort();
     this.stack.push(newWork(objective, whisperTo));
@@ -359,7 +396,7 @@ export class Agent {
       const work = this.stack.at(-1);
       try {
         if (work !== undefined) await (work.objective.handoff === undefined ? this.advance(work) : this.handoffStep(work, work.objective.handoff));
-        else if (!(await this.pickOwnObjective())) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
+        else if (!(await pickOwnObjective(this.ownObjective))) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
         repeated = { error: "", count: 0 };
         this.clearBodyDown();
       } catch (error) {
@@ -404,51 +441,10 @@ export class Agent {
    * work loop ask again. The objective stays where it is however long the server is away; nothing is counted against it.
    */
   private async waitForModel(error: ModelUnavailable): Promise<void> {
-    const delay = this.modelFailed(error);
+    const delay = this.modelFailures.failed(error);
     this.journalState("waiting for the model");
     await this.idle(delay);
     this.journalState(null);
-  }
-
-  /** Counts one more failure of the model server in a row (any tier), logs it at the 1st, 10th, 100th, and returns how long to wait before asking again. */
-  private modelFailed(error: ModelUnavailable): number {
-    this.modelFailures += 1;
-    if (Number.isInteger(Math.log10(this.modelFailures))) this.options.log(`model unavailable (${this.modelFailures} times): ${error.message}`);
-    return modelRetryDelay(this.modelFailures, this.options.pollMs ?? DEFAULT_POLL_MS, this.options.random ?? Math.random);
-  }
-
-  /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
-  private async pickOwnObjective(): Promise<boolean> {
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { persona, mind, runtime, log } = this.options;
-    if (persona.goal === undefined || monotonicNow() < this.restUntil) return false;
-    if (!(await this.guards.waitForGoalBudget())) return true;
-    const snapshot = await runtime.status();
-    this.situations.observe(snapshot);
-    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-    const { chances, drawn, time, trading } = drawGoal(this.tradeHost, snapshot);
-    const opportunities = await opportunitiesFor({ memory: this.memory, facts: this.facts, runtime, style: persona.style, log }, snapshot, drawn, trading);
-    const claims = await this.memory.refreshClaims(snapshot);
-    let chosen;
-    try {
-      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...await this.memory.areasToShow(snapshot)], claims, lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances, ...(this.relations !== null && { relations: this.relations.lines(partners(this.tradeHost)) }) }, this.runSignal);
-    } catch (error) {
-      await this.situations.settled();
-      if (this.runSignal.aborted || this.stack.length > 0) return true;
-      throw error;
-    }
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { text, purpose } = chosen;
-    this.modelFailures = 0;
-    // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
-    if (this.stack.length > 0 || monotonicNow() < this.restUntil) return true;
-    log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-    this.stack.push(newWork({ text, requester: null, purpose }));
-    this.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities, time, purpose, drawn, chances: chances.slice(0, TOP_CHANCES) });
-    this.journalState(null);
-    return true;
   }
 
   /** Takes one step towards `work`: one model call, then the chosen skill. */
@@ -460,51 +456,56 @@ export class Agent {
     if (this.stack.at(-1) !== work) return;
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
     if (work.situation === null && work.objective.requester === null && work.objective.purpose === "trading") return tradeStep(this.tradeHost, work);
-    const snapshot = await runtime.status();
+    let snapshot = await runtime.status();
+    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.situations.observe(snapshot);
     if (this.stack.at(-1) !== work) return;
-    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-    await this.keepSettings(snapshot);
+    snapshot = await this.keepSettings(snapshot);
+    if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
+    observe(work, snapshot, monotonicNow());
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
     const decision = work.planned ?? (await decideStep(this.decideHost, work, snapshot));
     await this.situations.settled();
     // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
     if (decision === null || this.stack.at(-1) !== work) return;
     work.planned = null;
-    if (decision.kind === "done") return this.finish(work, "done", decision.summary);
-    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason);
-    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`);
+    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model");
+    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model");
+    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap");
     work.taken += 1;
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     if (record === null) return;
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
-    if (verdict !== null) this.finish(work, "failed", verdict);
+    if (verdict !== null) this.finish(work, "failed", verdict, "loop");
   }
 
   /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */
-  private finish(work: Work, outcome: "done" | "failed", detail: string): void {
+  private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void {
     // An objective no longer on the stack was stopped: a late result of its step or its model call says nothing (BRN-08).
     const index = this.stack.indexOf(work);
     if (index < 0) return;
     this.stack.splice(index, 1);
     const { objective } = work;
-    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${outcome} (${detail})`);
-    this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome, detail });
+    const made = madeSoFar(work, monotonicNow());
+    const recorded = outcome === "failed" && work.doneSteps >= 1 ? "partly" : outcome;
+    const progress = madeText(made, work.doneSteps), reason = recorded === "partly" ? `${JSON.stringify(detail)}; ${progress}` : JSON.stringify(detail);
+    const label = recorded === "partly" ? "partly done" : recorded;
+    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
+    this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
     this.journalState(null);
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
-      const outcomeLine = `${objective.text}: ${outcome} (${detail})`;
-      this.lastFailed = outcome === "failed" ? { objective: objective.text, reason: detail } : null;
+      const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
+      this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
       // A trading objective's own failure is not a new need: the ask would never time out.
       if (outcome === "failed" && objective.purpose !== "trading") this.asks.failed(work.wanted, this.state.lastLook?.inventory ?? [], monotonicNow());
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;
     }
-    void this.narration.narrate(objective.text, outcome, detail, work.whisperTo);
+    void this.narration.narrate(objective.text, outcome, recorded === "partly" ? `${progress}; then: ${detail}` : detail, work.whisperTo);
   }
-
   /** Sleeps until `ms` pass, something is taken on, or the agent stops. */
   private idle(ms: number): Promise<void> {
     return new Promise((resolve) => {
@@ -521,13 +522,27 @@ export class Agent {
 
   /**
    * Settings the runtime keeps (ADR-011: preferences are settings, not code paths). Checked from each snapshot because
-   * the runtime resets its survival policy on death and dimension change.
+   * navigation settings may reset on death; standing combat settings are repaired after a runtime restart.
    */
-  private async keepSettings(snapshot: BotSnapshot): Promise<void> {
-    const wanted = this.options.persona.settings.digStraightDown;
-    if (snapshot.policy === null || snapshot.policy.digStraightDown === wanted) return;
-    const applied = await this.options.runtime.setDigStraightDown(wanted, snapshot.policy.revision).catch(() => false);
-    this.options.log(`${wanted ? "may" : "never"} dig straight down: ${applied ? "set" : "not set yet"}`);
+  private async keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot> {
+    const observation = ++this.stanceObservation;
+    const fresh = await keepAgentSettings(snapshot, { ...this.options, keeper: this.stanceKeeper });
+    if (observation === this.stanceObservation) {
+      this.combatStance = fresh.combatStance;
+      this.journalState(this.stack.at(-1)?.running ? describeStep(this.stack.at(-1)!.running!.step) : null);
+    }
+    return fresh;
+  }
+
+  /** A model choice can finish beside a running step; publish its fresh state without waiting for that step. */
+  private async publishCombatStance(): Promise<void> {
+    const observation = ++this.stanceObservation;
+    try {
+      const snapshot = await this.options.runtime.status();
+      if (observation !== this.stanceObservation) return;
+      this.combatStance = this.stanceKeeper.view(snapshot);
+      this.journalState(this.stack.at(-1)?.running ? describeStep(this.stack.at(-1)!.running!.step) : null);
+    } catch (error) { this.options.log(`combat stance state unreadable: ${String(error)}; refreshed before the next step`); }
   }
 
   private journalObjective(event: "taken" | "queued" | "own", objective: Objective, duringTrade?: string): void {
@@ -537,7 +552,7 @@ export class Agent {
 
   /** The stack as it is now (top last) and the step running, for the monitor. */
   private journalState(step: string | null): void {
-    this.options.journal?.({ kind: "state", stack: this.stack.map(({ objective }) => ({ text: objective.text, requester: objective.requester })), step });
+    this.options.journal?.({ kind: "state", stack: this.stack.map(({ objective }) => ({ text: objective.text, requester: objective.requester })), step, ...(this.combatStance && { combatStance: { name: this.combatStance.name, inForce: this.combatStance.inForce, refused: this.combatStance.refused } }) });
   }
 
   /** "stop": everything on the stack ends, its own goal included. */

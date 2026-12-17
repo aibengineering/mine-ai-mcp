@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS frontier_chunks (
 CREATE TABLE IF NOT EXISTS frontier_chunk_materials (
   chunk_key TEXT NOT NULL,
   material TEXT NOT NULL,
+  sky TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed')),
   PRIMARY KEY (chunk_key, material),
   FOREIGN KEY (chunk_key)
     REFERENCES frontier_chunks (chunk_key)
@@ -41,3 +42,12 @@ CREATE TABLE IF NOT EXISTS frontier_chunk_biomes (
 
 CREATE INDEX IF NOT EXISTS frontier_chunk_biomes_by_biome
   ON frontier_chunk_biomes (biome);
+
+CREATE TABLE IF NOT EXISTS frontier_chunk_ground (
+  chunk_key TEXT PRIMARY KEY REFERENCES frontier_chunks (chunk_key) ON DELETE CASCADE,
+  ground_y INTEGER NOT NULL,
+  ground_spread INTEGER NOT NULL,
+  wet_columns INTEGER NOT NULL,
+  lava_columns INTEGER NOT NULL,
+  tree_columns INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;

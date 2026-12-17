@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+name: torch-grid
+tags: [acceptance]
+description: >-
+  Plan 2026-12-11-l6-light-at-home, Task 2: one build_structure call places a torch grid of five. One torch sits on
+  the floor of a closed stone room (3 by 3 inside, open doorway on its south side) and four sit on open grass outside,
+  6 blocks apart; one outside cell holds short_grass, which a torch replaces. The actor carries five torches. The build
+  must end succeeded with every cell reading torch (floor torches, not wall_torch).
+  Setup that fails: fewer than five torches carried ends failed with short of N torch (red by the expected status);
+  a missing room wall or short_grass cell is not asserted, the scene would still pass.
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [16, -61, 8] }
+  - fill: { block: air, from: [-8, -60, -8], to: [16, -60, 8] }
+  # Closed room: inner 3 by 3 at x -1..1, z -1..1; walls two high; doorway at x 0 on the south wall (z 2).
+  - fill: { block: stone, from: [-2, -60, -2], to: [2, -59, -2] }
+  - fill: { block: stone, from: [-2, -60, 2], to: [2, -59, 2] }
+  - fill: { block: stone, from: [-2, -60, -1], to: [-2, -59, 1] }
+  - fill: { block: stone, from: [2, -60, -1], to: [2, -59, 1] }
+  - fill: { block: air, from: [0, -60, 2], to: [0, -59, 2] }
+  # The outside grid: one cell holds short_grass.
+  - fill: { block: short_grass, from: [13, -60, 0], to: [13, -60, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: torch, count: 5 }
+
+params:
+  action: build_structure
+  expect: { status: succeeded }
+  input:
+    blocks:
+      - { x: -1, y: -60, z: -1, block_name: torch }
+      - { x: 7, y: -60, z: -6, block_name: torch }
+      - { x: 13, y: -60, z: -6, block_name: torch }
+      - { x: 7, y: -60, z: 0, block_name: torch }
+      - { x: 13, y: -60, z: 0, block_name: torch }
+    remove_wrong_blocks: false
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: torch
+      positions: [[-1, -60, -1], [7, -60, -6], [13, -60, -6], [7, -60, 0], [13, -60, 0]]

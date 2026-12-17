@@ -551,7 +551,7 @@ for (const end of [20, 10, "stopped", "takeover"] as const)
 });
 
 for (const shallow of [false, true]) for (const rate of [20, 10, "stopped", "unobserved"] as const)
-  test(`${shallow ? "shallow" : "roofed"} unknown air requires observed server ticks at ${rate} tps`, async () => {
+  test(`${shallow ? "dry surface" : "roofed wet"} unknown air ${shallow ? "delegates immediately" : "requires observed server ticks"} at ${rate} tps`, async () => {
     const options = { mocked: true, server: { ticksPerSecond: rate === 10 ? 10 : 20, timePacketYet: rate !== "unobserved" } };
     const { bot, world, breath, clock, harness, left } = shallow ? fixture(options) : tunnelFixture(options);
     using _timers = clock.install();
@@ -569,22 +569,24 @@ for (const shallow of [false, true]) for (const rate of [20, 10, "stopped", "uno
       admission = request.movements.dive;
       return { status: "completed", elapsedMs: 0 };
     });
-    const ticks = shallow ? 100 : 60;
-    const elapsed = rate === "stopped" ? (shallow ? 15_000 : 9_000) : rate === "unobserved" ? (shallow ? 4_000 : 2_000) : ticks * 1_000 / rate;
-    await clock.advance(elapsed - (typeof rate === "number" ? 50 : 1));
-    assert.equal(calls, 0, `no admission before the observed window (${rate})`);
-    await clock.settle(run, 51, 1);
+    const ticks = shallow ? 0 : 60;
+    const elapsed = shallow ? 0 : rate === "stopped" ? 9_000 : rate === "unobserved" ? 2_000 : ticks * 1_000 / rate;
+    if (!shallow) {
+      await clock.advance(elapsed - (typeof rate === "number" ? 50 : 1));
+      assert.equal(calls, 0, `no admission before the observed window (${rate})`);
+    }
+    await clock.settle(run, shallow ? 0 : 51, 1);
     assert.equal(admission?.airTicks, shallow || typeof rate === "string" ? undefined : 300);
     assert.equal(bot.time.age, rate === "unobserved" ? null : rate === "stopped" ? 24_000 : 24_000 + ticks);
     assert.equal(clock.now(), elapsed + 50);
     assert.equal(bot.getControlState("jump"), false);
     assert.equal(clock.pendingGlobalTimers(), 0);
-    assert.equal(left("physicsTick"), 0);
+    for (const event of ["physicsTick", "death", "respawn", "chunkColumnLoad", "chunkColumnUnload"]) assert.equal(left(event), 0, event);
     await clock.advance(60_000);
     assert.equal(calls, 1);
 });
 
-test("every observation stop settles without client physics, preserves takeover controls and permits the next navigate", async () => {
+test("every wet observation or dry route stop settles without client physics, preserves takeover controls and permits the next navigate", async () => {
   for (const shallow of [false, true]) for (const end of ["action", "request", "takeover"] as const) {
     const scene = shallow ? fixture({ mocked: true }) : tunnelFixture({ mocked: true });
     const { bot, world, breath, clock, left } = scene;
@@ -599,9 +601,12 @@ test("every observation stop settles without client physics, preserves takeover 
     const request = new AbortController();
     let routes = 0;
     const run = diving.run({ movements: createMovementPolicy(), goal: exactBlockGoal({ x: 0, y: 60, z: 0 }),
-      signal: action.signal, stopSignal: request.signal }, async () => {
+      signal: action.signal, stopSignal: request.signal }, async route => {
       routes++;
-      return { status: "completed", elapsedMs: 0 };
+      return returnWhenStopped({ ...route, stopSignal: AbortSignal.any([route.stopSignal!, action.signal]) }, () => {}).then(result => {
+        route.signal?.throwIfAborted();
+        return result;
+      });
     });
     const result = end === "action" ? assert.rejects(run, reason => reason === "action cancelled") : run;
     await clock.advance(0);
@@ -614,10 +619,10 @@ test("every observation stop settles without client physics, preserves takeover 
     }
     const outcome = await clock.settle<NavigationResult | void>(result, 0);
     if (outcome !== undefined) assert.equal(outcome.status, "stopped");
-    assert.equal(routes, 0);
+    assert.equal(routes, shallow ? 1 : 0);
     assert.equal(diving.active, false);
     assert.equal(bot.getControlState("jump"), end === "takeover");
-    assert.equal(left("physicsTick"), 0);
+    for (const event of ["physicsTick", "death", "respawn", "chunkColumnLoad", "chunkColumnUnload"]) assert.equal(left(event), 0, event);
     assert.equal(clock.pendingGlobalTimers(), 0);
     await clock.advance(60_000);
     const next = diving.run({ movements: createMovementPolicy({ allowSwimming: false }), goal: exactBlockGoal({ x: 0, y: 60, z: 0 }) },
@@ -654,7 +659,37 @@ for (const planned of [false, true]) test(`a rejecting ${planned ? "planned" : "
   assert.equal(calls, 2);
 });
 
-test("shallow air observation sees metadata after 60 server ticks at both rates", async () => {
+for (const rate of [20, 10]) test(`a dry unknown-air route stops on a wet transition without proof, then navigates dry again at ${rate} tps`, async () => {
+  const { bot, world, breath, clock, left } = tunnelFixture({ mocked: true, server: { ticksPerSecond: rate } });
+  using _timers = clock.install();
+  breath.hold(300);
+  await clock.advance(50);
+  Reflect.set(bot.entity, "metadata", []);
+  const diving = new Diving(bot, world);
+  const options = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 8, y: 60, z: 0 }) };
+  let calls = 0;
+  const run = diving.run(options, async request => {
+    if (++calls === 1) {
+      assert.equal(request.movements.dive, undefined, "the dry route has no air allowance");
+      intoTheTunnel(bot, diving);
+      bot.emit("physicsTick");
+      assert.equal(request.stopSignal?.aborted, true, "wet eyes without a dry air proof stop the leg");
+      return { status: "stopped", reason: String(request.stopSignal?.reason), elapsedMs: 0 };
+    }
+    bot.entity.position.x = 0.5;
+    breath.setAirSupply(300); // The return's reported refill, never an inferred allowance for the first leg.
+    return { status: "completed", elapsedMs: 0 };
+  });
+  assert.equal((await clock.settle(run, 0)).status, "completed");
+  assert.equal(calls, 3, "stopped leg, return, resumed route");
+  assert.equal((await diving.run(options, async () => ({ status: "completed", elapsedMs: 0 }))).status, "completed");
+  await clock.advance(60_000);
+  assert.equal(calls, 3, "no late transition work after the former window");
+  for (const event of ["physicsTick", "death", "respawn", "chunkColumnLoad", "chunkColumnUnload"]) assert.equal(left(event), 0, event);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("air metadata arriving 60 ticks after dry admission cannot retroactively grant the route a dive", async () => {
   for (const ticksPerSecond of [10, 20]) {
     const { bot, world, breath, clock, left } = fixture({ mocked: true, server: { ticksPerSecond } });
     using _timers = clock.install();
@@ -665,18 +700,26 @@ test("shallow air observation sees metadata after 60 server ticks at both rates"
     const tellAir = clock.after(60_000 / ticksPerSecond, () => breath.setAirSupply(200));
     const diving = new Diving(bot, world);
     let admission: NavigateOptions["movements"]["dive"];
+    const stop = new AbortController();
     const run = diving.run({ movements: createMovementPolicy(), goal: exactBlockGoal({ x: 0, y: 60, z: 0 }) }, async (request) => {
       admission = request.movements.dive;
-      return { status: "completed", elapsedMs: 0 };
+      return returnWhenStopped({ ...request, stopSignal: stop.signal }, () => {
+        assert.equal(request.movements.dive, undefined, "the admitted route never acquires a later allowance");
+      });
     });
-    await clock.settle(run, 60_000 / ticksPerSecond);
+    await clock.advance(0);
+    assert.equal(admission, undefined);
+    await clock.advance(60_000 / ticksPerSecond);
+    stop.abort("route complete");
+    assert.equal((await clock.settle(run, 0)).status, "stopped");
     tellAir();
-    assert.equal(admission?.airTicks, 200);
+    assert.equal(admission, undefined);
     assert.equal(bot.time.age, 24_060);
     assert.equal(clock.now(), 60_000 / ticksPerSecond + 50);
     assert.equal(bot.getControlState("jump"), false);
+    await clock.advance(60_000);
     assert.equal(clock.pendingGlobalTimers(), 0);
-    assert.equal(left("physicsTick"), 0);
+    for (const event of ["physicsTick", "death", "respawn", "chunkColumnLoad", "chunkColumnUnload"]) assert.equal(left(event), 0, event);
   }
 });
 

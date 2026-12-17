@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-combat-data-armour
+tags:
+  - contract
+description: "Armour points and toughness each registry armour piece gives when worn, equal to the shipped combat data. Contract check tests/minecraft/contract/checks/combat-data-armour.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: combat-data-armour
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

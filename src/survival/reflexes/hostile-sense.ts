@@ -1,6 +1,6 @@
 // What the hostile reflex senses each tick: the contacts, the combat decision, and the answered responses.
 import { observeCombatDecision } from "../control/combat/observation.js";
-import { responseScope } from "../control/combat/scopes/response.js";
+import { responseScope, secondFlightScope } from "../control/combat/scopes/response.js";
 import { recoveryScope } from "../control/combat/scopes/recovery.js";
 import type { AnsweredScope, Facts } from "../state/answered.js";
 import { incomingFireball } from "../perception/combat/fireball.js";
@@ -10,7 +10,7 @@ import { combatDecisionEvidence, decideCombatResponse } from "../policy/combat/d
 import { recoveryHealth } from "../policy/combat/health.js";
 import type { HostileResponse } from "../policy/combat/response.js";
 import type { HeldThreatEnd, ResponseDecision } from "../control/contract.js";
-import { decideHostileReflex } from "../policy/combat/reflex-decision.js";
+import { combatHandlesHostile, decideHostileReflex } from "../policy/combat/reflex-decision.js";
 import { OFF_HAND_SLOT, shieldInOffHand } from "../weapons/equipment.js";
 import { carriedShields, type HostileScene } from "./hostile-scene.js";
 import { isBoatEntity } from "../../actions/navigate/boat-entities.js";
@@ -45,7 +45,11 @@ export type ShieldPreparation = { readonly kind: "prepare_shield" };
 
 /** The entry the driver holds for this response (and target), when it was answered and not reopened. */
 function answeredEntry(scene: HostileScene, kind: HostileResponse["kind"], targetId?: number) {
-  const scope = responseScope(scene.bot, () => scene.policy.effective, kind, targetId);
+  return retainedEntry(scene, responseScope(scene.bot, () => scene.policy.effective, kind, targetId));
+}
+
+/** The entry the driver holds under one scope (the second flight has its own capability), when it was answered. */
+function retainedEntry(scene: HostileScene, scope: AnsweredScope) {
   return scene.driver.answered.find(scope.capability, scope.scope);
 }
 
@@ -78,6 +82,9 @@ function answeredEntries(scene: HostileScene, facts: ReturnType<typeof observeCo
     const entry = answeredEntry(scene, kind);
     if (entry) entries.set(kind, entry.id);
   }
+  // The spent second flight (P4-26 D5, its own capability): the entry that vetoes withdrawal at its endpoint.
+  const second = retainedEntry(scene, secondFlightScope(bot, () => policy.effective));
+  if (second) entries.set("evade_second", second.id);
   for (const contact of facts.contacts) {
     const entry = answeredEntry(scene, "fight", contact.id);
     if (entry) entries.set("fight", entry.id);
@@ -121,11 +128,14 @@ export function senseHostile(scene: HostileScene) {
   if (!prepareShield && !facts.contacts.length && directive.kind === "none" && !incomingFireball(bot, 16)) return null;
   const entries = answeredEntries(scene, facts);
   const settling = policy.settling;
-  const combatOwnsBody = controller.activeEngagement()?.kind === "mob";
-  if (!settling && !combatOwnsBody) policy.constrain(directive.kind === "constrained" ? directive.reason : null);
+  const engagement = controller.activeEngagement();
+  const combatOwnsBody = engagement?.kind === "mob";
+  const activeCombatTargetId = engagement?.targetId ?? null;
+  const danger = { directive, purpose, prepareShield, facts, settling, combatOwnsBody, activeCombatTargetId, entries };
+  if (!settling && !combatHandlesHostile(danger)) policy.constrain(directive.kind === "constrained" ? directive.reason : null);
   return {
     kind: "observed" as const,
-    danger: { directive, purpose, prepareShield, facts, settling, combatOwnsBody, entries },
+    danger,
     evidence: {
       threats: facts.contacts.map((contact) => ({
         id: contact.id,
@@ -166,6 +176,7 @@ export function hostileDecisionFacts({
   prepareShield,
   settling,
   combatOwnsBody,
+  activeCombatTargetId,
   entries,
 }: HostileDanger): Facts {
   return {
@@ -173,6 +184,7 @@ export function hostileDecisionFacts({
     prepareShield,
     settling,
     combatOwnsBody,
+    activeCombatTargetId,
     entries: entries.map((entry) => ({ ...entry })),
   };
 }
@@ -202,5 +214,7 @@ export function hostileScope(scene: HostileScene, response: HostileResponse | Sh
       }),
       permissions: () => ({ shield: policy.combat.shield }),
     };
+  // The second flight (P4-26 D5) is answered under its own capability, so admission admits it once per cell.
+  if (response.kind === "evade" && response.reason === "second_flight") return secondFlightScope(bot, () => policy.effective);
   return responseScope(bot, () => policy.effective, response.kind, "targetId" in response ? response.targetId : undefined);
 }

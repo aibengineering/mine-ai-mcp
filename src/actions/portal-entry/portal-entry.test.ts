@@ -7,7 +7,7 @@ import { reportNavigationDig } from "../../navigation/index.js";
 import { parseNavigateRequest } from "../navigate/contract.js";
 import { digCounterOf } from "../navigate/slow-walk.js";
 import { parseEndPortalRequest, parseNetherPortalRequest } from "./contract.js";
-import { personalRespawnObservation, recordPersonalRespawn } from "./respawn-knowledge.js";
+import { forgetPersonalRespawn, personalRespawnObservation, recordPersonalRespawn } from "./respawn-knowledge.js";
 import { portalSupplyWarning } from "./portal-policy.js";
 import { beginPortalEntry, endRespawnProblem, enterPortalAction } from "./portal-entry.js";
 
@@ -26,6 +26,28 @@ test("portal inputs live only on their dedicated actions", () => {
   });
   assert.equal(parseEndPortalRequest({ x: 1, y: 64, z: 1, respawn_within: 32, allow_distant_respawn: true }).respawnWithin, 32);
 });
+
+for (const cancel of [false, true, "timeout"] as const) {
+  test(`portal entry releases its deadline after ${cancel}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = crossingBot({ clock, position: new Vec3(-0.5, 65, 0.5), groundY: 64 });
+    const lifetime = new AbortController(), caller = new AbortController();
+    clock.after(100, () => {
+      bot.entity.position.x = 0.5;
+      if (cancel !== "timeout") { bot.game.dimension = "the_end"; bot.emit("forcedMove"); }
+    });
+    const navigate = async () => { if (cancel === true) caller.abort(new Error("cancelled")); return { status: "completed" as const, elapsedMs: 0 }; };
+    const work = enterPortalAction(bot, parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true, allow_low_supplies: true }), { signal: caller.signal }, { createMovements: () => ({}) as never, navigate }, lifetime.signal);
+    if (cancel === true) await assert.rejects(work, /cancelled/); else {
+      const result = await clock.settle(work, 30_000);
+      assert.equal(result.status, cancel === "timeout" ? "failed" : "succeeded");
+      assert.match("error" in result ? result.error : "", cancel === "timeout" ? /PORTAL_ENTRY_TIMEOUT/ : /^$/);
+    }
+    lifetime.abort();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 /**
  * A bot in open air beside an End portal block at 0,64,0, carrying nothing. `controls` records every control the code
@@ -74,6 +96,24 @@ test("portal action accepts only a server-positioned destination and releases ob
   lifetime.abort();
   assert.equal(bot.listenerCount("forcedMove"), 0);
   assert.equal(bot.listenerCount("death"), deathListeners);
+});
+
+test("portal evidence reports missing dig tool families", async () => {
+  for (const [slots, expected] of [
+    [{ 36: { name: "wooden_pickaxe" } }, ["shovel", "axe"]],
+    [{}, ["shovel", "pickaxe", "axe"]],
+  ] as const) {
+    const { bot } = crossingBot({ slots });
+    const lifetime = new AbortController();
+    try {
+      const result = await enterPortalAction(bot,
+        parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true, allow_low_supplies: true }),
+        {} as never,
+        { createMovements: () => ({}) as never, navigate: async () => ({ status: "stopped", reason: "no path", elapsedMs: 1 }) },
+        lifetime.signal);
+      assert.deepEqual(result.navigation.missingDigTools, expected);
+    } finally { lifetime.abort(); }
+  }
 });
 
 test("portal evidence carries the digs of the approach, and its dig counter goes with the lifetime", async () => {
@@ -238,6 +278,16 @@ test("End guard refuses unknown, distant, and visibly missing bed evidence while
   assert.equal(endRespawnProblem(bot, request, "overworld"), null, "End return is exempt");
 });
 
+test("End guard reads the recorded bed by the beds tag: red_bed at the respawn cell is no stale problem, stone is", () => {
+  const { bot, world } = createFakeBot({ version: "1.21.4" });
+  const request = parseEndPortalRequest({ x: 0, y: 64, z: 0 });
+  recordPersonalRespawn(bot, { x: 0, y: 64, z: 0 });
+  world.setCell(new Vec3(0, 64, 0), "red_bed");
+  assert.equal(endRespawnProblem(bot, request, "the_end"), null);
+  world.setCell(new Vec3(0, 64, 0), "stone");
+  assert.match(endRespawnProblem(bot, request, "the_end")!, /END_PORTAL_RESPAWN_STALE/);
+});
+
 test("supply thresholds count usable items and exempt return", () => {
   const harness = createFakeBot({ carried: { bread: 16, arrow: 32 } });
   const { bot } = harness;
@@ -272,6 +322,38 @@ test("personal respawn knowledge is confirmed separately from world spawn and in
   assert.deepEqual(bot.spawnPoint, new Vec3(0, 64, 0));
   bot.emit("spawnReset");
   assert.equal(personalRespawnObservation(bot), null);
+});
+
+test("forgetPersonalRespawn clears a record set on the foot (a resumed attempt) and one set on the head; it leaves a record naming another bed", () => {
+  const { bot } = createFakeBot();
+  const head = { x: 3, y: 64, z: 0 };
+  const foot = { x: 2, y: 64, z: 0 };
+  const cells = [new Vec3(3, 64, 0), new Vec3(2, 64, 0)];
+
+  recordPersonalRespawn(bot, foot);
+  assert.equal(forgetPersonalRespawn(bot, cells), true, "the record on the foot is cleared");
+  assert.equal(personalRespawnObservation(bot), null);
+
+  recordPersonalRespawn(bot, head);
+  assert.equal(forgetPersonalRespawn(bot, cells), true, "the record on the head is cleared");
+  assert.equal(personalRespawnObservation(bot), null);
+
+  // One cell off on each axis from the foot (4,64,0 / 3,65,0 / 3,64,1 in turn): each is a different bed.
+  for (const other of [{ x: 4, y: 64, z: 0 }, { x: 3, y: 65, z: 0 }, { x: 3, y: 64, z: 1 }]) {
+    recordPersonalRespawn(bot, other);
+    assert.equal(forgetPersonalRespawn(bot, cells), false, `a record naming another bed is not cleared: ${JSON.stringify(other)}`);
+    assert.deepEqual(personalRespawnObservation(bot)?.position, other);
+  }
+});
+
+test("portal_entry to the End after the respawn record was forgotten refuses with END_PORTAL_RESPAWN_UNKNOWN", () => {
+  const { bot, world } = createFakeBot({ version: "1.21.4" });
+  const request = parseEndPortalRequest({ x: 0, y: 64, z: 0 });
+  world.setCell(new Vec3(0, 64, 0), "red_bed");
+  recordPersonalRespawn(bot, { x: 0, y: 64, z: 0 });
+  assert.equal(endRespawnProblem(bot, request, "the_end"), null, "a recorded bed lets the End entry go on");
+  forgetPersonalRespawn(bot, [new Vec3(0, 64, 0), new Vec3(1, 64, 0)]);
+  assert.match(endRespawnProblem(bot, request, "the_end")!, /END_PORTAL_RESPAWN_UNKNOWN/);
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T5: the entry's elapsedMs is a duration, so it counts monotonic time.

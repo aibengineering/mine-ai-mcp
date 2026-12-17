@@ -71,6 +71,21 @@ export function formatSurvivalStatus(status: SurvivalStatus): string {
   return [...new Set(lines)].join("\n\n");
 }
 
+/**
+ * What the shelter adds to an outcome line (plan 2026-12-11-l5-hurt-no-food D4): why the decision's shell could not close,
+ * and, for a bot that died, what the hide it died in had dug, walled and capped. A receipt written before either has no
+ * such field and adds nothing.
+ */
+function shelterParts(inputs: Record<string, Facts>, outcome: Record<string, Facts>, result: Facts | undefined): string[] {
+  const parts: string[] = [];
+  const shelter = object(inputs.shelter);
+  if (shelter.closes === false && typeof shelter.why === "string") parts.push(`shelter: ${shelter.why}`);
+  const hide = object(outcome.hide);
+  if (result === "bot_died" && typeof hide.dug === "number" && typeof hide.walled === "number")
+    parts.push(`shelter dug ${hide.dug}, walled ${hide.walled}${hide.capped === true ? ", capped" : ""}`);
+  return parts;
+}
+
 /** One outcome preview, with observed effects rather than internal phase chatter. */
 export function formatSurvivalOutcome(receipt: SurvivalReceipt): string {
   const evidence = object(receipt.evidence);
@@ -104,5 +119,6 @@ export function formatSurvivalOutcome(receipt: SurvivalReceipt): string {
       threatId: chain.threatId, name: chain.name, evades: chain.evades, seconds: chain.seconds, gained: chain.gained }).slice(2));
   const stall = stalledOutcome(outcome.stall);
   if (stall) parts.push(stall);
+  parts.push(...shelterParts(inputs, outcome, result));
   return parts.join("; ");
 }

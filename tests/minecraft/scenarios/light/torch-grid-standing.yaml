@@ -1,0 +1,47 @@
+template: ../../templates/flat-single-action.yaml
+name: torch-grid-standing
+tags: [acceptance]
+description: >-
+  Plan 2026-12-11-l6-light-at-home, Task 2: the torch grid of torch-grid, but the actor stands on one of the five cells
+  (the outside cell at x 7, z -6). The goal is the outcome: succeeded, all five cells reading torch. The build summary
+  does not say how the bot left the cell, so the path is not asserted.
+  Setup that fails: fewer than five torches ends failed with short of N torch (red). An actor that does not start on the
+  cell is not detected, the scene would still pass; the six runs of the 2026-12-12 trial read Passes: 4 here against
+  Passes: 2 in torch-grid, which shows the standing start changed the build.
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [16, -61, 8] }
+  - fill: { block: air, from: [-8, -60, -8], to: [16, -60, 8] }
+  - fill: { block: stone, from: [-2, -60, -2], to: [2, -59, -2] }
+  - fill: { block: stone, from: [-2, -60, 2], to: [2, -59, 2] }
+  - fill: { block: stone, from: [-2, -60, -1], to: [-2, -59, 1] }
+  - fill: { block: stone, from: [2, -60, -1], to: [2, -59, 1] }
+  - fill: { block: air, from: [0, -60, 2], to: [0, -59, 2] }
+  - fill: { block: short_grass, from: [13, -60, 0], to: [13, -60, 0] }
+
+players:
+  - name: Actor
+    pos: [7.5, -60, -5.5]
+    inventory:
+      - { item: torch, count: 5 }
+
+params:
+  action: build_structure
+  expect: { status: succeeded }
+  input:
+    blocks:
+      - { x: -1, y: -60, z: -1, block_name: torch }
+      - { x: 7, y: -60, z: -6, block_name: torch }
+      - { x: 13, y: -60, z: -6, block_name: torch }
+      - { x: 7, y: -60, z: 0, block_name: torch }
+      - { x: 13, y: -60, z: 0, block_name: torch }
+    remove_wrong_blocks: false
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: torch
+      positions: [[-1, -60, -1], [7, -60, -6], [13, -60, -6], [7, -60, 0], [13, -60, 0]]

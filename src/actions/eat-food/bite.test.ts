@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
-import { DEFAULT_BITE_TICKS, biteTicks, heldBiteLanded } from "./bite.js";
+import { DEFAULT_BITE_TICKS, biteTicks, diedSince, heldBiteLanded, retainBiteObservation, startBite } from "./bite.js";
 
 const { bot: registryBot } = createFakeBot();
 
@@ -38,6 +38,33 @@ function holding(count: number) {
   const { bot } = createFakeBot({ food: 10, carried: { cooked_beef: count } });
   return bot;
 }
+
+test("bite history is lazy, retained across consumers, invalidated on death and safely reused", () => {
+  const bot = holding(2), baseline = bot.listenerCount("death");
+  const first = retainBiteObservation(bot), second = retainBiteObservation(bot);
+  assert.equal(bot.listenerCount("death"), baseline);
+  const bite = () => startBite(bot, () => Promise.resolve(), bot.inventory.slots[HELD_SLOT]!);
+  const original = bite();
+  first(); first();
+  assert.equal(diedSince(bot, original.mark), false, "another consumer keeps its history");
+  bot.emit("death");
+  assert.equal(diedSince(bot, original.mark), true, "resumed attempts cannot credit a death's empty slot");
+  second(); second();
+  assert.equal(bot.listenerCount("death"), baseline);
+  const next = retainBiteObservation(bot), resumed = bite();
+  first(); second();
+  assert.equal(diedSince(bot, resumed.mark), false, "old releases cannot invalidate a new consumer");
+  assert.equal(diedSince(bot, original.mark), true);
+  bot.emit("death");
+  assert.equal(diedSince(bot, resumed.mark), true);
+  const beforeGap = bite();
+  next();
+  assert.equal(bot.listenerCount("death"), baseline);
+  const final = retainBiteObservation(bot);
+  assert.equal(diedSince(bot, beforeGap.mark), true, "unobserved lifetimes invalidate old marks even without a death");
+  final();
+  assert.equal(bot.listenerCount("death"), baseline);
+});
 
 test("the held stack one fewer, or its slot emptied from a stack of one, is a landed bite", () => {
   for (const [count, left] of [[3, 2], [1, 0]] as const) {

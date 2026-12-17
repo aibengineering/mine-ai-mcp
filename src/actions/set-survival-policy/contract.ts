@@ -9,6 +9,7 @@ export const SET_SURVIVAL_POLICY_DESCRIPTION =
   "combat (engagement, hiding, recovery, retreat, melee, bow, shield, terrain, health thresholds, tactical budgets) and " +
   "food (raw: when uncooked food may be eaten automatically). " +
   "set merges the named fields as overrides, each carrying the lifetime you give it, so an encounter tweak never disturbs a session setting; " +
+  "standing lasts until changed, cleared, reset by the model or disconnect, and is kept across death and dimension change. " +
   "clear removes overrides by path such as combat.hide or food.raw.allow; reset restores every default. " +
   "expected_revision comes from survivalPolicy in any reply. Every edit needs a reason in your own words; it is kept beside the override and in the policy's history. " +
   "Waits for affected responses to release the body; does not dig an exit or choose a destination. Fire, breath, and footing reflexes remain independent.";
@@ -25,7 +26,7 @@ export const setSurvivalPolicyInputSchema = z.strictObject({
   changes: changesSchema.optional().describe("Required for set: the fields to override, grouped as navigation, combat and food."),
   lifetime: policyLifetimeSchema
     .optional()
-    .describe("Required for set: session, the named active encounter, an until condition, or a fixed duration."),
+    .describe("Required for set: standing (kept across death and dimension change), session, the named active encounter, an until condition, or a fixed duration."),
   paths: z
     .array(z.string().min(1))
     .min(1)

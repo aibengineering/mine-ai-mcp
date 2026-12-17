@@ -2,23 +2,21 @@
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
-import { loadScenarioServerConfig } from "./config.ts";
+import { dirname, join } from "node:path";
 import { daemonListens } from "./daemon-client.ts";
 import { forwardedEnv } from "./submit-args.ts";
 
-const DEFAULT_LOCK = "/tmp/mine-ai-scenario-server.lock";
-const START_TIMEOUT_MS = 60_000;
+export const DAEMON_START_TIMEOUT_MS = 60_000;
 const START_POLL_MS = 200;
 
+/** One lock per socket, named after it: the default socket's lock lives beside it, outside /tmp. */
 export function daemonLockPath(socketPath: string): string {
-  return socketPath === loadScenarioServerConfig({}).socketPath ? DEFAULT_LOCK : `${socketPath}.lock`;
+  return `${socketPath}.lock`;
 }
 
-/** `flock -n <lock> bun daemon.ts ...`: a second start finds the lock taken and exits at once. */
+/** Direct entry: startDaemon acquires ownership for CLI and in-process callers alike. */
 export function daemonCommand(daemonFile: string, socketPath: string | undefined, port: number | undefined, bun: string): string[] {
-  const lock = daemonLockPath(socketPath ?? loadScenarioServerConfig({}).socketPath);
-  return ["flock", "-n", lock, bun, daemonFile, ...(socketPath ? ["--socket", socketPath] : []), ...(port !== undefined ? ["--port", String(port)] : [])];
+  return [bun, daemonFile, ...(socketPath ? ["--socket", socketPath] : []), ...(port !== undefined ? ["--port", String(port)] : [])];
 }
 
 /** The daemon's environment: the submitter's, minus the variables meant for its own clients (each submission brings those itself). */
@@ -28,17 +26,23 @@ export function daemonEnv(env: Readonly<Record<string, string | undefined>>): Re
 }
 
 /** Connects to the daemon on `socketPath`, starting one (detached, logging to `<repo>/.tmp/scenario-server/daemon.log`) when none listens. */
-export async function ensureDaemon(options: { readonly socketPath: string; readonly port: number | undefined; readonly daemonFile: string; readonly repoRoot: string }): Promise<void> {
+export async function ensureDaemon(options: { readonly socketPath: string; readonly legacySocketPath?: string; readonly port: number | undefined; readonly daemonFile: string; readonly repoRoot: string }): Promise<void> {
   if (await daemonListens(options.socketPath)) return;
+  const legacySocketPath = options.legacySocketPath ?? "/tmp/mine-ai-scenarios.sock";
+  if (await daemonListens(legacySocketPath)) {
+    throw new Error(`A legacy daemon is listening on ${legacySocketPath}; stop it before starting a new daemon.`);
+  }
   const logDir = join(options.repoRoot, ".tmp", "scenario-server");
   mkdirSync(logDir, { recursive: true });
+  // The flock child opens the lock beside the socket, so its folder must exist before it starts (a first start, fresh home).
+  mkdirSync(dirname(options.socketPath), { recursive: true });
   const log = openSync(join(logDir, "daemon.log"), "a");
   const [program, ...args] = daemonCommand(options.daemonFile, options.socketPath, options.port, process.execPath);
   spawn(program!, args, { cwd: options.repoRoot, env: daemonEnv(process.env), detached: true, stdio: ["ignore", log, log] }).unref();
-  const deadline = monotonicNow() + START_TIMEOUT_MS;
+  const deadline = monotonicNow() + DAEMON_START_TIMEOUT_MS;
   while (monotonicNow() < deadline) {
     if (await daemonListens(options.socketPath)) return;
     await new Promise(resolve => setTimeout(resolve, START_POLL_MS));
   }
-  throw new Error(`no daemon listens on ${options.socketPath} ${START_TIMEOUT_MS / 1000}s after it was started; see ${join(logDir, "daemon.log")}`);
+  throw new Error(`no daemon listens on ${options.socketPath} ${DAEMON_START_TIMEOUT_MS / 1000}s after it was started; see ${join(logDir, "daemon.log")}`);
 }

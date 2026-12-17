@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as waterLanding from "../../navigation/mineflayer/water-landing.js";
 import { Vec3 } from "vec3";
 import { MemoryWorld } from "../../navigation/world/memory-world.js";
 import { type FakeBotOptions, type FakeClock, blockUpdateEventOf, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
@@ -16,6 +17,46 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { ReflexDriver } from "../control/driver.js";
 import { attachFootingReflex } from "../reflexes/footing.js";
 import { waterLandingActive } from "../../navigation/mineflayer/water-landing.js";
+
+const { spyOn } = require("bun:test") as {
+  spyOn(target: typeof waterLanding, method: "saveWaterLanding"): {
+    mockImplementation(implementation: typeof waterLanding.saveWaterLanding): { mockRestore(): void };
+  };
+};
+
+for (const rate of [20, 10]) test(`footing publishes protection independently of recovered supply at ${rate} tps`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const f = fixture(true, clock, { carried: { water_bucket: 1 }, server: { ticksPerSecond: rate } });
+  for (let x = -3; x <= 5; x++) for (let z = -3; z <= 3; z++)
+    for (let y = 50; y <= 56; y++) f.world.load({ x, y, z }, { stateId: 0 });
+  using recovery = new FootingRecovery(f.bot, f.world);
+  for (const [phase, waterRecovered, expected] of [
+    ["failed", true, "failed"], ["failed", false, "failed"],
+    ["recovered", true, "landed"], ["recovered", false, "failed"],
+  ] as const) {
+    const receipt: waterLanding.WaterLandingEvidence = {
+      phase, waterRecovered, reason: "The dry landing did not confirm protection.",
+      cell: { x: 0, y: 47, z: 0 }, predictedImpactTick: 8, impactTick: 8,
+      pouredTick: 7, pours: 1, relaunchRecoveries: 0,
+    };
+    const save = spyOn(waterLanding, "saveWaterLanding").mockImplementation(async (_bot, options) => {
+      options.observe?.(receipt);
+      return receipt;
+    });
+    try {
+      f.entity.position.set(0.5, 54, 0.5);
+      f.entity.velocity.set(0, -1, 0);
+      f.entity.onGround = false;
+      assert.equal(recovery.bucketNeeded, true);
+      assert.equal(await clock.settle(recovery.recover(new AbortController().signal), 100), expected,
+        `${phase}/${waterRecovered}: recovered supply alone must not publish landed`);
+      assert.equal(recovery.snapshot()?.phase, expected);
+      assert.deepEqual(recovery.snapshot()?.water, receipt, "retain the failed evidence and its reason");
+      assert.equal(recovery.active, false);
+    } finally { save.mockRestore(); }
+  }
+});
 
 /** C11 physics rows 41.339–41.693, paired position/velocity from incident 65f5f7b6 (2026-11-17). */
 const cornerFlight = [

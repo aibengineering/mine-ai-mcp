@@ -266,3 +266,33 @@ test("two bots, two indexes: a packet to one is not seen by the other", () => {
   assert.equal(familyIndexOf(second.bot).itemFamilies("stick").includes("sword"), false);
   assert.equal(familyIndexOf(second.bot).source().source, "shipped");
 });
+
+// Membership is game data: shulker_box comes from the shulker_boxes item tag (src/world/data/item-tags/1.21.4.json, the only
+// shipped version with that tag); chest, trapped_chest, barrel, hopper, dropper and dispenser come from the vanilla override
+// (src/world/data/item-families/minecraft.json, families.container); ender_chest and crafting_table are in neither.
+test("the container item family: the storage items of the shulker_boxes tag and the vanilla override, not the crafting table", () => {
+  const index = familyIndexOf(watchedBot("1.21.4").bot);
+  assert.ok(index.itemFamilies("chest").includes("container"));
+  assert.ok(index.itemFamilies("barrel").includes("container"));
+  assert.ok(index.itemFamilies("shulker_box").includes("container"));
+  assert.equal(index.itemFamilies("ender_chest").includes("container"), false);
+  assert.equal(index.itemFamilies("crafting_table").includes("container"), false);
+});
+
+test("the chest item family holds the chests and not the barrel", () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  assert.ok(familyMembers(bot, "chest").includes("chest"));
+  assert.ok(familyMembers(bot, "chest").includes("trapped_chest"));
+  assert.ok(familyMembers(bot, "chest").includes("ender_chest"));
+  assert.equal(familyMembers(bot, "chest").includes("barrel"), false, "a barrel is a container, not a chest");
+});
+
+// Production change that turns this red: no `storage` family in the item map or the vanilla override (the first includes("storage") fails).
+test("the storage item family: the chests, the barrel and the shulker box, not the hopper, the dropper, the dispenser, the ender chest or the crafting table", () => {
+  const index = familyIndexOf(watchedBot("1.21.4").bot);
+  for (const name of ["chest", "trapped_chest", "barrel", "shulker_box"]) assert.ok(index.itemFamilies(name).includes("storage"), name);
+  for (const name of ["hopper", "dropper", "dispenser", "ender_chest", "crafting_table"]) assert.equal(index.itemFamilies(name).includes("storage"), false, name);
+  assert.ok(index.itemFamilies("hopper").includes("container"), "the container family is unchanged");
+  assert.ok(index.itemFamilies("chest").includes("chest"), "the chest family is unchanged");
+  assert.ok(index.itemFamilies("chest").includes("container"), "the chest stays in container");
+});

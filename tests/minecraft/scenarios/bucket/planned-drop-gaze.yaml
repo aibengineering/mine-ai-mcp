@@ -1,0 +1,36 @@
+template: ../../templates/flat-single-action.yaml
+name: planned-drop-gaze
+tags: [regression]
+description: An Enderman beneath a planned bucket drop must not divert its required downward water aim.
+world:
+  type: flat
+  time: noon
+  difficulty: normal
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+geometry:
+  - fill: { block: stone, from: [-8, -61, -8], to: [8, -61, 8] }
+  - setblock: { block: glass, at: [0, -36, 0] }
+players:
+  - name: Actor
+    pos: [0.5, -35, 0.5]
+    op: true
+    equipment: { mainhand: water_bucket }
+setup:
+  - "summon enderman 1.5 -60 0.5 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b}"
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/planned-drop-gaze.ts]
+params:
+  destination: { x: 1, y: -60, z: 0, range: 0, dig: false, scaffold: false }
+  nextDestination: { x: 3, y: -60, z: 0, range: 0, dig: false, scaffold: false }
+  source: [1, -60, 0]
+  floor: [1, -61, 0]
+  observeTicks: 120
+goal:
+  kind: all
+  timeout: 15
+  goals:
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

@@ -37,6 +37,8 @@ interface StationOptions {
   readonly planOptions?: CraftPlanOptions;
   /** Hears each craft call the station makes for itself (its table), so a request that asks for that item credits it. */
   readonly onCrafted?: Parameters<typeof executeCraftPlan>[4];
+  /** The native calls an abort leaves running: the bootstrap craft of the table is one of the request's. */
+  readonly pending?: Parameters<typeof executeCraftPlan>[5];
   /** Replaced in tests: setting a block down needs a world. */
   readonly place?: typeof placeCarriedBlockNearby;
 }
@@ -92,7 +94,7 @@ export async function prepareCraftingStation(
   bot: Bot,
   items: readonly CraftTarget[],
   required: boolean,
-  { hold, signal, planOptions = {}, onCrafted, place = placeCarriedBlockNearby }: StationOptions,
+  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby }: StationOptions,
 ): Promise<CraftingStation> {
   if (!required) return { kind: "ready", craftingTable: null };
   const kept = await keptTable(bot, hold, signal);
@@ -107,7 +109,7 @@ export async function prepareCraftingStation(
     if (joint.kind !== "ready") return { kind: "plan_failed", preparation: joint };
     const bootstrap = planCraftingFromInventory(bot, [table], planOptions);
     if (bootstrap.kind !== "ready") return { kind: "plan_failed", preparation: bootstrap };
-    const made = await executeCraftPlan(bot, bootstrap.applications, null, signal, onCrafted);
+    const made = await executeCraftPlan(bot, bootstrap.applications, null, signal, onCrafted, pending);
     if (made.kind === "failed") return { kind: "failed", error: craftItemOutcomes.executionFailed(made.cause, carriedCount(bot, "unknown")) };
     const observed = await settleInventoryCount(bot, table.name, 1, { signal });
     if (observed.count < 1)

@@ -29,7 +29,7 @@ test("repeatSendBack keeps its old text and its once-per-label rule", () => {
   const last: StepRecord = { step: label, outcome: "done", detail: "gave 4 oak_log" };
   assert.equal(
     repeatSendBack(label, last, resent),
-    `"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`,
+    `"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`,
   );
   assert.equal(repeatSendBack(label, last, resent), null);
   // Another step, or a part that goes on, is not a repeat.

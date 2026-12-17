@@ -5,7 +5,7 @@ import {registryNameSchema} from '../registry-name.js';
 
 export const PICK_UP_ITEMS = 'pick_up_items' as const;
 export const PICK_UP_ITEMS_DESCRIPTION =
-    'Pick up loaded dropped-item entities in an area, optionally filtering by exact item registry name. Death recovery uses the last retained death position in the current dimension. Results report net inventory gain; an item disappearing is not claimed as collected. The five-minute recovery refusal is conservative wall time: Minecraft item despawn age pauses while its chunk is unloaded, so an older death may still have items.';
+    'Pick up loaded dropped-item entities in an area, optionally filtering by exact item registry name. Death recovery goes to the pile of the last death when it may still hold items, else to the newest earlier pile in the current dimension not yet looked for within 800 blocks, and is refused with NOTHING_LOST when there is none. Results report net inventory gain; an item disappearing is not claimed as collected. Dropped items vanish 5 game minutes after a death while their place is loaded, so an older death may still have items.';
 
 export const pickUpItemsInputSchema =
     z.strictObject({
@@ -54,6 +54,7 @@ const recoverySchema = z.strictObject({
                           position: positionSchema,
                           observedAt: z.string(),
                           cause: z.string().nullable(),
+                          worldTicksAgo: z.number().int().nonnegative().nullable().default(null),
                           wallAgeMs: z.number().nonnegative()
                         }).nullable();
 const evidenceSchema = z.strictObject({

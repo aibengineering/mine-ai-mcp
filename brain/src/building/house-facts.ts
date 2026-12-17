@@ -63,11 +63,13 @@ export function rolesOf(plan: HousePlan | null): OpportunityFacts["smallHouse"] 
 export function temporaryHouseLack(house: NonNullable<KnownPlace["house"]>, inventory: Inventory): { door: Position; roles: NonNullable<OpportunityFacts["temporaryHouse"]>["roles"]; missing: MaterialCount[] } | null {
   const template = templateOfHouse(house);
   if (template === undefined) return null;
-  const roles = temporaryRoles(house.materials, template);
+  const roles = temporaryRoles(house.materials, template, house.plainRoles);
   return {
     door: house.door,
-    // temporaryRoles names only roles the template has a block for and the materials name one for.
-    roles: roles.map((role) => ({ role, block: house.materials[role]!, own: template.palette[role]! })),
+    // A plain part with the template's own block (a house from a list of blocks) is the template's stairs or slabs later.
+    roles: roles.map((role) => house.materials[role] === undefined
+      ? { role, block: template.palette[role]!, own: template.variants[role]?.stairs ?? template.palette[role]! }
+      : { role, block: house.materials[role]!, own: template.palette[role]! }),
     missing: shortfall(improvement(template, house, roles).bill, inventory),
   };
 }

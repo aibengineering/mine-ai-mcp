@@ -1,0 +1,25 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-death-during-reflex
+tags: [regression, exclusive]
+description: "The bot dies while its hostile reflex holds the body and the step's walk is refused: the step sends no walk in the new life (live 2026-12-11, plan l5-death-trips-a1)."
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, bedtime/death-during-reflex.ts, --without-runtime]
+params:
+  # Far enough that a walk accepted after the death is still running when the scene reads it.
+  far: { x: 60, y: -60, z: 0 }
+setup:
+  - difficulty normal
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

@@ -23,6 +23,7 @@ import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH } from "../../world/pla
 import type { EffectFailureCause, EffectHandle, MovementPreparation, NavigationBot, CellResync } from "../bot.js";
 import {
   createMovementController,
+  proposedMovementYaw,
   recenterControls,
   releasedControls,
   type MovementControl,
@@ -32,7 +33,6 @@ import {
 } from "../execution/movement-controller.js";
 import type { AttemptToken } from "../execution/mutations.js";
 import { OPEN_WATER_RISE } from "../execution/water-movement-controller.js";
-import { fallingColumnBodyHazard } from "../movements/excavation.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import {
   centerOnCell,
@@ -43,7 +43,6 @@ import {
   type HorizontalSteeringRequest,
 } from "../steering/local-steering.js";
 import { navigationFeet } from "../world/block-geometry.js";
-import { breakRemovesEdgeSupport } from "../world/body-support.js";
 import {
   blockLabel,
   blockPosition,
@@ -54,12 +53,14 @@ import {
   type WorldView,
 } from "../world/world.js";
 import { longestBreakDurationMs } from "./break-duration.js";
-import { reportNavigationDig, type NavigationDig } from "./dig-observer.js";
-import { equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
+import { reportNavigationDig } from "./dig-observer.js";
+import { breakFallHazard, breakSupportFailure, equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
 import { requestCellResync } from "./cell-resync.js";
-import { type ServerChangeWatch, watchServerChange } from "./server-block-changes.js";
+import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
+import type { MineflayerBotSurface } from "./bot-surface.js";
+export type { MineflayerBotSurface } from "./bot-surface.js";
 
 const NETHER_VINES = new Set(["weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant"]);
 // Prismarine applies gravity and drag after assigning its 0.2 climb impulse;
@@ -80,88 +81,6 @@ function traceDig(record: Record<string, unknown>): void {
 
 /** What an effect that did not happen says. */
 type EffectFailure = { readonly kind: "failed"; readonly observation: string; readonly cause?: EffectFailureCause };
-
-export interface MineflayerBotSurface {
-  readonly entity: {
-    readonly position: Position3;
-    readonly velocity?: { x: number; y: number; z: number };
-    /** Set by Prismarine Physics after resolving this tick's horizontal movement. */
-    readonly isCollidedHorizontally?: boolean;
-    readonly onGround: boolean;
-    readonly isInWater: boolean;
-    /** Optional so existing fakes need no change; reported in failures when present. */
-    readonly yaw?: number;
-    readonly pitch?: number;
-    /** Mineflayer types these as an array; both shapes are read with `Object.values`. */
-    readonly effects?:
-      | readonly { readonly id?: number; readonly amplifier?: number }[]
-      | Readonly<Record<string, { readonly id?: number; readonly amplifier?: number } | undefined>>;
-  };
-  readonly game: { readonly dimension: string };
-  readonly inventory: { items(): readonly { readonly type: number; readonly count: number }[] };
-  readonly entities: Readonly<
-    Record<
-      string,
-      { readonly id: number; readonly position: Position3; readonly width: number; readonly height: number }
-    >
-  >;
-  /** Undefined until the bot has spawned. */
-  readonly food?: number;
-  /** The world age the client last heard, null before the first time packet. Optional so fakes need no change. */
-  worldAge?(): number | null;
-  setControlState(control: "forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak", state: boolean): void;
-  /** Holds a water stance counted on the connected bot itself, the bot `runtime.steering` asks (review 2026-10-19 #2). */
-  holdWaterStance(
-    signal: AbortSignal | undefined,
-    setControl: NonNullable<Parameters<typeof holdWaterPosition>[2]>,
-    stance?: BlockPosition,
-  ): () => void;
-  /** Wait, bounded, for a body held over `stance`'s solid floor to land on it; see `landOnStanceFloor`. Optional so fakes need no change. */
-  landOnStanceFloor?(stance: BlockPosition, signal: AbortSignal): Promise<boolean>;
-  getControlState?(control: "jump" | "sneak"): boolean;
-  waitForTicks(ticks: number, signal?: AbortSignal): Promise<void>; // the signal ends the wait when physics stopped: `waitForTicksOrCancel`
-  lookAt(position: Position3, force?: boolean): Promise<void>;
-  equip(item: { readonly type: number }, destination: "hand"): Promise<void>;
-  /**
-   * Puts a held tool (an item that wears out) away before a dig no tool speeds up: a pickaxe on dirt digs at hand
-   * speed and still loses durability. Optional so fakes need no change.
-   */
-  putAwayHeldTool?(): Promise<void>;
-  /** Registry name of an item type, for failures about an item no longer carried. Optional so fakes need no change. */
-  itemName?(type: number): string | null;
-  blockAt(position: Position3): unknown;
-  /**
-   * `forceLook: "ignore"` suppresses Mineflayer's own aim so the caller can own
-   * the rotation using the observed aim point.
-   */
-  dig(block: unknown, forceLook?: boolean | "ignore"): Promise<void>;
-  /**
-   * The point to aim at within dig reach, or null when the block is occluded.
-   * Required so a planned dig cannot silently skip live visibility checking.
-   */
-  visibleDigAim(position: Position3): Position3 | null;
-  /** Absolute rotation in radians. Optional; falls back to `lookAt` when absent. */
-  look?(yaw: number, pitch: number, force?: boolean): Promise<void>;
-  bucketDrop?(target: BlockPosition, signal: AbortSignal): Promise<boolean>;
-  stopDigging(): void;
-  /** The longest the body can take to dig the block at `position` with the item type `toolType`; see `longestBreakDurationMs`. Optional so fakes need no change. */
-  longestBreakDurationMs?(position: Position3, toolType: number | null): number | null;
-  /** Place against a face. The port has already aimed; the surface must not re-aim. */
-  placementObstacle(position: Position3): string | null;
-  placeBlock(support: unknown, face: Position3): Promise<void>;
-  activateBlock(block: unknown): Promise<void>;
-  /** Ask the server to send `cell` again; see `cell-resync.ts`. Optional so fakes need no change. */
-  requestCellResync?(cell: Position3, signal: AbortSignal): Promise<CellResync>;
-  /** Listen for the server's own packet about `cell`: a break is done when the server says so, not when the dig timer ends. Optional so fakes need no change (their dig is the answer). */
-  watchServerChange?(cell: Position3): ServerChangeWatch;
-  combatResourceReceipt?(): void;
-  /** Tell the observers of this bot's digs (`dig-observer.ts`) that a break effect dug a block. Optional so fakes need no change. */
-  reportDig?(dig: NavigationDig): void;
-  on(event: "physicsTick", listener: () => void): void;
-  off(event: "physicsTick", listener: () => void): void;
-  /** Observe a velocity packet for this player after Mineflayer applies it. */
-  onSelfVelocity?(listener: () => void): () => void;
-}
 
 type InventoryItem = ReturnType<Bot["inventory"]["items"]>[number];
 
@@ -202,7 +121,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     bucketDrop: async (target, signal) => {
       const result = await saveWaterLanding(bot, { target, signal, permitted: () => readNavigationPolicy(bot).bucket_drops });
       const at = bot.entity.position;
-      return result.waterRecovered && Math.floor(at.x) === target.x && at.y === target.y && Math.floor(at.z) === target.z;
+      return result.phase === "recovered" && result.waterRecovered && Math.floor(at.x) === target.x && at.y === target.y && Math.floor(at.z) === target.z;
     },
     getControlState: (control) => bot.getControlState(control),
     itemName: (type) => bot.registry.items[type]?.name ?? null,
@@ -430,18 +349,9 @@ export class MineflayerBot implements NavigationBot {
     }
   }
   applyMovementSteering(target: Position3) {
-    const position = this.bot.entity.position;
-    const dx = target.x - position.x;
-    const dz = target.z - position.z;
-    if (Math.hypot(dx, dz) <= 0.001) return;
-    const yaw = Math.atan2(-dx, -dz);
-    const pitch = this.bot.entity.pitch ?? 0;
-    // `force=true` applies the rotation immediately; Mineflayer retains a
-    // Promise-shaped API because an unforced look can be spread across ticks.
-    // This is intentionally issued without awaiting inside the physics tick.
-    // Connected Mineflayer bots provide `look`. Test ports may omit it; their
-    // preparation-time `lookAt` remains the only heading effect in that case.
-    if (this.bot.look) void this.bot.look(yaw, pitch, true);
+    const yaw = proposedMovementYaw(this.bot.entity.position, target);
+    // A forced look is immediate even though the unforced API can await physics.
+    if (yaw !== undefined) void this.bot.look?.(yaw, this.bot.entity.pitch ?? 0, true);
   }
   subscribePhysicsTick(listener: () => void): () => void {
     this.bot.on("physicsTick", listener);
@@ -551,65 +461,14 @@ export class MineflayerBot implements NavigationBot {
     ) {
       return { kind: "completed", arrival: targetCell } as const;
     }
-    const observedBeforeAlignment = this.bot.entity.position;
-    const startCell = blockPosition(observedBeforeAlignment);
-    const startCenter = { x: startCell.x + 0.5, y: observedBeforeAlignment.y, z: startCell.z + 0.5 };
-    const incoming = snapshot();
     const dx = step.to.x - step.from.x;
     const dz = step.to.z - step.from.z;
     const length = Math.hypot(dx, dz);
-    const lateralCoast =
-      length === 0
-        ? 0
-        : ((incoming.position.x - startCenter.x + incoming.velocity.x * AIR_COAST_TICKS) * -dz +
-            (incoming.position.z - startCenter.z + incoming.velocity.z * AIR_COAST_TICKS) * dx) /
-          length;
-    if (
-      step.kind === "step_up" &&
-      length > 0 &&
-      incoming.onGround &&
-      (Math.abs(lateralCoast) > 0.5 - PLAYER_HALF_WIDTH ||
-        (execution.end === "settled" &&
-          Math.hypot(observedBeforeAlignment.x - startCenter.x, observedBeforeAlignment.z - startCenter.z) > 0.2))
-    ) {
-      // Jumping removes ground friction. Request 205 turned west with residual
-      // northward speed and brushed lava on its very first airborne tick.
-      // Cancel cross-corridor momentum on the tread before committing the jump;
-      // forward momentum can still pass through a continuous straight ascent.
-      const aligned = () => {
-        const now = snapshot();
-        return (
-          now.onGround &&
-          Math.hypot(
-            now.position.x + now.velocity.x * COAST_TICKS - startCenter.x,
-            now.position.z + now.velocity.z * COAST_TICKS - startCenter.z,
-          ) <=
-            0.5 - PLAYER_HALF_WIDTH &&
-          Math.hypot(now.velocity.x, now.velocity.z) <= 0.03
-        );
-      };
-      // Use the route's existing velocity sample even on the first tick. The
-      // generic centering loop starts with no displacement history; releasing
-      // input for that tick let the recorded body coast into the stream.
-      // One second detects a blocked correction before this preparation can
-      // retain the route indefinitely; failure asks navigation to reassess.
-      try {
-        for (let tick = 0; tick < 20 && !aligned(); tick++) {
-          this.applyMovementControls(recenterControls(snapshot(), startCenter, 0.5 - PLAYER_HALF_WIDTH));
-          await waitForPhysicsTicks(this.bot, 1, signal);
-        }
-      } finally {
-        this.clearOwnedControls();
-      }
-      if (!aligned())
-        return {
-          kind: "failed",
-          observation: "Could not settle the step-up's lateral momentum inside its takeoff cell.",
-        };
-    }
-    // The route samples movement once per physics tick. Reuse that observation
-    // at a controller handoff: taking a second displacement sample in the same
-    // tick reports zero and makes inherited momentum look like rest.
+    const incoming = snapshot();
+    const center = step.kind === "step_up" ? this.#stepUpAlignmentCenter(incoming, { dx, dz, length }, execution.end) : null;
+    if (center && !(await this.#alignStepUp(center, snapshot, signal)))
+      return { kind: "failed", observation: "Could not settle the step-up's lateral momentum inside its takeoff cell." };
+    // Reuse the route's velocity sample rather than reading the same displacement twice.
     const controller = createMovementController(
       step,
       snapshot(),
@@ -620,26 +479,55 @@ export class MineflayerBot implements NavigationBot {
       },
       this.#waterRise(step),
     );
-    // A movement that stays in its own column has no heading to face. Its aim
-    // sits directly above or below the bot, so `lookAt` resolves a yaw from a
-    // near-zero horizontal vector and snaps to an arbitrary one — once per
-    // block of a shaft, which is the spin. Baritone holds the current yaw
-    // through `MovementDownward` for the same reason. A centre the body has
-    // already reached or passed has no heading to offer either: looking at it
-    // from behind turned the bot around at every overshot handoff. Keep
-    // whatever heading the last movement left behind in both cases.
-    const headingX = step.to.x - step.from.x;
-    const headingZ = step.to.z - step.from.z;
-    const headingLength = Math.hypot(headingX, headingZ);
-    if (headingLength > 0) {
-      const { position } = this.bot.entity;
-      const ahead =
-        ((controller.aim.x - position.x) * headingX + (controller.aim.z - position.z) * headingZ) / headingLength;
-      if (ahead > PLAYER_HALF_WIDTH)
-        await this.bot.lookAt(new Vec3(controller.aim.x, controller.aim.y, controller.aim.z), true);
+    const { position, yaw } = this.bot.entity;
+    // Keep the held heading when the aim is vertical or the body passed it.
+    const look = length > 0 &&
+      ((controller.aim.x - position.x) * dx + (controller.aim.z - position.z) * dz) / length > PLAYER_HALF_WIDTH;
+    if (execution.supportedWalkGuard) {
+      signal.throwIfAborted();
+      const refusal = execution.supportedWalkGuard(proposedMovementYaw(position, look ? controller.aim : undefined) ?? yaw ?? 0);
+      signal.throwIfAborted();
+      if (refusal !== null) return { kind: "failed", observation: refusal };
     }
-    if (step.kind === "drop") this.#control("sneak", false);
+    if (look) await this.bot.lookAt(new Vec3(controller.aim.x, controller.aim.y, controller.aim.z), true);
+    signal.throwIfAborted();
+    if (step.kind === "drop" && !step.hurtingDrop) this.#control("sneak", false);
     return { kind: "ready", controller } as const;
+  }
+  /** Identify landings that need to brake sideways before the next jump removes ground friction (request 205). */
+  #stepUpAlignmentCenter(
+    incoming: MovementSnapshot,
+    { dx, dz, length }: { dx: number; dz: number; length: number },
+    end: MovementExecution["end"],
+  ): Position3 | null {
+    if (!incoming.onGround || length === 0) return null;
+    const position = this.bot.entity.position;
+    const cell = blockPosition(position);
+    const center = { x: cell.x + 0.5, y: position.y, z: cell.z + 0.5 };
+    const lateralCoast = ((incoming.position.x - center.x + incoming.velocity.x * AIR_COAST_TICKS) * -dz +
+      (incoming.position.z - center.z + incoming.velocity.z * AIR_COAST_TICKS) * dx) / length;
+    return Math.abs(lateralCoast) > 0.5 - PLAYER_HALF_WIDTH ||
+      (end === "settled" && Math.hypot(position.x - center.x, position.z - center.z) > 0.2) ? center : null;
+  }
+  /** Let ground friction settle sideways momentum within the takeoff cell. */
+  async #alignStepUp(center: Position3, snapshot: () => MovementSnapshot, signal: AbortSignal): Promise<boolean> {
+    const clearance = 0.5 - PLAYER_HALF_WIDTH;
+    const aligned = () => {
+      const now = snapshot();
+      return now.onGround && Math.hypot(
+        now.position.x + now.velocity.x * COAST_TICKS - center.x,
+        now.position.z + now.velocity.z * COAST_TICKS - center.z,
+      ) <= clearance && Math.hypot(now.velocity.x, now.velocity.z) <= 0.03;
+    };
+    try {
+      for (let tick = 0; tick < 20 && !aligned(); tick++) {
+        this.applyMovementControls(recenterControls(snapshot(), center, clearance));
+        await waitForPhysicsTicks(this.bot, 1, signal);
+      }
+    } finally {
+      this.clearOwnedControls();
+    }
+    return aligned();
   }
   /**
    * Aim at a block directly beneath the feet: keep the current yaw and pitch
@@ -700,29 +588,11 @@ export class MineflayerBot implements NavigationBot {
   #liveBlocks() {
     return liveBlockReader({ blockAt: (cell) => this.bot.blockAt(cell) as MineflayerBlock | null });
   }
-  /**
-   * Refuse a swing whose falling column would land in a cell the live body occupies. The planner judged this dig from
-   * its stance cell's centre; the body can stand 0.1 into the next column (coal-under-sand, 2026-11-16: sand landed
-   * on a body at z 514.10 after a stance judged at z 514.5).
-   */
-  #breakFallHazard(operation: Extract<PlannedOperation, { kind: "break" }>): EffectFailure | null {
-    const hazard = fallingColumnBodyHazard(this.#liveBlocks(), this.bot.entity.position, operation.position);
-    return hazard === null ? null : { kind: "failed", cause: "support", observation: `${hazard} Stand clear of that column before digging.` };
-  }
-  /** Refuse a swing that would remove the live body's only retained footing. */
-  #breakSupportFailure(operation: Extract<PlannedOperation, { kind: "break" }>): EffectFailure | null {
-    const { position, isInWater, onGround } = this.bot.entity;
-    const target = operation.position;
-    const read = this.#liveBlocks();
-    if (!breakRemovesEdgeSupport(position, isInWater && !onGround, target, read, operation.retainSupport)) return null;
-    return {
-      kind: "failed", cause: "support",
-      observation: `The block at ${blockLabel(target)} is the body's only support. Move to supported footing before digging it.`,
-    };
-  }
   /** Aim from the prepared stance, centring only when no target face is visible. */
   async #aimBreak(position: BlockPosition, aim: BreakAim, signal: AbortSignal): Promise<EffectFailure | null> {
-    if ((aim.belowFeet || aim.aboveHead) && await this.#aimVertical(aim.belowFeet ? -Math.PI / 2 : Math.PI / 2, aim.yaw)) return null;
+    if ((aim.belowFeet || aim.aboveHead) && await this.#aimVertical(aim.belowFeet ? -Math.PI / 2 : Math.PI / 2, aim.yaw)) {
+      return null;
+    }
     let visible = this.bot.visibleDigAim(position);
     // Reach and sight were planned from the stance centre; a corner can hide the face (2026-11-15).
     if (visible === null && !aim.aboveHead && await this.centerOnCell(aim.feet, signal)) visible = this.bot.visibleDigAim(position);
@@ -747,16 +617,16 @@ export class MineflayerBot implements NavigationBot {
     this.selectedTool()?.(operation.toolType);
     // Centre before aiming: the aim reads the face from where the body ends up. A body that cannot leave the falling
     // column's column is refused here, and the route replans from where it really stands.
-    if (this.#breakFallHazard(operation)) {
+    if (breakFallHazard(this.bot, operation, this.#liveBlocks())) {
       await this.centerOnCell(operation.stance ?? aim.feet, signal);
       signal.throwIfAborted();
-      const remaining = this.#breakFallHazard(operation);
+      const remaining = breakFallHazard(this.bot, operation, this.#liveBlocks());
       if (remaining) return remaining;
     }
     const failed = await this.#aimBreak(operation.position, aim, signal);
     signal.throwIfAborted();
     if (failed) return failed;
-    const refused = this.#breakSupportFailure(operation) ?? this.#breakFallHazard(operation);
+    const refused = breakSupportFailure(this.bot, operation, this.#liveBlocks()) ?? breakFallHazard(this.bot, operation, this.#liveBlocks());
     if (refused) return refused;
     markIssued();
     await this.bot.dig(target, "ignore");

@@ -97,6 +97,52 @@ for (const observed of [false, true]) {
   });
 }
 
+// A creeper hurts only by reaching the bot (its fuse, from the combat data: `contact`), so a creeper that stopped following is
+// judged by distance like a melee threat although its attack kind is `unmodelled` (cover does not hold against a blast).
+// Without `contact` an unmodelled threat keeps range or dead only: "an unmodelled threat gets range or dead only" below.
+/** A stationary creeper 20 blocks away, as `EvadeObservation.ends()` passes it: `unmodelled`, with its game-data follow range. */
+function creeperInput(overrides: Partial<ReachInput> = {}): ReachInput {
+  const base = reachInput();
+  return reachInput({ threat: { ...base.threat, name: "creeper", attack: "unmodelled" }, contact: { followRange: 16 }, distance: 20,
+    exposed: () => assert.fail("a creeper never gets a cover ray"), ...overrides });
+}
+
+test("a creeper that stopped following is disengaged from its follow range on, the bound inclusive", () => {
+  for (const [distance, basis] of [[20, "disengaged"], [16, "disengaged"], [15.9, null]] as const)
+    assert.equal(judgeReach(creeperInput({ distance })).basis, basis, `at ${distance}`);
+});
+
+test("a creeper that advances, is unseen, or has no fresh window is not disengaged; range and dead still end it", () => {
+  const advancing = { samples: samplesOf([new Vec3(0, 64, 0), new Vec3(4, 64, 0), new Vec3(8, 64, 0)]), botPosition: new Vec3(28, 64, 0) };
+  const moving = judgeReach(creeperInput(advancing));
+  assert.equal(moving.advancing, true);
+  assert.equal(moving.basis, null);
+  assert.equal(judgeReach(creeperInput({ ...advancing, distance: 36 })).basis, "range");
+  assert.equal(judgeReach(creeperInput({ ...advancing, dead: true })).basis, "dead");
+  assert.equal(judgeReach(creeperInput({ samples: [samplesOf()[0]!, samplesOf()[2]!] })).basis, null, "two samples only");
+  assert.equal(judgeReach(creeperInput({ ageMovedAtMs: 0 })).basis, null, "a stale age");
+  assert.equal(judgeReach(creeperInput({ observed: false })).basis, null, "an unloaded creeper entry gets no early basis");
+});
+
+test("a creeper has no shot to veto its verdict", () => {
+  assert.equal(judgeReach(creeperInput({ shotInWindow: true })).basis, "disengaged");
+});
+
+test("the creeper's bound is its follow range, never below the clear range, never above the safe range", () => {
+  const policy = (evade_clear_range: number, evade_safe_range = 36) => ({ evade_safe_range, evade_clear_range, evade_cover_range: 8 });
+  const basis = (distance: number, clear: number, followRange: number | null, safe = 36) =>
+    judgeReach(creeperInput({ distance, policy: policy(clear, safe), contact: { followRange } })).basis;
+  assert.equal(basis(12, 10, 16), null, "its own follow range is above the clear range");
+  assert.equal(basis(16, 10, 16), "disengaged");
+  assert.equal(basis(17, 10, 16), "disengaged");
+  assert.equal(basis(12, 10, null), "disengaged", "no follow range in the data: the clear range alone");
+  assert.equal(basis(9.9, 10, null), null);
+  assert.equal(basis(20, 20, 16), "disengaged", "a clear range above the follow range wins");
+  assert.equal(basis(19.9, 20, 16), null);
+  assert.equal(basis(12, 16, 16, 12), "range", "the safe range ends it first and caps the bound");
+  assert.equal(basis(11.9, 16, 16, 12), null);
+});
+
 // The freshness limit is the caller's, measured from the server's own packet cadence: 30 ticks = 1 500 ms at 20 tps, 3 000 ms at 10, 4 500 backstop.
 const FRESHNESS_LIMITS = [1_500, 3_000, 4_500] as const;
 

@@ -8,13 +8,14 @@ import type minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import type { WindowsExports } from "prismarine-windows";
+import { EQUIPMENT_SLOTS } from "../../world/equipment-slots.js";
 import { isItemVariantName, itemWithCount, variantItemOf } from "./item-variants.js";
 
 type Registry = ReturnType<typeof minecraftData>;
 const require = createRequire(import.meta.url);
 
 /** Mineflayer's window slot for each equipment destination (`simple_inventory.js` `armorSlots`). */
-export const EQUIPMENT_SLOTS = { head: 5, torso: 6, legs: 7, feet: 8, "off-hand": 45 } as const;
+export { EQUIPMENT_SLOTS };
 export type EquipDestination = keyof typeof EQUIPMENT_SLOTS | "hand";
 
 const HOTBAR_START = 36;

@@ -63,10 +63,15 @@ temporary parts back to the template's blocks, in place), make a crop farm or te
 may limit them (`skills`). A new skill = one catalog entry + one runner in `src/skills.ts`; the prompts are generated
 from the catalog.
 
+`combat_stance` chooses a named set of the runtime's automatic combat settings, effective even mid-fight and
+kept after death until changed. The model chooses among built-in and persona stances from its character and fight
+history. The usage line keeps health thresholds and weapon preference short; the result gives full stance facts
+and known recent fights. A choice that has begun finishes before a situation's next step; it records no activity.
+
 `dig_shelter` digs a closed hole nearby, roofs it with a carried full block that stays put (keeping materials its
 objective needs), waits inside until day or the optional `minutes` (1–15), then climbs out. By day, give minutes to
 dig in; without them it is done without digging. The model or a player's order chooses the skill: there is no
-automatic night dig or periodic nightfall abort. Situation events ask the model beside the running step; its choice
+automatic night dig or periodic nightfall abort. With a bed carried at night the menu offers `sleep` instead and hides the dig: `sleep` digs its own shelter when no protected region is here, and the bed is taken back in the morning. Situation events ask the model beside the running step; its choice
 stops that step only at a safe point on a fresh read. Dawn ends the night situation and resumes the set-aside work;
 later calls keep the event's fresh facts, and an order's requester hears its choice once. The newest hole is saved for the monitor.
 
@@ -150,7 +155,14 @@ MINE_AI_LLM_REASONING_EFFORT=none   # thinking models: "none" turns thinking off
 ```
 
 A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`); `--chat-model`,
-`--action-model` and `--planner-model` override everything. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
+`--action-model` and `--planner-model` override everything.
+
+A persona may give its own combat stances (`"combatStances": {"brawler": {"engage_min_health": 14, "recover_to_health": 18}}`):
+at most 6, each at most 20 fields, names of 2 to 24 characters from lower-case letters, digits and `_` (a letter first),
+no two equal after dropping `_` and case; `recover_to_health` must not be below `engage_min_health` when both are set.
+A stance of a built-in name (`stand_and_fight`, `balanced`, `defend_and_run`) replaces it. `settings.combatStance`
+names the stance it starts with (default `balanced`; a built-in or its own). The brain checks only the shape of each
+value (a string, number, boolean, or `{dig, place}` object); the runtime checks which field names and values are valid when a stance is applied. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
 
 ## Layout
 
@@ -173,5 +185,12 @@ A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`)
 | `src/body.ts` | Owns the bot's single foreground slot: serialises actions; speech runs beside them at a typing pace |
 | `src/runtime-client.ts` | Typed MCP client for one bot |
 | `src/chat-model.ts` | OpenAI-compatible `/chat/completions` client |
+| `src/combat-stances.ts` | Combat stances as data: built-ins, persona stances, name lookup, merge over the live defaults, the words the model reads |
+
+Combat stances (`src/combat-stances.ts`): a stance is a name and the combat policy fields it sets; unnamed fields keep the
+live defaults. `balanced` names only what the runtime defaults already are. `describeStance` writes the words the model
+reads, in a fixed order (the `short` form keeps engagement, engage_min_health, critical_health and prefer_ranged); a
+field the brain does not know is written as `<field> <value>`. `wantedCombat` reports fields the live defaults lack
+(`unknown`) and a merged `recover_to_health` below `engage_min_health` (`invalid`).
 
 Tests: `bun test ./brain` (scripted fake models and a fake runtime, no server, no LLM).

@@ -1,0 +1,74 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-cost-dark-start
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a3 Task 2c (the search's start coefficient when the start is dark): night (time set
+  midnight), the same stone ridge as dark-cost-night (x 5..35, z -8..-2, ten high) with seven torches at z -15 (x 2..38),
+  so that the north way runs beside them and no torch lights the start. The bot starts on a dark cell, and the goal
+  (x 38) is about 152 ticks away, inside the 160-tick window in which a lit cell within 8 cells of the start selects the
+  careful heuristic scale 1.5. Before the price the south way is cheaper; after it the north (lit) way is. Red before the
+  change (the start scale is 2 and the search takes the south way by its wrong estimate), green after. Asserted first
+  (S6): the hour, the cells, 30 or more dark cells on the south line, and block light above 0 on the north way's cells.
+  A second leg walks back to the start and expects the same way.
+reset:
+  - "fill -16 -60 -16 50 -40 16 air"
+setup:
+  - "difficulty peaceful"
+  - "time set midnight"
+geometry:
+  - fill: { block: stone, from: [5, -60, -8], to: [35, -51, -2] }
+  - fill: { block: torch, from: [2, -60, -15], to: [2, -60, -15] }
+  - fill: { block: torch, from: [8, -60, -15], to: [8, -60, -15] }
+  - fill: { block: torch, from: [14, -60, -15], to: [14, -60, -15] }
+  - fill: { block: torch, from: [20, -60, -15], to: [20, -60, -15] }
+  - fill: { block: torch, from: [26, -60, -15], to: [26, -60, -15] }
+  - fill: { block: torch, from: [32, -60, -15], to: [32, -60, -15] }
+  - fill: { block: torch, from: [38, -60, -15], to: [38, -60, -15] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dark-cost-dark-start.ts]
+params:
+  hour: night
+  start: [0, -60, 0]
+  air: [[0, -60, 0], [20, -60, 0], [20, -60, -9], [38, -60, 0]]
+  solid: [[20, -60, -5], [20, -51, -5], [5, -60, -8], [35, -60, -2], [38, -61, 0]]
+  light:
+    - { at: [0, -60, 0], block: 0 }
+    - { at: [1, -60, 0], block: 0 }
+    - { at: [2, -60, -8], blockMin: 1 }
+    - { at: [0, -60, -8], blockMin: 1 }
+    - { at: [12, -60, -9], blockMin: 1 }
+    - { at: [20, -60, -9], blockMin: 1 }
+    - { at: [28, -60, -9], blockMin: 1 }
+  darkRun: { from: [0, -60, 0], to: [38, -60, 0], atLeast: 30, rule: night }
+  ways:
+    unlit:
+      - { from: [10, -60, -1], to: [30, -59, 200] }
+    lit:
+      - { from: [10, -60, -200], to: [30, -59, -9] }
+  # The model's cheapest walks, ticks (4 a block, times 1.41 on a diagonal, 4 more for a cell with no block light at night),
+  # before the price and after it, per leg. Leg 1 is the start to the goal; leg 2 the goal back to the start.
+  costs:
+    dark-start-out:
+      before: { unlit: 152, lit: 210 }
+      after: { unlit: 304, lit: 222 }
+    dark-start-back:
+      before: { unlit: 152, lit: 210 }
+      after: { unlit: 304, lit: 222 }
+  settleTicks: 200
+  legs:
+    - name: dark-start-out
+      call: { action: navigate, input: { x: 38, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: lit, wayBefore: unlit, endWithin: { at: [38, -60, 0], radius: 2 } }
+    - name: dark-start-back
+      call: { action: navigate, input: { x: 0, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: lit, wayBefore: unlit, endWithin: { at: [0, -60, 0], radius: 2 } }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

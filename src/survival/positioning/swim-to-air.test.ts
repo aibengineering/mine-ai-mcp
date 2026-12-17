@@ -52,14 +52,17 @@ function swimmer(read: (x: number, y: number, z: number) => Cell, start: Vec3, o
 
 /** A roofed stream along x (y 0-1), stone around it. */
 const tunnel = (x: number, y: number, z: number): Cell => (z === 0 && y >= 0 && y <= 1 && x >= -20 && x <= 20 ? "water" : "stone");
+const pocket = (x: number, y: number, z: number): Cell => (x <= -5 && x >= -6 && y === 1 && z === 0 ? "air" : tunnel(x, y, z));
 
 test("a pinned swimmer under a roof swims to the air pocket five cells away and stops with its head in air", async () => {
-  const pocket = (x: number, y: number, z: number): Cell => (x <= -5 && x >= -6 && y === 1 && z === 0 ? "air" : tunnel(x, y, z));
-  const world = swimmer(pocket, new Vec3(0.5, 0.2, 0.5));
+  const world = swimmer(pocket, new Vec3(0.5, 0.2, 0.5), { mockedClock: true });
+  using _timers = world.clock.install();
   await world.swim();
   assert.equal(world.headInAir(), true);
   assert.ok(world.entity.position.x < -4, `ended at x ${world.entity.position.x}`);
   assert.deepEqual(world.held(), [], "controls released");
+  assert.equal(world.clock.pendingGlobalTimers(), 0);
+  await world.clock.advance(20_001);
 });
 
 test("a swimmer whose head is already in air does nothing", async () => {
@@ -71,21 +74,22 @@ test("a swimmer whose head is already in air does nothing", async () => {
 });
 
 test("with no physics tick the swim still ends on the wall clock, controls released", async () => {
-  const world = swimmer(tunnel, new Vec3(0.5, 0.2, 0.5), { mockedClock: true });
+  const world = swimmer(pocket, new Vec3(0.5, 0.2, 0.5), { mockedClock: true });
   using _installed = world.clock.install();
   world.bot.physicsEnabled = false; // the client runs no tick: physics stopped
   const started = performance.now();
-  await world.swim(undefined, 100);
-  assert.ok(performance.now() - started < 2_000);
+  await world.swim();
+  assert.equal(performance.now() - started, 20_000);
   assert.deepEqual(world.held(), []);
 });
 
 test("a swim cancelled mid-way releases the controls and rethrows the cancel", async () => {
-  const pocket = (x: number, y: number, z: number): Cell => (x <= -5 && x >= -6 && y === 1 && z === 0 ? "air" : tunnel(x, y, z));
-  const world = swimmer(pocket, new Vec3(0.5, 0.2, 0.5));
+  const world = swimmer(pocket, new Vec3(0.5, 0.2, 0.5), { mockedClock: true });
+  using _timers = world.clock.install();
   const stop = new AbortController();
   let ticks = 0;
   world.bot.on("physicsTick", () => { if (++ticks === 5) stop.abort(new Error("cancelled")); });
   await assert.rejects(world.swim(stop.signal), /cancelled/u);
   assert.deepEqual(world.held(), []);
+  assert.equal(world.clock.pendingGlobalTimers(), 0);
 });

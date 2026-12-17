@@ -1,0 +1,62 @@
+# A floating source traps a physical route start in moving water (r48h Tom).
+template: ../../templates/flat-single-action.yaml
+
+name: poured-column-start
+tags: [regression]
+description: >-
+  A source two cells above the floor lifts Floater into a poured column whose moving water is refused by the route
+  search. Floater must swim sideways out of the column and navigate to dry ground, witnessed on the server with a
+  private tellraw, without scaffold blocks or damage.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -10 -63 -10 20 -50 10 air"
+
+geometry:
+  - fill: { block: stone, from: [-9, -63, -9], to: [19, -61, 9] }
+  - fill: { block: water, from: [0, -58, 0], to: [0, -58, 0] }
+
+players:
+  - name: Floater
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: wooden_axe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+tick:
+  - "gamemode spectator @a[name=!Floater,gamemode=!spectator]"
+  # Three boxes cover the floor outside the column; the middle strip explicitly excludes its cell.
+  - "execute as @a[name=Floater,x=-9,y=-60,z=-9,dx=8,dy=0,dz=18] at @s if block ~ ~1.8 ~ air run tellraw @s \"out_of_column\""
+  - "execute as @a[name=Floater,x=1,y=-60,z=-9,dx=18,dy=0,dz=18] at @s if block ~ ~1.8 ~ air run tellraw @s \"out_of_column\""
+  - "execute as @a[name=Floater,x=0,y=-60,z=-9,dx=0,dy=0,dz=18] unless entity @s[x=0,y=-60,z=0,dx=0,dy=0,dz=0] at @s if block ~ ~1.8 ~ air run tellraw @s \"out_of_column\""
+
+params:
+  actions:
+    # Per-tick server census: outer floor flows (radius 7) ready at tick 47 (20 tps), 45 (10 tps).
+    # Twice the longer count, rounded up to 20, gives 100 server ticks (T1, 2026-11-27).
+    - { action: navigate, waitServerTicks: 100, input: { x: 12, y: -60, z: 0, range: 1, scaffold: false }, awaitChat: out_of_column }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - kind: reach
+      who: Floater
+      pos: [12.5, -60, 0.5]
+      radius: 1.5
+    - { kind: health, who: Floater, health: 20 }
+    - { kind: completion, who: Floater }

@@ -52,9 +52,11 @@ export interface ShelterContext {
   readonly timings?: Partial<ShelterTimings>;
   /** Monotonic clock for the shelter deadline; injectable for deterministic tests. */
   readonly now?: () => number;
+  /** Told true when a shelter begins inside another step (the bed shelter) and false when it ends, however it ends. */
+  readonly shelterPhase?: (on: boolean) => void;
 }
 
-export type ShelterAct = (tool: "navigate" | "raw_action", input: Record<string, unknown>) => Promise<ActOutcome>;
+export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep", input: Record<string, unknown>) => Promise<ActOutcome>;
 /** Whether the runtime refused because a reflex still holds the body. */
 export const isBusy = (outcome: ActOutcome) => outcome.status === "refused" && outcome.code === "ACTION_BUSY";
 
@@ -65,11 +67,14 @@ interface Hole {
 }
 
 /** The roof of the hole: the carried block chosen, whether the server placed it, and how the final text says it. */
-interface Roof {
+export interface Roof {
   readonly block: string | null;
   readonly placed: boolean;
   readonly words: string;
 }
+
+/** The roof of a hole where none was tried. */
+export const NOT_PLACED: Roof = { block: null, placed: false, words: "in an open hole (the roof was not placed)" };
 
 /** Shelter waits with the caller's timing overrides. */
 export const timingsOf = (context: ShelterContext): ShelterTimings => ({ landingMs: LANDING_MS, landingPollMs: LANDING_POLL_MS, waitSliceMs: WAIT_SLICE_MS, minuteMs: 60_000, ...context.timings });
@@ -170,9 +175,27 @@ export async function roofAfterReturn(context: ShelterContext, act: ShelterAct, 
   return roofHole(context, act, state.spot, state);
 }
 
+/**
+ * The roof tried again once she is seen on the shaft floor: a late fall (`LANDING_MS`) or a refused place left it open.
+ * A failed step to the floor changes nothing: the step before the sleep tries again and owns the resume.
+ */
+export async function roofFromFloor(context: ShelterContext, act: ShelterAct, state: ShelterProgress): Promise<Roof> {
+  const unchanged = state.roof ?? NOT_PLACED;
+  if (state.roof?.placed === true || state.depth < DEPTH) return unchanged;
+  if (context.signal.aborted || await context.dayCame()) return unchanged;
+  const floor = { x: state.spot.x, y: state.spot.y - state.depth, z: state.spot.z };
+  const isOnFloor = async () => cellOf((await context.runtime.status()).position) === cellOf(floor);
+  if (!await isOnFloor()) {
+    const moved = await act("navigate", { ...floor, range: 0 });
+    if (moved.status !== "succeeded" || !await isOnFloor()) return unchanged;
+  }
+  state.landed = true;
+  return roofAfterReturn(context, act, state);
+}
+
 /** Retry a failed climb once, preserving the first failure's roof and next-step detail. */
 export async function finishShelter(context: ShelterContext, act: ShelterAct, state: ShelterProgress, waitedMs: number): Promise<SkillResult> {
-  const roof = state.roof ?? { block: null, placed: false, words: "in an open hole (the roof was not placed)" };
+  const roof = state.roof ?? NOT_PLACED;
   let climbError = "climb failed";
   let busy = false;
   const recordClimb: ShelterAct = async (tool, input) => {

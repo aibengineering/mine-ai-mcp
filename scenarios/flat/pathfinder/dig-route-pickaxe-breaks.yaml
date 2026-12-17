@@ -1,5 +1,5 @@
 name: dig-route-pickaxe-breaks
-description: A dig route stops safely when its nearly-broken diamond pickaxe is lost, then a new request completes with the stone pickaxe left in inventory.
+description: A dig route continues after its nearly-broken diamond pickaxe is lost, then a return request succeeds with the stone pickaxe left in inventory.
 minecraft: { version: "1.21.4" }
 world:
   type: flat

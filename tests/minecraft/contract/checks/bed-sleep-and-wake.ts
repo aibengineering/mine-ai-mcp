@@ -73,6 +73,8 @@ export const bedSleepAndWake: ContractCheck = {
       // The skip sets the time to the next dawn; the packet the client reads is that dawn a tick or two on (24001 was heard).
       assert.ok(bot.time.time >= DAWN_TICK && bot.time.time <= DAWN_TICK + DAWN_SLACK_TICKS, `dawn is the next multiple of a day: ${bot.time.time}`);
       assert.equal(bot.isSleeping, false);
+      // Both halves free one server tick after the wake (measured, `bed-wake-occupied`): wait for that clear, as the wake before the skip does.
+      await untilBedOccupied(subject, false);
       assert.equal(bedOccupied(subject), false, "the bed is free again");
       assert.ok(heardTimes.length > 0 && heardTimes.at(-1)! - DAWN_TICK <= DAWN_SLACK_TICKS, `the last time packet heard is the dawn: ${heardTimes.join(", ")}`);
     } finally {

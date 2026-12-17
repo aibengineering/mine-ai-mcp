@@ -49,6 +49,7 @@ export async function giveTo(context: SkillContext, player: string, item: string
   const approach = await come(context, player);
   // A walk that failed beside the player is not the end: the drop's own approach knows the stance and names a recipient out of reach by height (F3: a pillar made `come` fail with a plain navigation error, hiding recipient_unreachable). A walk that failed far away keeps its own error: the drop would call distance or water a ledge.
   if (approach.status !== "done" && !(approach.status === "failed" && await endedBeside(context, player))) return { result: approach, taken: null, settled: true, droppedAt: null };
+  // A player's request is the consent allow_equipped stands for: the item may be the one held (worn armour stays refused by the runtime).
   const outcome = await context.body.act("drop_item", { items: [{ item_name: item, count }], to_player: player, allow_equipped: true }, `${player} asked me for ${item}.`, { signal: context.signal });
   if (context.signal.aborted) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
   if (outcome.status !== "succeeded") return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome.error) }, taken: null, settled: true, droppedAt: null };

@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-pocket-late-roof
+tags: [regression, exclusive]
+description: >-
+  The call order of a night shelter whose first roof failed: the pocket is dug open, the roof is placed from the shaft floor beside it (plan 2026-12-11-l5-bed-pocket Task 3), and the carried bed is slept in at night in that pocket under the real gate. A late client fall cannot be produced on demand, so this checks the order the fix sends, not the late fall itself.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+reset: []
+geometry:
+  - fill: { block: bedrock, from: [-6, -64, -6], to: [6, -64, 6] }
+  - fill: { block: dirt, from: [-4, -63, -4], to: [4, -60, 4] }
+setup:
+  - difficulty peaceful
+  - gamerule playersSleepingPercentage 101
+  - gamerule doDaylightCycle true
+  - time set 22400
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+      - { item: dirt, count: 4 }
+params:
+  # Each step after the first waits one server second (20 ticks) before it runs: the dig, place and sleep steps each see the last one's result.
+  actions:
+    - { action: raw_action, input: { operation: dig, x: 0, y: -60, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 0, y: -61, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 0, y: -62, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 1, y: -62, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 1, y: -61, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 2, y: -62, z: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 2, y: -61, z: 0 } }
+    # The roof is tried again from the shaft floor, beside the open pocket (the order bed-shelter sends when the first roof failed).
+    - { action: navigate, waitServerTicks: 20, input: { x: 0, y: -62, z: 0, range: 0 } }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: place, block_name: dirt, x: 1, y: -60, z: 0, face: west } }
+    # The night: the real gate accepts the closed pocket and the sleep lasts until dawn.
+    - { action: sleep, waitServerTicks: 20, input: {}, expect: succeeded }
+    - { action: raw_action, waitServerTicks: 20, input: { operation: dig, x: 0, y: -60, z: 0 } }
+    - { action: navigate, waitServerTicks: 20, input: { x: 0, y: -59, z: 0, range: 1 } }
+goal:
+  kind: all
+  # goal.timeout counts game seconds (20 server ticks each, trial/run.ts), not wall time: 180 = 3600 ticks, about 3 x the measured run (61-64 s wall at 20 tps, 117-122 s at 10, over 12 runs).
+  timeout: 180
+  # The night in the pocket is one still span: longest 568, 522, 524 ticks over 3 runs at 20 tps and 598, 639, 640 at 10 tps (the tick10 copy with `tick rate 10` in setup). 2 x 640 = 1280.
+  stillTicks: 1280
+  goals:
+    - { kind: hasItem, who: Actor, item: red_bed, count: 1 }
+    - { kind: blocksAt, block: air, positions: [[1, -62, 0], [2, -62, 0]] }
+    - { kind: reach, who: Actor, pos: [0.5, -59, 0.5], radius: 1.5 }
+    - { kind: completion, who: Actor }

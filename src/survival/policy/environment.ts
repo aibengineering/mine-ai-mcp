@@ -120,8 +120,9 @@ export function decideHungerResponse(facts: HungerFacts): ResponseDecision<strin
   };
 }
 
-export function decideFootingResponse(facts: { readonly combatActive: boolean; readonly bucketNeeded?: boolean }): ResponseDecision<"recover_footing"> {
-  return facts.combatActive && !facts.bucketNeeded
+export function decideFootingResponse(facts: { readonly combatActive: boolean; readonly bucketNeeded?: boolean;
+  readonly hostileOwnsFooting?: boolean }): ResponseDecision<"recover_footing"> {
+  return (facts.hostileOwnsFooting || facts.combatActive) && !facts.bucketNeeded
     ? { kind: "handled", by: "combat" }
     : {
         kind: "respond",

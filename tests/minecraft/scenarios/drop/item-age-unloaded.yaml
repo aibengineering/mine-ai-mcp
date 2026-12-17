@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: item-age-unloaded
+tags: [acceptance, exclusive]
+description: Measure dropped item age while its chunk is loaded and while it is unloaded.
+reset: []
+setup:
+  - difficulty peaceful
+  - gamerule sendCommandFeedback true
+players:
+  - name: Actor
+    pos: [1024.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/item-age-unloaded.ts]
+params:
+  rate: 20
+goal:
+  kind: all
+  # 12200 sprint ticks plus two walks (about 1400 ticks in the first trial) and slack.
+  timeout: 900
+  # Six passing trials: longest still span 6130 ticks, doubled and rounded to 20.
+  stillTicks: 12260
+  goals:
+    - { kind: completion, who: Actor }

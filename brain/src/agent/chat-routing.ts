@@ -7,6 +7,7 @@ import { heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from
 import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, KnownPlace } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
@@ -56,6 +57,7 @@ export interface ChatRoutingHost {
   modelFailed(error: ModelUnavailable): number;
   resetModelFailures(): void;
   runSignal(): AbortSignal;
+  combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
 }
 
 /** What the chat tier decided about a line, with the snapshot and conversation it was made in (`checked`: the world its trade was last checked on, read after the model call). */
@@ -186,7 +188,7 @@ async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: 
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
-      const input: ChatInput = {persona, message: heardMessage, ...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
+      const input: ChatInput = {persona, message: heardMessage, ...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;

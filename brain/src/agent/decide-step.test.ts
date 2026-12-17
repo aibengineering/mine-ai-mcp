@@ -7,6 +7,7 @@ import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { decideStep, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
+import { WorkCalls } from "./work-call.ts";
 import { newWork } from "./work.ts";
 
 test("a claim seen since the last step is in the next decision's input", async () => {
@@ -24,7 +25,7 @@ test("a claim seen since the last step is in the next decision's input", async (
   const signal = new AbortController().signal;
   const host: DecideStepHost = {
     options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), failedSteps: new FailedSteps(),
-    settled: async () => {}, laterInput: () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {},
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {},
   };
   const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { step: { skill: "collect_block", block: "oak_log", count: 16 } });
@@ -53,7 +54,7 @@ test("the next decision's input holds her own areas and another bot's near her; 
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   const host: DecideStepHost = {
     options, stack: [work], memory, failedSteps: new FailedSteps(),
-    settled: async () => {}, laterInput: () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {},
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {},
   };
   const own = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
   memory.areas.push(own);

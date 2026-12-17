@@ -1,6 +1,9 @@
 import { describeActivity, type Activity } from "./activities.ts";
+import { caringHints, type WeightedNeed } from "./caring.ts";
+import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import { unfinishedName } from "./building/house-facts.ts";
+import type { CheapHouse } from "./building/materials.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import type { KnownFarm } from "./memory.ts";
@@ -19,7 +22,7 @@ export interface Opportunity {
   /** The kinds of work it would take; several when there are several ways (food: farming, hunting or cooking). */
   readonly activities: readonly Activity[];
   readonly text: string;
-  /** Urgent (a tool about to break, no tools, food): never dropped when the prompt budget shrinks the hint list. */
+  /** A shown caring need: never dropped when the prompt budget shrinks the hint list. */
   readonly pressing?: boolean;
 }
 
@@ -29,6 +32,8 @@ export interface Shortfall {
   readonly count: number;
   readonly activity: Activity;
 }
+
+export type { CheapHouse } from "./building/materials.ts";
 
 export interface OpportunityFacts {
   readonly now: number;
@@ -46,6 +51,12 @@ export interface OpportunityFacts {
   readonly smallHouse: readonly { readonly role: BlockRole; readonly count: number }[];
   /** Carried blocks that fill a whole cell, most first, at most five: what `build` may use for a part; looked up only while she has no home. */
   readonly carriedBlocks: readonly { readonly name: string; readonly count: number }[];
+  /**
+   * The cheap house, read only while she has no home: the shortest most-carried-first list of full, non-falling blocks
+   * that covers every structural part of the small house (and whether a door is carried), else the biggest part, what it
+   * takes and the most carried full block. Absent for a caller that does not look it up.
+   */
+  readonly cheapHouse?: CheapHouse;
   /** Her own house built with other blocks than her style's (it counts as her home), and what improving it needs. */
   readonly temporaryHouse: {
     readonly door: Position;
@@ -61,40 +72,8 @@ export interface OpportunityFacts {
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
 export const MAX_OPPORTUNITIES = HINTS.lines;
-/** A tool with this share of its uses left or fewer is nearly worn out. */
-const WORN_SHARE = 0.1;
-/** ... or with this many uses left or fewer, whatever its tier. */
-const WORN_USES = 16;
-/**
- * Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft
- * day's needs for a working player; the model sees the numbers and decides.)
- */
-const ENOUGH_FOOD_POINTS = 20;
-/** Hunger at or under this is starving: sprinting stops at 6 (the game's rule). */
-const STARVING = 6;
 /** Fallback while no pace is measured (spec 2026-11-07-p4-08b-crops, open choice 3); measured r35 growth: reports/2026-11-08-p4-08b-crop-growth.md. */
 const FARM_RECHECK_MINUTES = 20;
-
-function wornTools(facts: OpportunityFacts): Opportunity[] {
-  return facts.snapshot.inventory.flatMap((stack) => {
-    const durability = stack.durability ?? null;
-    if (durability === null || durability.remaining > Math.max(WORN_USES, durability.maximum * WORN_SHARE)) return [];
-    return [{ activities: ["crafting"], text: `your ${stack.name} has ${durability.remaining} uses left` }];
-  });
-}
-
-function lowFood(facts: OpportunityFacts): Opportunity[] {
-  const { foods, food } = facts.snapshot;
-  const points = foods.reduce((sum, carried) => sum + carried.points * carried.count, 0);
-  if (points >= ENOUGH_FOOD_POINTS) return [];
-  const carried = foods.length === 0 ? "you carry no food" : `you carry food for ${points} hunger points (${foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
-  // Starving, a new farm is too slow (live 2026-10-04: Ayla, hunger 0, tried to eat seeds and to farm a cave floor).
-  const starving = food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
-  // The animals in sight (live 2026-10-04: starving, Ayla tried to eat seeds and to farm, never to hunt).
-  const animals = facts.snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
-  const near = animals.length === 0 ? "" : `; animals in sight: ${animals.join(", ")}`;
-  return [{ activities: ["farming", "hunting", "cooking"], text: `${carried}; your hunger is ${food}/20${starving}${near}` }];
-}
 
 const TRADE_PARTNERS_SHOWN = 3;
 const TRADE_OFFER_SHOWN = 5;
@@ -198,15 +177,9 @@ function shortfallLines(what: string, missing: readonly Shortfall[]): Opportunit
   return [{ activities: ["building"], text: `${what} needs ${parts.join("; ")}` }];
 }
 
-function noHome(facts: OpportunityFacts): Opportunity[] {
+function houseShortfall(facts: OpportunityFacts): Opportunity[] {
   if (facts.ownHome || facts.unfinished !== null) return [];
-  // The two ways to a first house: her style's blocks, or what she carries (`build` takes other blocks per role).
-  const takes = facts.smallHouse.length === 0 ? "" : `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks`;
-  const carries = facts.carriedBlocks.length === 0 ? "" : `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}`;
-  return [
-    { activities: ["building"], text: `you have no house of your own yet${takes}${carries}` },
-    ...shortfallLines("a house of your own", facts.houseShortfall),
-  ];
+  return shortfallLines("a house of your own", facts.houseShortfall);
 }
 
 function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
@@ -222,28 +195,8 @@ function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
   ];
 }
 
-function noBed(facts: OpportunityFacts): Opportunity[] {
-  // Every bed's id ends in `_bed` (one per colour).
-  return facts.snapshot.inventory.some((stack) => stack.name.endsWith("_bed")) ? [] : [{ activities: ["crafting"], text: "you carry no bed" }];
-}
-
 /** The tools every player makes first; any tier counts (`wooden_sword`, `iron_pickaxe`, ...). */
-const FIRST_TOOLS = ["sword", "pickaxe", "axe"] as const;
-
-/**
- * Bare hands (owner, real-world session 2026-10-07: Ayla did everything with her hands, a sword never made, and
- * nights there are dangerous): the tools she has none of, a sword first.
- */
-function missingTools(facts: OpportunityFacts): Opportunity[] {
-  const missing = FIRST_TOOLS.filter((tool) => !facts.snapshot.inventory.some((stack) => stack.name.endsWith(`_${tool}`)));
-  if (missing.length === 0) return [];
-  const stone = facts.snapshot.inventory.some((stack) => stack.name === "cobblestone" || stack.name === "cobbled_deepslate") ? "stone" : "wooden";
-  return [{
-    activities: ["crafting"],
-    text: `you carry no ${missing.join(", no ")}: you fight and work bare-handed, slow and in danger; ` +
-      `get_items ${missing.map((tool) => `${stone}_${tool}`).join(", ")} makes them in a few minutes`,
-  }];
-}
+const FIRST_TOOLS = ["sword", ...FIRST_TOOL_FAMILIES] as const;
 
 /**
  * The gear she has, once she has tools at all (owner, 2026-10-07: Vex carried 100 raw iron and fought with a stone
@@ -263,14 +216,16 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
- * Every opportunity found, at most {@link MAX_OPPORTUNITIES}: the pressing ones first (a tool about to break, no tools,
- * food), then those of the drawn activities, then the rest. Cut before the drawn ones were picked, a farming lover's
+ * Every opportunity found, at most {@link MAX_OPPORTUNITIES}: shown caring needs first, then those of the drawn
+ * activities, then the rest. Cut before the drawn ones were picked, a farming lover's
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
-export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = []): Opportunity[] {
-  const pressing = [tradeNeeds, offersAsked, wornTools, missingTools, lowFood].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, noHome, temporaryHouse, noFarm, noBed, gear].flatMap((finder) => finder(facts));
-  return [...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
+export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
+  // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
+  const trade = [tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm].flatMap((finder) => finder(facts));
+  if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
+  return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
 
 /** The opportunities for the drawn activities first, then the others, each group in its order: none is dropped. */

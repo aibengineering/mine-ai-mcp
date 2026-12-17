@@ -1,5 +1,6 @@
-import type { BotEvents } from "mineflayer";
+import type { Bot, BotEvents } from "mineflayer";
 import { Vec3 } from "vec3";
+import { z } from "zod";
 import {
   declaredEntities,
   declaredEntitiesArranged,
@@ -10,6 +11,9 @@ import {
 } from "../../../src/runtime.ts";
 import type { MineAiScenario } from "../../../src/scenario-client.ts";
 import { observe } from "./pit.ts";
+import { waitServerTicks } from "../../../../tests/minecraft/drivers/server-ticks.ts";
+
+const paramsSchema = z.strictObject({ allow_below_margin: z.boolean().default(false) });
 
 /** The scenario file declares the cubes; their NBT carries the size the body check needs. */
 function cubeSize(nbt: string): number {
@@ -18,19 +22,22 @@ function cubeSize(nbt: string): number {
   return Number(size[1]);
 }
 
+/** The survey is a precondition; report the observed cells before any hunt can alter them. */
+function assertStandingCell(bot: Bot, point: Vec3): void {
+  if (
+    !["basalt", "blackstone"].includes(bot.blockAt(point.offset(0, -1, 0))?.name ?? "") ||
+    ![0, 1, 2].every((dy) => bot.blockAt(point.offset(0, dy, 0))?.name.endsWith("air"))
+  ) throw new Error(`Generated standing cell changed: ${point}, blocks ${JSON.stringify([-1, 0, 1, 2].map((dy) => bot.blockAt(point.offset(0, dy, 0))?.name))}`);
+}
+
 /** Fresh seeded terrain: only players and mobs are arranged, never blocks. */
 export const run: MineAiScenario = async (context) => {
   const { bot, signal } = context;
+  const params = paramsSchema.parse(context.scenario.params);
   const start = declaredStart(context);
   const cubes = declaredEntities(context).filter(({ name }) => name === "magma_cube");
   await bot.waitForChunksToLoad();
-  for (const p of [start, ...cubes.map((cube) => cube.position)]) {
-    if (
-      !["basalt", "blackstone"].includes(bot.blockAt(p.offset(0, -1, 0))?.name ?? "") ||
-      ![0, 1, 2].every((dy) => bot.blockAt(p.offset(0, dy, 0))?.name.endsWith("air"))
-    )
-      throw new Error(`Generated standing cell changed: ${p}`);
-  }
+  for (const point of [start, ...cubes.map((cube) => cube.position)]) assertStandingCell(bot, point);
   let biomeConfirmed = false;
   const confirm = (message: string) => {
     if (message === "BASALT_CONFIRMED") biomeConfirmed = true;
@@ -96,7 +103,7 @@ export const run: MineAiScenario = async (context) => {
     // Cubes hop, split, attack and drop normal loot under native AI.
     bot.chat("/execute as @e[tag=basalt_hunt] run data merge entity @s {NoAI:0b}");
     const huntAction = runtime.actions.find((a) => a.name === "collect_mob_drop")!;
-    hunt = await runtime.run(huntAction, { mob_name: "magma_cube", drop_name: "magma_cream", count: 1 }, signal);
+    hunt = await runtime.run(huntAction, { mob_name: "magma_cube", drop_name: "magma_cream", count: 1, allow_below_margin: params.allow_below_margin }, signal);
     if (deaths > 0)
       return {
         status: "failed",
@@ -108,7 +115,7 @@ export const run: MineAiScenario = async (context) => {
       { x: Math.floor(start.x), y: Math.floor(start.y), z: Math.floor(start.z), range: 1 },
       signal,
     );
-    await bot.waitForTicks(60);
+    if (await waitServerTicks(bot, 60, { signal }) !== "moved") throw new Error("Server clock stopped during the return dwell.");
     const gained = bot.inventory.count(cream, null) - before;
     const atStart = bot.entity.position.distanceTo(start) <= 2;
     const passed = gained >= 1 && atStart && deaths === 0 && !lava && !magma;

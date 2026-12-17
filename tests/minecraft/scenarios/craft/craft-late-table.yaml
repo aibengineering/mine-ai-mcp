@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-late-table
+tags: [regression]
+description: >-
+  A native table craft is cancelled right after its crafting table use is sent, before the table's window opens. Nothing
+  owned that window (r52, 2026-11-29): the table stayed open and current. It must be closed, and the next native 2x2 craft
+  and craft_item must work. The driver then measures a table used over an open chest and an equip sent before a late table.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+  - fill: { block: chest, from: [0, -59, 2], to: [0, -59, 2] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true # the equip measurement's /item and server query
+    inventory:
+      - { item: spruce_planks, count: 12 }
+      - { item: oak_log, count: 1 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-late-table.ts]
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: oak_planks, count: 4 }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 4 }

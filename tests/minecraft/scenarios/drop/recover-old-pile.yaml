@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: recover-old-pile
+tags: [regression, exclusive]
+description: Recover a stack after 330 real seconds with its death chunk unloaded, then walk ten blocks farther.
+reset: []
+world:
+  gamerules:
+    keepInventory: false
+setup:
+  - difficulty peaceful
+  - gamerule sendCommandFeedback true
+players:
+  - name: Actor
+    pos: [1024.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone, count: 64 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/recover-old-pile.ts]
+params: { rate: 20 }
+goal:
+  kind: all
+  timeout: 600
+  # wall: deliberate 330-real-second wait; longest passing still spans of the load-valid 3/3 batches at 20/10 tps:
+  # 6622/3318 ticks. Twice the maximum, rounded up to a multiple of 20 (death-respawn T3, 2026-12-05).
+  stillTicks: 13260
+  goals:
+    - { kind: hasItem, who: Actor, item: stone, count: 64 }
+    - { kind: completion, who: Actor }

@@ -1,0 +1,25 @@
+template: ../../templates/flat-single-action.yaml
+name: supported-staging-raised
+tags: [regression]
+description: A full cube in the original staging feet cell must permit a grounded raised return and a separate next navigation.
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+setup:
+  - "fill -6 0 -6 6 0 6 stone"
+  - "fill -6 1 -6 6 6 6 air"
+  - "setblock 0 1 0 stone"
+reset: []
+players:
+  - { name: Actor, pos: [0.5, 1, 3.5], op: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/supported-staging-raised.ts]
+params:
+  staging: [0, 1, 0]
+  raised: [0, 2, 0]
+  next: [3, 1, 0]
+goal: { kind: completion, who: Actor }

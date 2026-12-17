@@ -1,5 +1,6 @@
 /** What a search was allowed to spend, and the evidence it returns about progress. */
 import type { BlockPosition } from "../world/world.js";
+import type { RefusedDrop } from "../movements/catalogue.js";
 
 export interface SearchLimits {
   /**
@@ -61,6 +62,7 @@ export interface PartialRouteCheckpoint {
 }
 
 export interface SearchEvidence {
+  readonly refusedDrop?: RefusedDrop;
   readonly queued: number;
   readonly visited: number;
   /** The largest distance in blocks (Chebyshev, feet cells) from the root of any visited node; 0 when only the root was visited. */

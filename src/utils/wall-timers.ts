@@ -34,12 +34,15 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * An `AbortSignal` aborted after `ms` with a `TimeoutError` `DOMException`, the reason `AbortSignal.timeout` gives
- * (`describeAbort` reads it as a timeout). Like `AbortSignal.timeout`, its timer does not keep the process alive.
+ * Arms a deadline signal with the same `TimeoutError` as `AbortSignal.timeout`, without keeping the process alive.
+ * Dispose it when the bounded work ends to clear the timer without aborting the signal.
  */
-export function timeoutSignal(ms: number): AbortSignal {
+export function armTimeout(ms: number): { readonly signal: AbortSignal } & Disposable {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
   if (typeof timer?.unref === "function") timer.unref();
-  return controller.signal;
+  return {
+    signal: controller.signal,
+    [Symbol.dispose]: () => clearTimeout(timer),
+  };
 }

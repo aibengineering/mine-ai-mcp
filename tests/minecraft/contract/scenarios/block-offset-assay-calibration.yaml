@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-block-offset-assay-calibration
+tags: [contract]
+description: "Two server-item rays, stone x-min then identical air ray, measure acquisition primitives before sizing the full matrix."
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: block-offset-assay-calibration
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # Bootstrap only: approved existing ceiling; not a full-matrix measurement.
+  timeout: 53
+  stillTicks: 1060
+  goals:
+    - kind: completion
+      who: Actor

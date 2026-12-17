@@ -4,6 +4,7 @@ import { Vec3 } from "vec3";
 import { addItemsToServerTag } from "../../../../test-support/datapack-tags.js";
 import { createFakeBot, itemOf } from "../../../../test-support/fake-bot/index.js";
 import { DEFAULT_SURVIVAL_POLICY } from "../../../policy/contract.js";
+import { Answered } from "../../../state/answered.js";
 import { responseScope } from "./response.js";
 
 test("a fight scope is the target id alone; movement keeps its facts and a new bow changes them", () => {
@@ -45,4 +46,21 @@ test("the response trace is empty for a hide scope", () => {
   const { bot } = createFakeBot({ carried: { iron_sword: 1 } });
   const facts = responseScope(bot, () => DEFAULT_SURVIVAL_POLICY, "hide").facts() as { weapons: unknown[] };
   assert.deepEqual(facts.weapons, []);
+});
+
+test("a fight failure for target 7 stays retained until prefer_ranged changes; only that change re-admits the target", () => {
+  const { bot } = createFakeBot({ carried: { iron_sword: 1 },
+    entities: { 7: { name: "zombie", position: new Vec3(6, 68, 0) } } });
+  let combat = DEFAULT_SURVIVAL_POLICY.combat;
+  const policy = () => ({ ...DEFAULT_SURVIVAL_POLICY, combat });
+  const answered = new Answered();
+  answered.remember(responseScope(bot, policy, "fight", 7), { kind: "unreachable", why: "fixture" });
+  for (const kind of ["hide", "evade", "deflect"] as const) answered.remember(responseScope(bot, policy, kind, 7), { kind: "unreachable", why: "fixture" });
+  assert.ok(answered.find("combat.fight", "target:7"));
+  assert.ok(answered.find("combat.fight", "target:7"), "an unchanged preference retains the failure");
+  combat = { ...combat, prefer_ranged: !combat.prefer_ranged };
+  assert.equal(answered.find("combat.fight", "target:7"), null);
+  for (const kind of ["hide", "evade", "deflect"] as const) {
+    assert.ok(answered.find(`combat.${kind}`, kind === "deflect" ? "target:7" : `cell:${bot.entity.position.floored()}`), kind);
+  }
 });

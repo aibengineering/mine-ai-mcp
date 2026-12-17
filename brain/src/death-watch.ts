@@ -17,6 +17,8 @@ export interface DeathWatchDeps {
 export interface DeathWatch {
   /** An action of the step ended: when the runtime cancelled it (not the body), the status is read once. */
   readonly actionEnded: (outcome: ActOutcome | null) => void;
+  /** Reads the status before an action is sent; true when this watch has seen the death. */
+  readonly check: () => Promise<boolean>;
   /** A status read made for another reason (the no-gain watch's sample) is looked at too. */
   readonly sample: (snapshot: BotSnapshot) => void;
   /** Waits for the cancelled actions' status reads, with a short wall, then closes the watch. */
@@ -37,12 +39,33 @@ function readable(cause: string): string {
 }
 
 /**
+ * One status read that never holds its caller: null as soon as `signal` aborts, a throw after
+ * {@link DEATH_READ_TIMEOUT_MS}.
+ */
+async function readStatusUnlessAborted(status: () => Promise<BotSnapshot>, signal: AbortSignal): Promise<BotSnapshot | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<null>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`no status answer in ${DEATH_READ_TIMEOUT_MS} ms`)), DEATH_READ_TIMEOUT_MS);
+    onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([status(), stopped]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
  * A death during a step cancels it at once: the runtime cancels the running action on death
  * (`src/runtime/minecraft-runtime.ts:398`), so an action that ends `cancelled` without the body having cancelled it
- * is the usual sign, and a status sample is the backstop for a death between two actions. A snapshot whose `lastDeath`
- * differs from the baseline's `observedAt` (compared as strings: a wall clock that steps cannot fire it) aborts the
- * controller once with `you died during this step at x y z (cause)`. Once the controller is aborted, by anyone, the
- * watch does nothing, so a stop for another reason is never relabelled a death.
+ * is the usual sign; `check` reads the status before each action is sent, for a death that cancelled nothing (a reflex
+ * held the body, live 2026-12-11); and a status sample is the backstop. A snapshot whose `lastDeath` differs from the
+ * baseline's `observedAt` (compared as strings: a wall clock that steps cannot fire it) aborts the controller once
+ * with `you died during this step at x y z ("cause")`, the cause quoted as data. Once the controller is aborted, by anyone, the watch does
+ * nothing, so a stop for another reason is never relabelled a death.
  */
 export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps): DeathWatch {
   let died: string | null = null;
@@ -53,11 +76,21 @@ export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps
     if (closed || baseline === undefined || controller.signal.aborted || death === null || death === undefined || death.observedAt === baseline?.observedAt) return;
     const { x, y, z } = death.position;
     const cause = death.cause === null ? "" : readable(death.cause);
-    died = `you died during this step at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${cause === "" ? "" : ` (${cause})`}`;
+    died = `you died during this step at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${cause === "" ? "" : ` (${JSON.stringify(cause)})`}`;
     controller.abort(new Error(died));
   };
   return {
     sample,
+    check: async () => {
+      if (closed || baseline === undefined || controller.signal.aborted) return died !== null;
+      try {
+        const snapshot = await readStatusUnlessAborted(status, controller.signal);
+        if (snapshot !== null) sample(snapshot);
+      } catch (error) {
+        log(`could not look for a death before an action: ${String(error)}`);
+      }
+      return died !== null;
+    },
     actionEnded: (outcome) => {
       if (closed || baseline === undefined || controller.signal.aborted || outcome === null || outcome.status !== "cancelled" || outcome.preempted) return;
       const read = status().then(sample, (error: unknown) => log(`could not look for a death after a cancelled action: ${String(error)}`));

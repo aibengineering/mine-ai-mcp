@@ -18,19 +18,24 @@ export function cloudExposure(cloud: DragonCloud, feet: Position3, jumpClearance
   return Math.max(0, cloud.radius + 0.3 - Math.hypot(feet.x - cloud.x, feet.z - cloud.z));
 }
 
-/** Dragon particles identify native dragon clouds; ordinary potion clouds are not assumed harmful. */
-export function readDragonClouds(bot: Bot): DragonCloud[] {
-  const clouds: DragonCloud[] = [];
+/** Recognize breath independently of whether the server sent its radius. */
+function observedBreathClouds(bot: Bot): Array<Omit<DragonCloud, "radius"> & { radius: number | undefined }> {
+  const clouds: Array<Omit<DragonCloud, "radius"> & { radius: number | undefined }> = [];
   for (const entity of Object.values(bot.entities)) {
     if (!entity.isValid || entity.name !== "area_effect_cloud") continue;
     const particle = entityMetadata(bot, entity, "particle");
     const id = typeof particle === "object" && particle !== null && "type" in particle ? particle.type : null;
     if (id !== "dragon_breath") continue;
     const radius = entityMetadata(bot, entity, "radius");
-    if (typeof radius !== "number" || radius <= 0) continue;
+    if (radius !== undefined && (typeof radius !== "number" || !Number.isFinite(radius) || radius <= 0)) continue;
     clouds.push({ id: entity.id, ...entity.position, radius });
   }
   return clouds;
+}
+
+/** Dragon particles identify native dragon clouds; raw observations require a measured radius. */
+export function readDragonClouds(bot: Bot): DragonCloud[] {
+  return observedBreathClouds(bot).flatMap(cloud => cloud.radius === undefined ? [] : [{ ...cloud, radius: cloud.radius }]);
 }
 
 /** Vanilla 1.21.4 perched clouds stay exactly radius five. Fireball clouds
@@ -38,9 +43,9 @@ export function readDragonClouds(bot: Bot): DragonCloud[] {
  * footprint once so their per-tick growth does not repeatedly cancel escape.
  * Keep raw observed radii in readDragonClouds for status and shot evidence. */
 export function readDragonCloudHazards(bot: Bot): DragonCloud[] {
-  return readDragonClouds(bot).map((cloud) => ({
+  return observedBreathClouds(bot).map((cloud) => ({
     ...cloud,
-    radius: cloud.radius === 5 ? 5 : Math.max(7, cloud.radius),
+    radius: cloud.radius === 5 ? 5 : Math.max(7, cloud.radius ?? 7),
   }));
 }
 
@@ -51,6 +56,7 @@ export function readDragonCloudHazards(bot: Bot): DragonCloud[] {
  * Seven blocks include the uncertainty in our transmitted-pose head estimate. */
 export function readDragonBreathHazards(bot: Bot): DragonCloud[] {
   const clouds = readDragonCloudHazards(bot);
+  const measuredIds = new Set(readDragonClouds(bot).map(cloud => cloud.id));
   for (const dragon of readDragonBodies(bot)) {
     if ((dragon.phase !== 7 && dragon.phase !== 5) || !dragon.head) continue;
     const outward = dragon.head.minus(dragon.position);
@@ -67,7 +73,7 @@ export function readDragonBreathHazards(bot: Bot): DragonCloud[] {
       const observed =
         dragon.phase === 5 &&
         clouds.some(
-          (cloud) => Math.hypot(cloud.x - center.x, cloud.z - center.z) <= 7 && Math.abs(cloud.y - (y + 1)) <= 2,
+          (cloud) => measuredIds.has(cloud.id) && Math.hypot(cloud.x - center.x, cloud.z - center.z) <= 7 && Math.abs(cloud.y - (y + 1)) <= 2,
         );
       if (!observed) clouds.push({ id: dragon.id, x: center.x, y: y + 1, z: center.z, radius: 7 });
       break;

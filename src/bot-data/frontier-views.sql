@@ -20,7 +20,7 @@ FROM world.frontier_chunks AS w
 WHERE EXISTS (SELECT 1 FROM main.frontier_seen AS s WHERE s.chunk_key = w.chunk_key);
 
 CREATE TEMP VIEW frontier_chunk_materials AS
-SELECT m.chunk_key, m.material
+SELECT m.chunk_key, m.material, m.sky
 FROM world.frontier_chunk_materials AS m
 WHERE m.chunk_key IN (SELECT chunk_key FROM main.frontier_seen);
 
@@ -28,6 +28,11 @@ CREATE TEMP VIEW frontier_chunk_biomes AS
 SELECT b.chunk_key, b.biome, b.sample_count
 FROM world.frontier_chunk_biomes AS b
 WHERE b.chunk_key IN (SELECT chunk_key FROM main.frontier_seen);
+
+CREATE TEMP VIEW frontier_chunk_ground AS
+SELECT g.chunk_key, g.ground_y, g.ground_spread, g.wet_columns, g.lava_columns, g.tree_columns
+FROM world.frontier_chunk_ground AS g
+WHERE g.chunk_key IN (SELECT chunk_key FROM main.frontier_seen);
 
 CREATE TEMP VIEW frontier_map_chunks AS
 SELECT

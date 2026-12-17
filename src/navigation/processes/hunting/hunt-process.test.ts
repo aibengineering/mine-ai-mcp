@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { type FakeHarness, createFakeBot, createFakeClock } from "../../../test-support/fake-bot/index.js";
+import { countedTurnYield } from "../../../test-support/counted-turn-yield.js";
+import { type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../../test-support/fake-bot/index.js";
+import { serverPacedWallMs } from "../../../world/world-age.js";
 import type { Goal } from "../../index.js";
 import { HuntTargeting, hunt, type EngagementOutcome, type HuntRequest, type HuntResult, type HuntTarget } from "./hunt-process.js";
+import { WaterPursuitAllowance } from "./water-pursuit.js";
 
 /**
  * A bot standing at the origin holding named entities. Every way this loop can
@@ -53,6 +56,246 @@ function walkingRoute(bot: Bot): HuntRequest["route"] {
     bot.entity.position.set(target.position.x - 1, target.position.y, target.position.z);
     return { status: "completed", elapsedMs: 0 };
   };
+}
+
+/** Real allowance and packet clock; route/engagement outcomes remain the process's existing injected seam. */
+function waterFixture(rate: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, server: { ticksPerSecond: rate, startAge: 0 },
+    position: new Vec3(0, 64, 0), cells: { "20,64,0": "water", "30,64,0": "air", "40,64,0": "air" },
+    entities: { 7: { name: "rabbit", position: new Vec3(20, 64, 0) },
+      8: { name: "rabbit", position: new Vec3(30, 64, 0) },
+      9: { name: "rabbit", position: new Vec3(40, 64, 0) } },
+  });
+  const lifetime = new AbortController();
+  const create = () => new WaterPursuitAllowance(harness.bot,
+    { limit: () => 60, requestedGain: () => 0, signal: lifetime.signal });
+  return { ...harness, lifetime, create, packetMs: 20_000 / rate };
+}
+
+for (const rate of [20, 10]) {
+  for (const stopped of [false, true]) test(`${rate} tps: in-flight water route joins on ${stopped ? "stopped-clock wall" : "server-tick"} expiry`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    const added = listenersAddedSince(f.bot);
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, signal: f.lifetime.signal, reconsiderApproach: true,
+      route: async (options) => {
+        if (stopped) { f.server.stop(); f.bot.physicsEnabled = false; }
+        const age = f.bot.time.age;
+        await f.clock.advance(stopped ? serverPacedWallMs(60) : 4 * f.packetMs);
+        assert.equal(options.stopSignal?.aborted, true, "water expiry must stop the active route");
+        assert.equal(f.bot.time.age, stopped ? age : 80);
+        return { status: "stopped", reason: String(options.stopSignal?.reason), elapsedMs: 0 };
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.match(result.reason ?? "", /60 active server ticks or 12 s.*water are excluded/);
+    assert.match(result.reason ?? "", /20\.0,64\.0,0\.0, 20\.0 blocks away/);
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1, "local stop is explained once");
+    assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1);
+    assert.equal(f.lifetime.signal.aborted, false);
+    for (const event of ["physicsTick", "entityMoved"]) assert.equal(added(event), 0);
+    f.world.setCell(new Vec3(20, 64, 0), "air");
+    const next = await hunt(f.bot, request({ route: walkingRoute(f.bot) }));
+    assert.equal(next.status, "no_targets", "the next independent pursuit can finish");
+  });
+
+  test(`${rate} tps: one-stop water id turnover keeps the request allowance`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(9);
+    f.world.setCell(new Vec3(30, 64, 0), "water");
+    const visited: number[] = [];
+    const result = await hunt(f.bot, request({ waterPursuit: allowance,
+      route: async (options) => {
+        visited.push(aimedAt(f.bot, options.goal));
+        await f.clock.advance(2 * f.packetMs);
+        if (visited.length === 2) assert.equal(options.stopSignal?.aborted, true, "second id spends the remaining ticks");
+        return { status: "stopped", reason: "one failed approach", elapsedMs: 0 };
+      },
+    }));
+    assert.deepEqual(visited, [7, 8]);
+    assert.equal(result.status, "unreachable");
+    assert.match(result.reason ?? "", /water are excluded/);
+    assert.match(result.reason ?? "", /one failed approach/);
+  });
+
+  test(`${rate} tps: resumed targeting preserves exclusion and reason without any local stop`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    using leg = allowance.start(7, "route");
+    await f.clock.advance(4 * f.packetMs);
+    leg[Symbol.dispose]();
+    f.entities.remove(8); f.entities.remove(9);
+    const result = await hunt(f.bot, request({ waterPursuit: allowance,
+      route: async () => { throw new Error("excluded water must not be routed"); },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.match(result.reason ?? "", /60 active server ticks.*20\.0,64\.0,0\.0, 20\.0 blocks away/);
+  });
+
+  test(`${rate} tps: a generated fight stop stays distinct from a later ordinary dry failure`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(9);
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, contactRange: 50,
+      engage: async (id) => {
+        if (id === 7) {
+          using leg = allowance.start(id, "fight");
+          const remove = leg.observeActivity(() => true);
+          try {
+            await f.clock.advance(4 * f.packetMs);
+            return { kind: "unreachable", reason: leg.reason(), waterStop: true };
+          } finally { remove(); }
+        }
+        assert.equal(allowance.reason().match(/Water pursuit made/g)?.length, 1);
+        return { kind: "unreachable", reason: "dry approach refused independently" };
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1);
+    assert.match(result.reason ?? "", /dry approach refused independently/);
+  });
+
+  test(`${rate} tps: a water-expired fight whose target moves before its leg ends tells the stop once`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    f.world.setCell(new Vec3(21, 64, 0), "water");
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, contactRange: 50, signal: f.lifetime.signal,
+      engage: async (id) => {
+        using leg = allowance.start(id, "fight");
+        const remove = leg.observeActivity(() => true);
+        try {
+          await f.clock.advance(4 * f.packetMs);
+          const reason = leg.reason();
+          // The cod moves inside the water after the soft stop read its reason and before the leg is disposed.
+          const cod = f.bot.entities[id]!;
+          cod.position.set(21, 64, 0);
+          f.bot.emit("entityMoved", cod);
+          return { kind: "unreachable", reason, waterStop: true };
+        } finally { remove(); }
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1, "the expiry sentence is told once");
+    assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1, "the last-seen pair is told once");
+    assert.match(result.reason ?? "", /21\.0,64\.0,0\.0, 21\.0 blocks away/);
+  });
+
+  test(`${rate} tps: an ordinary fight stop inside an expired allowance is kept as its own context`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, contactRange: 50, signal: f.lifetime.signal,
+      engage: async (id) => {
+        using leg = allowance.start(id, "fight");
+        const remove = leg.observeActivity(() => true);
+        try { await f.clock.advance(4 * f.packetMs); } finally { remove(); }
+        return { kind: "unreachable", reason: "dry fight refused independently" };
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1);
+    assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1);
+    assert.match(result.reason ?? "", /dry fight refused independently/);
+  });
+
+  for (const initial of ["air", "void", "formerly wet"] as const) test(`${rate} tps: expired ${initial} fallback uses a fresh route stop and current feet`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    using first = allowance.start(7, "route");
+    allowance.recordStop("ordinary refused approach");
+    await f.clock.advance(4 * f.packetMs);
+    first[Symbol.dispose]();
+    if (initial === "formerly wet") {
+      f.world.setCell(new Vec3(20, 64, 0), "air");
+      f.entities.remove(8);
+    } else f.world.setCell(new Vec3(30, 64, 0), initial);
+    const visited: number[] = [];
+    let satisfied = false;
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, isSatisfied: () => satisfied,
+      route: async (options) => {
+        const id = aimedAt(f.bot, options.goal);
+        visited.push(id);
+        assert.equal(options.stopSignal?.aborted, false, "dry fallback never inherits an aborted controller");
+        if (id === 8) {
+          f.world.setCell(new Vec3(30, 64, 0), "water");
+          assert.equal(options.stopSignal?.aborted, true, "post-expiry watcher stops newly observed water");
+          const reason = String(options.stopSignal?.reason);
+          f.bot.entities[8]!.position.x += 0.5;
+          return { status: "stopped", reason, elapsedMs: 0 };
+        }
+        await f.clock.advance(serverPacedWallMs(60));
+        assert.equal(options.stopSignal?.aborted, false, "stationary dry fallback remains eligible");
+        return walkingRoute(f.bot)(options);
+      },
+      engage: async () => { satisfied = true; return { kind: "defeated" }; },
+    }));
+    assert.equal(result.status, "satisfied");
+    assert.deepEqual(visited, initial === "formerly wet" ? [7] : [8, 9]);
+    assert.equal(allowance.reason().match(/Water pursuit made/g)?.length, 1);
+    assert.equal(allowance.reason().match(/the target was last observed/g)?.length, 1);
+    assert.match(allowance.reason(), /ordinary refused approach/);
+  });
+
+  for (const exit of ["callback", "throw"] as const) test(`${rate} tps: route charging pauses on ${exit} exit`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    const added = listenersAddedSince(f.bot);
+    const failure = new Error("route cleanup failed");
+    let satisfied = false;
+    const pending = hunt(f.bot, request({ waterPursuit: allowance, reconsiderApproach: true, isSatisfied: () => satisfied,
+      route: async (options) => {
+        await f.clock.advance(2 * f.packetMs);
+        if (exit === "throw") throw failure;
+        return walkingRoute(f.bot)(options);
+      },
+      engage: async () => {
+        await f.clock.advance(serverPacedWallMs(60) + 4 * f.packetMs);
+        assert.equal(allowance.exhausted(), false, "the process never charges the whole engage callback");
+        satisfied = true;
+        return { kind: "defeated" };
+      },
+    }));
+    if (exit === "throw") await assert.rejects(pending, (error) => error === failure);
+    else assert.equal((await pending).status, "satisfied");
+    await f.clock.advance(serverPacedWallMs(60) + 4 * f.packetMs);
+    assert.equal(allowance.exhausted(), false, "a joined or thrown route cannot leave its water charge active");
+    for (const event of ["physicsTick", "entityMoved"]) assert.equal(added(event), 0);
+  });
+
+  for (const race of ["expiry", "wet fallback"] as const) test(`${rate} tps: request abort wins ${race} even if the route returns normally`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    if (race === "wet fallback") {
+      using _leg = allowance.start(7, "route");
+      await f.clock.advance(4 * f.packetMs);
+    }
+    const cancelled = new Error("request cancelled");
+    let satisfied = false;
+    await assert.rejects(hunt(f.bot, request({ waterPursuit: allowance, signal: f.lifetime.signal, isSatisfied: () => satisfied,
+      route: async () => {
+        if (race === "expiry") await f.clock.advance(4 * f.packetMs);
+        else f.world.setCell(new Vec3(30, 64, 0), "water");
+        satisfied = true;
+        f.lifetime.abort(cancelled);
+        return { status: "stopped", reason: "local stop joined", elapsedMs: 0 };
+      },
+    })), (error) => error === cancelled);
+  });
+
 }
 
 for (const presence of ["loaded", "gone", "invalid"] as const) {
@@ -393,42 +636,47 @@ test("a target that keeps its distance ends the pursuit instead of walking forev
 });
 
 test("an approach switches to a substantially closer quarry on its bounded reconsideration tick", async () => {
-  const { bot, clock } = fakeBot([
-    { id: 7, at: new Vec3(20, 64, 0) },
-    { id: 8, at: new Vec3(30, 64, 0) },
-  ]);
-  const changes: { id: number; reason: string }[] = [];
-  let killed = false;
+  for (const rate of [null, 20, 10]) {
+    const f = waterFixture(rate ?? 20);
+    const { bot, clock } = f;
+    using _timers = clock.install();
+    using allowance = rate === null ? undefined : f.create();
+    f.entities.remove(9);
+    const changes: { id: number; reason: string }[] = [];
+    let killed = false;
 
-  const result = await hunt(
-    bot,
-    request({
-      reconsiderApproach: true,
-      isSatisfied: () => killed,
-      onTargetChanged: ({ selected, reason }) => changes.push({ id: selected.id, reason }),
-      route: async (options) => {
-        const id = aimedAt(bot, options.goal);
-        if (id === 7) {
-          bot.entities[8]!.position.set(6, 64, 0);
-          await clock.advance(1_000);
-          assert.equal(options.stopSignal?.aborted, true);
-          return { status: "stopped", reason: String(options.stopSignal?.reason), elapsedMs: 1 };
-        }
-        return walkingRoute(bot)(options);
-      },
-      engage: async (id) => {
-        assert.equal(id, 8);
-        killed = true;
-        return { kind: "defeated" };
-      },
-    }),
-  );
+    const result = await hunt(
+      bot,
+      request({
+        reconsiderApproach: true,
+        ...(allowance && { waterPursuit: allowance }),
+        isSatisfied: () => killed,
+        onTargetChanged: ({ selected, reason }) => changes.push({ id: selected.id, reason }),
+        route: async (options) => {
+          const id = aimedAt(bot, options.goal);
+          if (id === 7) {
+            bot.entities[8]!.position.set(6, 64, 0);
+            await clock.advance(1_000);
+            assert.equal(options.stopSignal?.aborted, true);
+            assert.equal(allowance?.exhausted() ?? false, false);
+            return { status: "stopped", reason: String(options.stopSignal?.reason), elapsedMs: 1 };
+          }
+          return walkingRoute(bot)(options);
+        },
+        engage: async (id) => {
+          assert.equal(id, 8);
+          killed = true;
+          return { kind: "defeated" };
+        },
+      }),
+    );
 
-  assert.equal(result.status, "satisfied");
-  assert.deepEqual(changes, [
-    { id: 7, reason: "Initial target selection." },
-    { id: 8, reason: "closer target during approach" },
-  ]);
+    assert.equal(result.status, "satisfied");
+    assert.deepEqual(changes, [
+      { id: 7, reason: "Initial target selection." },
+      { id: 8, reason: "closer target during approach" },
+    ]);
+  }
 });
 
 test("reconsideration sees a closer alternative through one retained approach stop", async () => {
@@ -562,32 +810,19 @@ test("small distance improvements do not thrash an active approach", async () =>
 });
 
 test("one failed approach stops penalizing nearby quarry after it materially moves", async () => {
-  const { bot } = fakeBot([
-    { id: 7, at: new Vec3(5, 64, 0) },
-    { id: 8, at: new Vec3(40, 64, 0) },
-  ]);
-  const engaged: number[] = [];
-  let killed = false;
-
-  const result = await hunt(
-    bot,
-    request({
-      contactRange: 12,
-      isSatisfied: () => killed,
-      engage: async (id) => {
-        engaged.push(id);
-        if (engaged.length === 1) {
-          bot.entities[id]!.position.translate(5, 0, 0);
-          return { kind: "unreachable", reason: "target teleported onto the canopy" };
-        }
-        killed = true;
-        return { kind: "defeated" };
-      },
-    }),
-  );
-
-  assert.equal(result.status, "satisfied");
-  assert.deepEqual(engaged, [7, 7]);
+  for (const withWater of [false, true]) for (const distance of [3, 4]) {
+    const f = waterFixture(20);
+    using _timers = f.clock.install();
+    using allowance = withWater ? f.create() : undefined;
+    f.entities.remove(9);
+    const targeting = new HuntTargeting(f.bot, request({ reconsiderApproach: true,
+      ...(allowance && { waterPursuit: allowance }),
+    }));
+    targeting.stop(targeting.scan()[0]!, "target teleported onto the canopy");
+    f.bot.entities[7]!.position.x += distance;
+    assert.equal(targeting.scan()[0]?.id, distance === 4 ? 7 : 8,
+      "only a material four-block move clears the stopped-approach rank");
+  }
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T4: the 30 s after which a stopped approach is forgotten counts monotonic time.
@@ -606,5 +841,47 @@ for (const row of [
     targeting.scan();
     targeting.stop({ id: 7, position: { x: 5, y: 64, z: 0 }, distance: 5 }, "second approach failed");
     assert.equal(targeting.scan().length, row.remaining);
+  });
+}
+
+test("a hunt whose engagements all answer at once takes turns", async () => {
+  // Ids away from the bot's own entity id, which a scan leaves out.
+  const { bot } = fakeBot(Array.from({ length: 40 }, (_, index) => ({ id: 1_000 + index, at: new Vec3(2, 64, 0) })));
+  const yields = countedTurnYield();
+  let engagements = 0;
+  const result = await hunt(bot, request({
+    turnYield: yields.options,
+    engage: async () => {
+      engagements += 1;
+      return { kind: "defeated" };
+    },
+  }));
+  assert.equal(result.status, "no_targets");
+  assert.equal(engagements, 40);
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+for (const during of ["cancel", "quantity met"] as const) {
+  test(`a ${during} landing during a hunt's turn ends it before the next engagement`, async () => {
+    const { bot } = fakeBot([{ id: 1, at: new Vec3(2, 64, 0) }]);
+    const cancel = new AbortController();
+    let met = false;
+    let engagements = 0;
+    const turn = async () => {
+      if (during === "cancel") cancel.abort(new Error("cancelled during the turn"));
+      else met = true;
+    };
+    const ended = hunt(bot, request({
+      signal: cancel.signal,
+      isSatisfied: () => met,
+      turnYield: { budgetMs: 0, turn },
+      engage: async () => {
+        engagements += 1;
+        return { kind: "defeated" };
+      },
+    }));
+    if (during === "cancel") await assert.rejects(ended, /cancelled during the turn/);
+    else assert.equal((await ended).status, "satisfied");
+    assert.equal(engagements, 0);
   });
 }

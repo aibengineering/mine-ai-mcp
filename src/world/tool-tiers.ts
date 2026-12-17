@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { z } from "zod";
+import { EQUIPMENT_SLOTS } from "./equipment-slots.js";
 import { familyIndexOf, familyMembers, type FamilyIndex, type ItemFamily, type RankedItem } from "./item-families.js";
 
 /** The families the snapshot keeps one best item of (the vocabulary is the family map's keys; `satisfies` checks it). */
@@ -108,7 +109,7 @@ export function snapshotTools(bot: Bot): ToolSnapshot {
   // during equip/moveSlotItem. It is still carried throughout that transfer.
   const selected = bot.inventory?.selectedItem;
   if (selected && !items.includes(selected)) items.push(selected);
-  for (const slot of [5, 6, 7, 8, 45]) {
+  for (const slot of Object.values(EQUIPMENT_SLOTS)) {
     const item = bot.inventory?.slots?.[slot];
     if (item && !items.some((entry) => entry.slot === slot)) items.push(item);
   }

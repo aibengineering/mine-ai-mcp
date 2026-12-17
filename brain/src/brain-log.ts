@@ -4,11 +4,17 @@ import type { Activity } from "./activities.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
 import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
-import type { MessageType, Place, Route } from "./mind.ts";
+import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { RelationEvent, TradeEvent } from "./relations/types.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
+import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
+import type { StepCaves } from "./cave-evidence.ts";
+import type { Boldness } from "./persona.ts";
+import type { LightOutcome } from "./skills.ts";
+import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -62,15 +68,18 @@ export interface StackEntry {
 }
 
 export type BrainEvent =
+  | CombatStanceEntry
   | ({ readonly kind: "model" } & ModelCall)
-  | { readonly kind: "situation"; readonly event: "raised" | "decided" | "ended" | "skipped"; readonly situation: SituationKind; readonly text: string; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
+  | { readonly kind: "situation"; readonly event: "raised" | "requested" | "decided" | "refused" | "ended" | "skipped" | "dropped"; readonly situation: SituationKind; readonly text: string; readonly eventId?: string; readonly caution?: SituationCaution; readonly offeredForms?: readonly string[]; readonly home?: SituationView["home"]; readonly noGround?: string; readonly choiceForm?: string | null; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
   | {
     readonly kind: "objective";
-    /** taken: on top now; queued: after the current one; own: from its own goal; finished: done or failed. */
+    /** taken: on top now; queued: after the current one; own: from its own goal; finished: the objective ended. */
     readonly event: "taken" | "queued" | "own" | "finished";
     readonly text: string;
     readonly requester: string | null;
-    readonly outcome?: "done" | "failed";
+    readonly outcome?: "done" | "failed" | "partly";
+    readonly ended?: ObjectiveEnd;
+    readonly made?: FinishedMade | null;
     readonly detail?: string;
     /** For an order taken during a trade (spec 2026-11-08-trading-p2-fixes D3b): the trade's id, or `came to nothing` when the line's propose or accept was refused. */
     readonly duringTrade?: string;
@@ -82,6 +91,7 @@ export type BrainEvent =
     /** For its own objectives: the two activities drawn, and the chances of the likeliest five. */
     readonly drawn?: readonly Activity[];
     readonly chances?: readonly ActivityChance[];
+    readonly caring?: readonly { readonly kind: import("./caring.ts").CaringKind; readonly weighted: number; readonly shown: boolean; readonly item?: string }[];
   }
   | {
     readonly kind: "step";
@@ -95,10 +105,13 @@ export type BrainEvent =
     /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
     readonly goesOn?: string;
     readonly ms: number;
+    readonly caves?: StepCaves;
+    /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */
+    readonly light?: LightOutcome;
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
     /** How its time divided between activities: its walking is travelling, a phase another activity (spec 2026-10-04). */
-    readonly times?: readonly { readonly activity: Activity; readonly ms: number }[];
+    readonly times?: readonly { readonly activity: Activity; readonly ms: number; readonly purpose?: Activity }[];
     /** What the step's objective was for (spec 2026-10-09-activity-draw); null when none. */
     readonly purpose?: Activity | null;
   }
@@ -153,17 +166,21 @@ export type BrainEvent =
   | TradeEvent
   | RelationEvent
   /** What it is doing now: the stack (top last), the step running, if any. */
-  | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null }
+  | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }
   /** Written once when the brain starts: who the character is (the monitor's character card; the session starts here). */
   | {
     readonly kind: "persona";
     readonly name: string;
+    readonly boldness?: Boldness;
     readonly stance: string;
     readonly goal: string | null;
     readonly preferences: Readonly<Record<"loves" | "likes" | "dislikes" | "hates", Activity>> | null;
     /** Whose word may make it give away most of what it carries, release an area or give up its house (`*`: anybody's). */
     readonly trusted: readonly string[];
   };
+
+/** The situation variant of `BrainEvent`, named for the situation host's journal fields. */
+export type SituationLogEvent = Extract<BrainEvent, { readonly kind: "situation" }>;
 
 export class BrainLog {
   private seq = 0;

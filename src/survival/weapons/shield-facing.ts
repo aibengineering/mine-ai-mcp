@@ -162,7 +162,6 @@ export function observeProjectileDefence(bot: Bot, movementAllowance = 0, now = 
   const directions = [...forecasts.map(({ contact }) => contact),
     ...windupForecasts.map(({ entity }) => entity.position)];
   const heading = held?.heading ?? shieldCoverage(bot.entity.position, directions).heading;
-  const look = new Vec3(-Math.sin(bot.entity.yaw), 0, -Math.cos(bot.entity.yaw));
   const unitDirections = directions.map((position) => {
     const direction = position.minus(bot.entity.position);
     direction.y = 0;
@@ -170,6 +169,11 @@ export function observeProjectileDefence(bot: Bot, movementAllowance = 0, now = 
   });
   if (held) unitDirections.unshift(held.heading);
   const covered = (aim: Vec3) => unitDirections.filter((direction) => aim.dot(direction) >= GUARD_COSINE).length;
+  const coverage = covered(heading);
+  const coversHeading = (yaw: number): boolean => {
+    const look = new Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
+    return look.dot(unitDirections[0]!) >= GUARD_COSINE && covered(look) >= coverage;
+  };
   return {
     projectiles: forecasts,
     windingUp: windupForecasts.map(({ entity }) => entity),
@@ -178,10 +182,11 @@ export function observeProjectileDefence(bot: Bot, movementAllowance = 0, now = 
     holdRemainingTicks: held ? Math.max(0, held.totalTicks - pace.creditedSince(held.mark, now)) : 0,
     timingUncertain: timingUncertain || windupForecasts.some(({ entity }) => earliestBowRelease(bot, entity, now).uncertain),
     facing: bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0).plus(heading),
-    coversAll: covered(heading) === unitDirections.length,
+    coversAll: coverage === unitDirections.length,
     // Opposing shooters cannot all fit. Once the urgent shot and the best
     // available coverage are faced, do not repeatedly stop the approach.
-    aligned: look.dot(unitDirections[0]!) >= GUARD_COSINE && covered(look) >= covered(heading),
+    aligned: coversHeading(bot.entity.yaw),
+    coversHeading,
     imminent: hits.length > 0 || held !== undefined,
   };
 }

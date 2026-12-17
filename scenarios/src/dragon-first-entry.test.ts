@@ -1,25 +1,28 @@
 /** First-entry waits preserve server time, cancellation and cleanup at both game rates. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { getEventListeners } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import test from "node:test";
-import { scenarioDefinitionSchema } from "mine-labs";
 import { z } from "zod";
+import { Vec3 } from "vec3";
 import { defineAction } from "../../src/actions/action.ts";
 import { outcomes as collectionOutcomes } from "../../src/actions/collect-block/contract.ts";
 import { endCombatActionResult, interruptedEndCombatResult } from "../../src/actions/end-combat-result.ts";
 import { BodyAbort } from "../../src/session/abort.ts";
-import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, NEW_LIFE_SETTLE_MS } from "../../src/test-support/fake-bot/index.ts";
+import { ActionRunner } from "../../src/session/action-runner.ts";
+import { createFakeBot, itemOf, NEW_LIFE_SETTLE_MS } from "../../src/test-support/fake-bot/index.ts";
 import { watch } from "../../src/test-support/pending.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { ServerPacedExpired } from "../../src/world/server-paced.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../tests/minecraft/drivers/server-ticks.ts";
+import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
+import type { ScenarioContext } from "../../tests/minecraft/scenario.ts";
 import { run as runBow } from "./dragon-bow.ts";
 import * as driver from "./dragon-first-entry.ts";
 import { run as runDragon } from "./ender-dragon.ts";
 import type { Runtime } from "./runtime.ts";
-import type { MineAiScenario } from "./scenario-client.ts";
+import { endTrial, trial, isolatedDriverTest as isolatedTest, isolatedDriverCases as isolatedCases } from "./end-driver-fixtures.test.ts";
 
 const action = defineAction({
   name: "first_entry_test", description: "Wait for cancellation", execution: { kind: "information" },
@@ -27,9 +30,185 @@ const action = defineAction({
   parse: () => ({}), formatResult: () => "done", execute: async () => ({ status: "succeeded" as const }),
 });
 
+for (const floor of [63, 62, 61, 48]) test(`staging observes support at y${floor} without spending a block`, async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null,
+    position: { x: 12.5, y: floor + 1, z: 0.5 }, cells: { [`12,${floor},0`]: "end_stone" } });
+  const calls: { name: string; input: unknown }[] = [];
+  const call: ScenarioContext["call"] = async (name, input) => {
+    calls.push({ name, input });
+    return { action: name, durationMs: 0, result: { status: "succeeded" }, summary: "done" };
+  };
+  try {
+    await driver.returnToStaging(call, new Vec3(12, 64, 0), h.bot);
+    assert.deepEqual(calls, [{ name: "navigate", input: { x: 12, y: floor + 1, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+for (const [label, cells] of Object.entries<Record<string, string>>({
+  unloaded: {}, unknown: { "12,63,0": "void" }, absent: {}, magma: { "12,63,0": "magma_block" },
+  slab: { "12,63,0": "stone_slab" }, stairs: { "12,63,0": "stone_stairs" },
+  water: { "12,63,0": "water" }, head: { "12,63,0": "end_stone", "12,65,0": "stone" },
+  feet: { "12,63,0": "end_stone", "12,64,0": "magma_block" },
+})) test(`staging refuses ${label} with zero navigation`, async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 }, cells,
+    ...(label === "unloaded" ? { loadedColumns: [] } : {}) });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+/** A staging fixture whose original feet cell (y 64) and the cells around it are `cells`. */
+function stagingBot(cells: Record<string, string | { name: string; properties: Record<string, string | boolean> }>) {
+  return createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 }, cells });
+}
+
+/** The navigate calls `returnToStaging` makes from `staging`; a refusal rejects. */
+async function stagingCalls(bot: Parameters<typeof driver.returnToStaging>[2], staging: Vec3) {
+  const calls: { name: string; input: unknown }[] = [];
+  await driver.returnToStaging(async (name, input) => { calls.push({ name, input }); }, staging, bot);
+  return calls;
+}
+
+// A raised column: the original feet cell holds full dry cubes, and staging stands on the top one.
+const RAISED_ORIGINS = [{ x: 12, z: 0 }, { x: -37, z: 21 }] as const;
+for (const { x, z } of RAISED_ORIGINS) for (const material of ["stone", "granite", "end_stone"]) for (const count of [1, 2]) {
+  test(`staging stands on ${count} raised ${material} cube(s) at ${x},${z} with one navigation`, async () => {
+    const cells = Object.fromEntries(Array.from({ length: count }, (_, i) => [`${x},${64 + i},${z}`, material]));
+    const h = stagingBot(cells);
+    try {
+      assert.deepEqual(await stagingCalls(h.bot, new Vec3(x, 64, z)),
+        [{ name: "navigate", input: { x, y: 64 + count, z, range: 1, build: true } }]);
+    } finally { h.server.stop(); }
+  });
+}
+
+test("staging stands at the highest raised footing whose feet and head fit in the column", async () => {
+  const cells = Object.fromEntries(Array.from({ length: 190 }, (_, i) => [`12,${64 + i},0`, "stone"]));
+  const h = stagingBot(cells);
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 254, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+test("staging refuses a raised column one footing higher than the column allows, with zero navigation", async () => {
+  const cells = Object.fromEntries(Array.from({ length: 191 }, (_, i) => [`12,${64 + i},0`, "stone"]));
+  const h = stagingBot(cells);
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+// A raised column where the first clear cell above the stack is the candidate: a clear cell above it is not a footing.
+test("staging stands on the first clear cell above the stack, not a platform further up", async () => {
+  const h = stagingBot({ "12,64,0": "stone", "12,67,0": "stone" });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 65, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+// A roof slab (bottom half) over the head blocks the raised footing: a partial overhead cell is not clearance.
+test("raised staging refuses a bottom-slab roof over the head, with zero navigation", async () => {
+  const h = stagingBot({ "12,64,0": "stone", "12,66,0": { name: "stone_slab", properties: { type: "bottom", waterlogged: false } } });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+// A bottom slab as the floor is partial support, not a full cube: refused with zero navigation.
+test("staging refuses a bottom slab below the original feet, with zero navigation", async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 },
+    cells: { "12,63,0": { name: "stone_slab", properties: { type: "bottom", waterlogged: false } } } });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+test("staging accepts a dry top slab below the original feet", async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 },
+    cells: { "12,63,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } } });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 64, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+// The floor of a dimension below y 0: the scan stops at the dimension's own minimum (-64 in the overworld), so a column with no footing refuses.
+test("staging refuses a negative-height column with no footing down to its minimum, with zero navigation", async () => {
+  const h = createFakeBot({ dimension: "overworld", groundY: null, position: { x: 12.5, y: -60, z: 0.5 }, cells: {} });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, -60, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+test("staging stands on a raised cube in a negative-height column", async () => {
+  const h = createFakeBot({ dimension: "overworld", groundY: null, position: { x: 12.5, y: -60, z: 0.5 },
+    cells: { "12,-60,0": "stone", "12,-59,0": "stone" } });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, -60, 0)),
+      [{ name: "navigate", input: { x: 12, y: -58, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+for (const [label, cells] of Object.entries<Record<string, string | { name: string; properties: Record<string, string | boolean> }>>({
+  "partial base": { "12,64,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } },
+  "partial added cube": { "12,64,0": "stone", "12,65,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } },
+  "blocked head": { "12,64,0": "stone", "12,66,0": "stone" },
+  "thin head": { "12,64,0": "stone", "12,66,0": "white_carpet" },
+  "unknown cell above": { "12,64,0": "stone", "12,65,0": "void" },
+  "hazard above": { "12,64,0": "stone", "12,65,0": "magma_block" },
+  "water above": { "12,64,0": "stone", "12,65,0": "water" },
+})) test(`raised staging refuses ${label} with zero navigation`, async () => {
+  const h = stagingBot(cells);
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+for (const rate of [20, 10]) for (const caller of ["first-entry", "fixture"] as const) {
+  test(`${caller} executes the shared staging seam at ${rate} tps`, async () => {
+    await using coverage = await mkdtempDisposable("/dev/shm/staging-seam-");
+    const file = caller === "first-entry" ? "scenarios/src/dragon-first-entry.test.ts" :
+      "tests/minecraft/drivers/supported-staging.test.ts";
+    const name = caller === "first-entry" ? `first-entry guards crystal admission after revisit staging at ${rate} tps` :
+      `the physical driver reaches a settled next crystal action after normal on the real runtime at ${rate} tps`;
+    const child = spawnSync(process.execPath, ["test", "--timeout", "30000", "--coverage", "--coverage-reporter=lcov",
+      "--coverage-dir", coverage.path, file, "--test-name-pattern", `^${name}$`], {
+      encoding: "utf8", env: { ...process.env, FIRST_ENTRY_CANCEL_CHILD: "1" },
+      timeout: 30_000, // limit: all four coverage children took 3.29 s on 2026-12-02; standard Bun hang bound.
+    });
+    assert.equal(child.error, undefined);
+    assert.equal(child.status, 0, child.stderr);
+    const source = readFileSync(new URL("./dragon-first-entry.ts", import.meta.url), "utf8");
+    const line = source.split("\n").findIndex(text => text.startsWith("export async function returnToStaging(")) + 1;
+    assert.ok(line > 0, "the original staging seam body must exist");
+    const records = readFileSync(`${coverage.path}/lcov.info`, "utf8").split("end_of_record");
+    const record = records.find(text => text.includes("SF:scenarios/src/dragon-first-entry.ts\n"));
+    assert.ok(record, "the child must report coverage for the staging seam");
+    const hit = new RegExp(`^DA:${line},(\\d+)$`, "mu").exec(record);
+    assert.ok(hit && Number(hit[1]) > 0, `${caller} did not execute returnToStaging`);
+  });
+}
+
 /** An action blocked on its caller's signal, without any game answers invented by the runtime stub. */
 function waitingRuntime() {
-  const runtime: Pick<Runtime, "run"> = { run: async (_action, _input, signal) => {
+  let activeAction: { action: string } | null = null;
+  const runtime: Pick<Runtime, "run"> & { status: () => { owner: string; activeAction: { action: string } | null } } = {
+    status: () => ({ owner: "foreground", activeAction }), run: async (_action, _input, signal) => {
+    activeAction = { action: _action.name };
     assert.ok(signal);
     signal.throwIfAborted();
     return new Promise<never>((_resolve, reject) => {
@@ -39,25 +218,91 @@ function waitingRuntime() {
   return runtime;
 }
 
-/** World age, entity removal and health packets use the shared fake's measured contracts. */
-function trial(rate = 20, timePacketYet = true, dimension = "overworld") {
-  const clock = createFakeClock({ mode: "mocked" });
-  const harness = createFakeBot({ clock, dimension, server: { startAge: 1_000, ticksPerSecond: rate, timePacketYet } });
-  const added = listenersAddedSince(harness.bot);
-  const clientAdded = listenersAddedSince(harness.bot._client);
-  return { ...harness, assertClean: async (signal: AbortSignal) => {
-    for (const event of harness.bot.eventNames()) assert.equal(added(String(event)), 0, String(event));
-    for (const event of harness.bot._client.eventNames()) assert.equal(clientAdded(String(event)), 0, String(event));
-    assert.equal(getEventListeners(signal, "abort").length, 0);
-    assert.equal(clock.pendingTimers(), 0);
-    assert.equal(clock.pendingGlobalTimers(), 0);
-    await clock.advance(550_000, 1_000);
-    assert.equal(clock.pendingTimers(), 0);
-    assert.equal(clock.pendingGlobalTimers(), 0);
-  } };
-}
-
 for (const rate of [20, 10]) {
+  test(`a reflex's native dig cannot count as suspended preparation at ${rate} tps`, async () => {
+    const h = trial(rate, true, "overworld", true);
+    const { bot, clock, assertClean } = h;
+    using _timers = clock.install();
+    const runner = new ActionRunner();
+    const controller = new AbortController();
+    const reasons: string[] = [];
+    const progress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+    const started = Promise.withResolvers<void>();
+    let attemptSignal: AbortSignal | undefined;
+    const preparation = { ...action, name: "prepare_dragon_perch", execution: { kind: "task" as const },
+      execute: async (_input: {}, context: { signal?: AbortSignal }) => {
+        attemptSignal = context.signal;
+        started.resolve();
+        return await new Promise<never>((_resolve, reject) => context.signal!.addEventListener("abort", () => reject(context.signal!.reason), { once: true }));
+      } };
+    const pending = driver.runActionWithin(runner, preparation, {}, bot, controller.signal, progress);
+    const state = watch(pending);
+    await started.promise;
+    const released = Promise.withResolvers<void>();
+    const dug = Promise.withResolvers<void>();
+    const cell = new Vec3(1, 63, 0);
+    h.world.setCell(cell, "dirt");
+    const claim = runner.claim("fire_reflex", "escape fire", async signal => {
+      await bot.dig(bot.blockAt(cell)!, "ignore");
+      dug.resolve();
+      await released.promise;
+      assert.equal(signal.aborted, false, "progress accounting must not interrupt the reflex");
+      return { value: null, continuation: { kind: "return" as const, reason: null } };
+    });
+    assert.equal(claim.kind, "claimed");
+    if (claim.kind !== "claimed") throw new Error("reflex was not admitted");
+    try {
+      await clock.settle(dug.promise, 8_000);
+      assert.equal(attemptSignal?.aborted, true);
+      assert.equal(state.over, false, "the caller still waits for the reflex verdict");
+      assert.equal(reasons.filter(reason => reason === "prepared").length, 0);
+    } finally {
+      released.resolve();
+      await claim.outcome;
+      await pending;
+      progress[Symbol.dispose]();
+    }
+    // The released body can start a fresh preparation and credit this same cell.
+    const nextProgress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+    const next = driver.runActionWithin(runner, preparation, {}, bot, controller.signal, nextProgress);
+    await clock.advance(0);
+    h.world.setCell(cell, "dirt");
+    await clock.settle(bot.dig(bot.blockAt(cell)!, "ignore"), 8_000);
+    assert.equal(reasons.filter(reason => reason === "prepared").length, 1);
+    controller.abort(new Error("done"));
+    await next;
+    nextProgress[Symbol.dispose]();
+    await assertClean(controller.signal);
+  });
+
+  test(`bounded fight requests declare observation only while active at ${rate} tps`, async () => {
+    for (const name of ["prepare_dragon_perch", "attack_dragon_perch", "navigate"]) {
+      const h = trial(rate, true, "overworld", true);
+      const { bot, clock, assertClean } = h;
+      using _timers = clock.install();
+      const controller = new AbortController();
+      const reasons: string[] = [];
+      const progress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+      const pending = driver.runActionWithin(waitingRuntime(), { ...action, name }, {}, bot, controller.signal, progress);
+      const rejected = assert.rejects(pending, /stop request/u);
+      await clock.advance(20_000 / rate);
+      assert.deepEqual(reasons, name === "navigate" ? [] : ["observing"], "a pending admitted fight observes server time");
+      const cell = new Vec3(1, 63, 0);
+      h.world.setCell(cell, "dirt");
+      await clock.settle(bot.dig(bot.blockAt(cell)!, "ignore"), 8_000);
+      assert.equal(reasons.filter(reason => reason === "prepared").length, name === "prepare_dragon_perch" ? 1 : 0,
+        "only preparation activates confirmed-work evidence");
+      controller.abort(new Error("stop request"));
+      await clock.advance(0);
+      await rejected;
+      const declared = reasons.length;
+      await clock.advance(40_000 / rate);
+      assert.equal(reasons.length, declared, "abort ends observation before another packet");
+      progress[Symbol.dispose]();
+      await assertClean(controller.signal);
+    }
+  });
+
   test(`action budget aborts only after the +3620 packet at ${rate} tps`, async () => {
     const { bot, clock, assertClean } = trial(rate);
     using _timers = clock.install();
@@ -82,6 +327,50 @@ for (const rate of [20, 10]) {
     await rejected;
     assert.equal(clock.now(), packetMs + 50);
     await assertClean(controller.signal);
+  });
+
+  test(`fight progress ends with its receipt, exception or original budget at ${rate} tps`, async () => {
+    for (const exit of ["completed", "rejected", "ticks", "stopped", "plain-completed", "plain-rejected"]) {
+      const { bot, clock, server, assertClean } = trial(rate);
+      using _timers = clock.install();
+      const controller = new AbortController();
+      const reasons: string[] = [];
+      const progress = exit.startsWith("plain-") ? undefined : declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+      const receipt = Promise.withResolvers<void>();
+      const reason = new Error("request rejected");
+      const runtime: Pick<Runtime, "run"> = exit === "ticks" || exit === "stopped" ? waitingRuntime() : { run: async (definition, input, signal) => {
+        await receipt.promise;
+        if (!definition.execute) throw new Error("test action must be one-shot");
+        return { action: definition.name, durationMs: 0, result: await definition.execute(definition.parse(input), { signal }) };
+      } };
+      const requested = progress ? { ...action, name: "prepare_dragon_perch" } : action;
+      const pending = driver.runActionWithin(runtime, requested, {}, bot, controller.signal, progress);
+      const settled = exit.endsWith("rejected") ? assert.rejects(pending, error => error === reason)
+        : exit === "ticks" || exit === "stopped" ? assert.rejects(pending, error => error instanceof ServerPacedExpired)
+          : pending.then(output => assert.equal(output.result.status, "succeeded"));
+      await clock.advance(20_000 / rate);
+      assert.deepEqual(reasons, progress ? ["observing"] : []);
+      // The budget samples age on its existing 50ms look, after the packet callback.
+      await clock.advance(50);
+      if (exit === "ticks") await clock.advance(3_600_000 / rate + 50);
+      else if (exit === "stopped") { server.stop(); await clock.advance(180_000); }
+      else if (exit.endsWith("rejected")) receipt.reject(reason);
+      else receipt.resolve();
+      await clock.settle(settled, 0);
+      const declared = reasons.length;
+      server.resume();
+      await clock.advance(40_000 / rate);
+      assert.equal(reasons.length, declared, "neither a receipt nor an expired request observes later packets");
+      // The same observer can admit the next action without inheriting the old window.
+      const next = driver.runActionWithin(waitingRuntime(), { ...action, name: "attack_dragon_perch" }, {}, bot, controller.signal, progress);
+      const cancelled = assert.rejects(next, /next request/u);
+      await clock.advance(20_000 / rate);
+      assert.equal(reasons.length, declared + (progress ? 1 : 0));
+      controller.abort(new Error("next request"));
+      await clock.settle(cancelled, 0);
+      progress?.[Symbol.dispose]();
+      await assertClean(controller.signal);
+    }
   });
 
   test(`dragon removal at +220 ticks beats the removal budget at ${rate} tps`, async () => {
@@ -200,24 +489,6 @@ test("already removed dragon and settled death need no interval", async () => {
   await assertClean(controller.signal);
 });
 
-for (const fails of [false, true]) {
-  test(`action ${fails ? "failure" : "completion"} releases its unused budget`, async () => {
-    const { bot, clock, assertClean } = trial();
-    using _timers = clock.install();
-    const controller = new AbortController();
-    const reason = new Error("runtime rejected");
-    const runtime: Pick<Runtime, "run"> = { run: async (definition, input, signal) => {
-      if (fails) throw reason;
-      if (!definition.execute) throw new Error("test action must be one-shot");
-      return { action: definition.name, durationMs: 0, result: await definition.execute(definition.parse(input), { signal }) };
-    } };
-    const pending = driver.runActionWithin(runtime, action, {}, bot, controller.signal);
-    if (fails) await assert.rejects(pending, error => error === reason);
-    else assert.equal((await pending).result.status, "succeeded");
-    await assertClean(controller.signal);
-  });
-}
-
 // Defensive case outside measured game behaviour: Mineflayer's `time.age` is null until the first time packet and never goes
 // back to null, so no game answer loses the age mid-wait. The detail must still not be a difference with a missing age.
 // The cause is rate-independent, so one rate.
@@ -263,33 +534,12 @@ const driverCases = [
 
 /** Keep Bun's module replacements out of the rest of the suite. */
 function isolatedDriverTest(name: string, exercise: () => Promise<void>): void {
-  test(name, async () => {
-    if (process.env.FIRST_ENTRY_CANCEL_CHILD === "1") return await exercise();
-    const result = spawnSync(process.execPath, ["test", "--timeout", "30000", import.meta.filename,
-      "--test-name-pattern", `^${name}$`], {
-      encoding: "utf8", env: { ...process.env, FIRST_ENTRY_CANCEL_CHILD: "1" },
-      timeout: 30_000, // limit: all five child groups took 4.87 s together on 2026-11-20; standard Bun hang bound.
-    });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stderr);
-  });
+  isolatedTest(import.meta.filename, name, exercise);
 }
 
 /** Keep the case name and original failure while sharing child startup across fake clocks. */
 function isolatedDriverCases<Case>(name: string, cases: readonly Case[], exercise: (sample: Case) => Promise<void>): void {
-  isolatedDriverTest(name, async () => {
-    const previousArtifacts = process.env.MINE_LABS_ARTIFACTS_DIR;
-    for (const sample of cases) {
-      try {
-        await exercise(sample);
-      } catch (cause) {
-        throw new Error(`${name} ${JSON.stringify(sample)}`, { cause });
-      } finally {
-        if (previousArtifacts === undefined) delete process.env.MINE_LABS_ARTIFACTS_DIR;
-        else process.env.MINE_LABS_ARTIFACTS_DIR = previousArtifacts;
-      }
-    }
-  });
+  isolatedCases(import.meta.filename, name, cases, exercise);
 }
 
 isolatedDriverCases("driver admission preserves budgets and cleanup", driverCases, async ({ mode, rate }) => {
@@ -370,42 +620,6 @@ isolatedDriverCases("driver admission preserves budgets and cleanup", driverCase
   await assertClean(controller.signal);
 });
 
-const endActions = ["view_status", "set_survival_policy", "drop_item", "collect_block", "navigate",
-  "destroy_end_crystal", "prepare_dragon_perch", "attack_dragon_perch", "shoot_dragon"];
-
-/** Substitute the runtime's slow action boundary, using the real driver, clock, and entity observations. */
-async function endTrial(rate = 20, dimension = "the_end", source: Promise<void> = Promise.resolve()) {
-  const { mock } = await import("bun:test");
-  const h = trial(rate, true, dimension);
-  const artifacts = await mkdtempDisposable("/dev/shm/end-driver-");
-  const timers = h.clock.install();
-  process.env.MINE_LABS_ARTIFACTS_DIR = artifacts.path;
-  const controller = new AbortController();
-  const progress: string[] = [];
-  let closed = 0;
-  mock.module("./source-identity.ts", () => ({ recordSourceIdentity: () => source }));
-  return { ...h, controller, progress,
-    async [Symbol.asyncDispose]() { timers[Symbol.dispose](); await artifacts.remove(); },
-    spawnTower(x: number) { return h.entities.spawn({ name: "end_crystal", position: { x, y: 70, z: 0 } }); },
-    async assertClosed() { assert.equal(closed, 1); await h.assertClean(controller.signal); },
-    start(run: MineAiScenario, phase: "crystals" | "perch" | "full", respond: (name: string, input: unknown) => unknown,
-      isBusy = () => false) {
-      mock.module("./runtime.ts", () => ({ openRuntime: async () => ({
-        actions: endActions.map(name => ({ ...action, name })), status: () => ({ busy: isBusy() }),
-        run: async ({ name }: typeof action, input: unknown) => ({ action: name, durationMs: 0, ...await respond(name, input) as object }),
-        captureIncident: async () => ({}), flushIncidents: async () => {},
-        [Symbol.asyncDispose]: async () => { closed++; },
-      }) }));
-      return run({ bot: h.bot, signal: controller.signal, log() {}, progress: reason => { progress.push(reason); },
-        scenario: scenarioDefinitionSchema.parse({ players: [{ name: h.bot.username, pos: [0, 70, 0] }],
-          params: { phase, call_gap_ticks: 0 }, goal: { kind: "completion" } }),
-        get navigation(): never { throw new Error("the action boundary owns navigation"); },
-        get pathfinder(): never { throw new Error("the action boundary owns pathfinding"); },
-      });
-    },
-  };
-}
-
 /** Action receipts and server packets are independent evidence. */
 function endReceipt(outcome: string) {
   return { result: { status: "succeeded", combat: { outcome, attacks: 0, healthBefore: null, healthAfter: null, reason: null } } };
@@ -415,6 +629,211 @@ function endReceipt(outcome: string) {
 function firstEntrySetup(name: string) {
   return { result: { status: "succeeded" }, ...(name === "view_status" ? { survivalPolicy: { revision: 1 } } : {}) };
 }
+
+isolatedDriverCases("first-entry forwards scoped progress and closes it on death cancellation or receipts", [20, 10].flatMap(rate =>
+  ["death", "cancel", "refused", "preempted", "dimension"].map(exit => ({ rate, exit }))), async ({ rate, exit }) => {
+  await using h = await endTrial(rate);
+  for (let i = 0; i < 10; i++) h.spawnTower(i * 5);
+  const dragon = h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const admitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let prepares = 0;
+  const pending = h.start(driver.run, "full", async (name, input, signal) => {
+    if (name === "destroy_end_crystal") { h.entities.remove((input as { entity_id: number }).entity_id); return endReceipt("crystal_destroyed"); }
+    if (name !== "prepare_dragon_perch") return firstEntrySetup(name);
+    if (++prepares > 1) return refusedCrystal("end preparation replay");
+    admitted.resolve();
+    if (exit === "refused" || exit === "preempted" || exit === "dimension") {
+      await finish.promise;
+      if (exit === "dimension") return refusedCrystal("left the End");
+      if (exit === "refused") { h.combat.hurtBot(1, dragon.id); return refusedCrystal("preparation damaged"); }
+      return { result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: null },
+        new BodyAbort({ kind: "preempted", by: "recover_footing" }, "footing")) };
+    }
+    return waitingRuntime().run(action, {}, signal);
+  });
+  const outcome = pending.then(result => result.status, error => String(error));
+  await h.clock.settle(admitted.promise, 10_000);
+  await h.clock.advance(20_000 / rate);
+  assert.deepEqual(h.progress, ["observing"]);
+  if (exit === "death") h.combat.setHealth(0);
+  else if (exit === "cancel") h.controller.abort(new Error("cancel active preparation"));
+  else { if (exit === "dimension") h.bot.game.dimension = "overworld"; finish.resolve(); }
+  assert.match(await h.clock.settle(outcome, exit === "death" || exit === "cancel" ? 0 : 9_000), exit === "cancel" ? /cancel active preparation/u : /^failed$/u);
+  await h.clock.advance(40_000 / rate);
+  assert.deepEqual(h.progress, ["observing"]);
+  await h.assertClosed();
+});
+
+const cloudRefusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
+/** Use the action-result seam; no destruction or packet is implied by a refusal. */
+function refusedCrystal(error = cloudRefusal, blockingCloudIds: number[] | null = error === cloudRefusal ? [433] : null) {
+  return { result: { ...endReceipt("stopped").result, status: "failed", error,
+    ...(blockingCloudIds ? { blockingCloudIds } : {}),
+    combat: { ...endReceipt("stopped").result.combat, reason: error } } };
+}
+isolatedDriverCases("structured cloud refusal survives rewording and retries the deferred crystal", [20, 10].flatMap(rate =>
+  ["shared", "first-entry"].map(label => ({ rate, label }))), async ({ rate, label }) => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5)); h.spawnCloud();
+  h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const requests: number[] = [];
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "prepare_dragon_perch") h.controller.abort(new Error("crystals finished"));
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id } = input as { entity_id: number }; requests.push(entity_id);
+    if (requests.length === 1) {
+      return refusedCrystal("The staircase route is blocked; inspect the work area or choose another approach.", [433]);
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => false, "melee");
+  if (label === "first-entry") {
+    // First-entry continues to the perch after clearing, unlike the crystal-only shared driver.
+    await h.clock.settle(assert.rejects(pending, /crystals finished/u), 10_000);
+  } else assert.equal((await h.clock.settle(pending, 10_000)).status, "succeeded");
+  assert.deepEqual(requests, [...towers.map(t => t.id), towers[0]!.id]);
+  await h.assertClosed();
+});
+const revisitCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  [false, true].flatMap(admission => ["death", "cancel", "dimension", ...(label === "first-entry" && !admission ? ["staging", "refill"] : [])]
+    .map(exit => ({ rate, label, exit, admission })))));
+isolatedDriverCases("cloud revisit keeps terminal admission and staging boundaries", revisitCases, async ({ rate, label, exit, admission }) => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5));
+  h.spawnCloud();
+  const requests: number[] = [], completed: number[] = [], stages: number[] = [];
+  let injected = false;
+  const inject = () => {
+    if (injected) return; injected = true;
+    if (exit === "death") h.combat.setHealth(0);
+    if (exit === "cancel") h.controller.abort(new Error("cancel revisit"));
+    if (exit === "dimension") h.bot.game.dimension = "overworld";
+  };
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "navigate") {
+      stages.push(requests.length);
+      if (requests.length === 10) {
+        if (!admission) inject();
+        if (exit === "staging") return { result: { status: "failed", error: "staging rejected" } };
+      }
+    }
+    if (name === "collect_block") return { result: { status: "failed", error: "refill rejected" } };
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id, weapon, approach } = input as { entity_id: number; weapon: string; approach: string };
+    assert.equal(weapon, "melee"); assert.equal(approach, "staircase"); requests.push(entity_id);
+    assert.ok(requests.length <= 11, "terminal revisit must not submit another crystal");
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) {
+      assert.equal(exit, "refill", "terminal revisit must not submit the deferred crystal");
+      return refusedCrystal("[CRYSTAL_STAIRCASE_SHORTFALL] Tower: 70 end_stone blocks still needed; carrying 64.", null);
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); completed.push(entity_id);
+    if (label === "shared" && requests.length === 10 && !admission) inject();
+    return endReceipt("crystal_destroyed");
+  }, () => { if (requests.length === 10 && admission) inject(); return false; }, "melee");
+  if (exit === "cancel") await h.clock.settle(assert.rejects(pending, /cancel revisit/u), 10_000);
+  else {
+    const result = await h.clock.settle(pending, 10_000);
+    assert.equal(result.status, "failed");
+    assert.match(result.detail!, exit === "death" ? /death|died/u : exit === "dimension" ? /left the End/u : new RegExp(`${exit} rejected`, "u"));
+  }
+  assert.deepEqual(requests, [...towers.map(t => t.id), ...(exit === "refill" ? [towers[0]!.id] : [])]);
+  assert.deepEqual(completed, towers.slice(1).map(t => t.id)); assert.equal(towers[0]!.isValid, true);
+  if (label === "first-entry") assert.deepEqual(stages, Array.from({ length: admission && exit !== "dimension" ? 10 : 11 }, (_, i) => i));
+  assert.deepEqual(h.progress, []); await h.assertClosed();
+});
+
+for (const rate of [20, 10]) isolatedDriverTest(`first-entry guards crystal admission after revisit staging at ${rate} tps`, async () => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5)); h.spawnCloud();
+  const requests: number[] = []; let revisitStaged = false;
+  const pending = h.start(driver.run, "crystals", (name, input) => {
+    if (name === "navigate" && requests.length === 10) revisitStaged = true;
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id } = input as { entity_id: number }; requests.push(entity_id);
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) throw new Error("forbidden outside-End crystal submission");
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => { if (revisitStaged) h.bot.game.dimension = "overworld"; return false; }, "melee");
+  const result = await h.clock.settle(pending, 10_000);
+  try {
+    assert.deepEqual(requests, towers.map(t => t.id), "dimension loss after revisit staging must prevent crystal submission");
+    assert.equal(result.status, "failed"); assert.match(result.detail!, /left the End/u);
+    assert.equal(towers[0]!.isValid, true); assert.deepEqual(h.progress, []);
+  } finally { await h.assertClosed(); }
+});
+
+const receiptCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  ["cancel", "preempted", "completed-preemption", "failed-return"].map(exit => ({ rate, label, exit }))));
+isolatedDriverCases("crystal cancellation preemption and return credit preserve their policy", receiptCases, async ({ rate, label, exit }) => {
+  await using h = await endTrial(rate); const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5));
+  h.spawnCloud(); h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const requests: unknown[] = []; let perches = 0;
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "prepare_dragon_perch") { perches++; h.controller.abort(new Error("crystals finished")); }
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    requests.push(input); const { entity_id } = input as { entity_id: number };
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) {
+      if (exit === "failed-return") {
+        h.entities.remove(entity_id);
+        return { ...refusedCrystal("return failed", null), request: { evidence: { completion: { observed: true } } } };
+      }
+      if (exit === "completed-preemption") {
+        h.entities.remove(entity_id);
+        return { result: interruptedEndCombatResult({ outcome: "crystal_destroyed", attacks: 0, healthBefore: null, healthAfter: null, reason: null },
+          new BodyAbort({ kind: "preempted", by: "recover_footing" }, "footing")) };
+      }
+      if (exit === "cancel") h.controller.abort(new Error("active cancellation"));
+      return { result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: cloudRefusal },
+        new BodyAbort(exit === "preempted" ? { kind: "preempted", by: "recover_footing" } : { kind: "cancelled", by: "runtime" }, cloudRefusal)) };
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => false, "melee");
+  if (exit === "cancel" || label === "first-entry")
+    await h.clock.settle(assert.rejects(pending, exit === "cancel" ? /active cancellation/u : /crystals finished/u), 10_000);
+  else assert.equal((await h.clock.settle(pending, 10_000)).status, "succeeded");
+  const ids = [...towers.map(t => t.id), towers[0]!.id, ...(exit === "preempted" ? [towers[0]!.id] : [])];
+  assert.deepEqual(requests, ids.map(entity_id => ({ entity_id, weapon: "melee", approach: "staircase" })));
+  assert.equal(perches, label === "first-entry" && exit !== "cancel" ? 1 : 0);
+  assert.deepEqual(h.progress, []); await h.assertClosed();
+});
+
+const refusalCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  ["crystal", "living", "unloaded", "replacement", "dimension", "cancel", "dead"].map(exit => ({ rate, label, exit }))));
+isolatedDriverCases("unhandled refusals stop first entry and preparation death requires the same tracked dragon", refusalCases, async ({ rate, label, exit }) => {
+  await using h = await endTrial(rate);
+  if (label === "first-entry" || exit === "crystal") for (let i = 0; i < 10; i++) h.spawnTower(i * 5);
+  const dragon = h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  let refusals = 0, attacks = 0;
+  const pending = h.start(label === "shared" ? runDragon : driver.run, exit === "crystal" ? "crystals" : "perch", (name, input) => {
+    if (name === "destroy_end_crystal" && exit !== "crystal") { h.entities.remove((input as { entity_id: number }).entity_id); return endReceipt("crystal_destroyed"); }
+    if (name === "attack_dragon_perch") { attacks++; throw new Error("forbidden attack"); }
+    if (name !== (exit === "crystal" ? "destroy_end_crystal" : "prepare_dragon_perch")) return firstEntrySetup(name);
+    if (++refusals > 1) { h.controller.abort(new Error("unexpected retry")); return refusedCrystal("unexpected retry"); }
+    if (["dead", "dimension", "cancel"].includes(exit)) h.combat.updateEntityHealth(dragon.id, 0);
+    if (exit === "dead") h.combat.kill(dragon.id);
+    if (exit === "unloaded" || exit === "replacement") h.entities.remove(dragon.id);
+    if (exit === "replacement") { h.entities.spawn({ id: dragon.id, name: "ender_dragon", position: dragon.position }); h.combat.updateEntityHealth(dragon.id, 0); }
+    if (exit === "dimension") { h.combat.kill(dragon.id); h.bot.game.dimension = "overworld"; }
+    if (exit === "cancel") { h.combat.kill(dragon.id); h.controller.abort(new Error("cancel preparation")); }
+    return { ...refusedCrystal(exit === "living" ? "[PERCH_PREPARATION_DAMAGED] escaped" : "original refusal"), ...(exit === "crystal" ? {} : { request: { evidence: { completion: { observed: true } } } }) };
+  });
+  if (exit === "cancel") await h.clock.settle(assert.rejects(pending, /cancel preparation/u), 10_000);
+  else {
+    const state = watch(pending); await h.clock.advance(0);
+    if (exit === "dead") assert.equal(state.over, false, "a death observed during preparation still owes objective confirmation");
+    const result = await h.clock.settle(pending, 15_000);
+    assert.equal(result.status, exit === "dead" ? "succeeded" : "failed");
+    if (exit === "living") assert.ok(result.detail!.includes("prepare_dragon_perch: [PERCH_PREPARATION_DAMAGED] escaped"));
+    else if (exit !== "dead") assert.match(result.detail!, exit === "dimension" ? /left the End/u : /original refusal/u);
+  }
+  assert.equal(refusals, 1); assert.equal(attacks, 0); assert.deepEqual(h.progress, []); await h.assertClosed();
+});
 
 isolatedDriverCases("first entry fills to 70 after partial pickup", [[20, 64, [6, 3]], [10, 34, [32, 7]]] as const, async ([rate, start, requests]) => {
   await using h = await endTrial(rate);
@@ -547,7 +966,7 @@ isolatedDriverCases("dragon confirmation keeps the live End fighter until the ob
     const state = watch(pending);
     await h.clock.advance(0);
     assert.equal(attacks, 1);
-    assert.equal(state.over, false, "a death witness starts confirmation and cannot complete the run immediately");
+    if (exit !== "unloaded") assert.equal(state.over, false, "a death witness starts confirmation and cannot complete the run immediately");
     const packetMs = 20_000 / rate;
     if (exit === "survives" || exit === "preempted") {
       if (label === "first-entry") {
@@ -566,15 +985,14 @@ isolatedDriverCases("dragon confirmation keeps the live End fighter until the ob
       assert.equal(state.over, true, "the death witness survives the footing handoff without another attack");
       assert.equal((await pending).status, "succeeded");
       assert.equal(attacks, 1);
-    } else if (exit === "cancelled" || exit === "unloaded") {
-      if (exit === "unloaded") {
-        await h.clock.advance(packetMs * 3);
-        assert.equal(state.over, false, "unloading a dragon is no death evidence");
-      }
+    } else if (exit === "unloaded") {
+      const result = await h.clock.settle(pending, packetMs);
+      assert.equal(result.status, "failed"); assert.match(result.detail!, /Dragon left observation/u);
+    } else if (exit === "cancelled") {
       const reason = new Error("cancel dragon confirmation");
       const cancelled = assert.rejects(pending, error => error === reason);
       h.controller.abort(reason);
-      await h.clock.settle(cancelled, exit === "unloaded" ? packetMs : 0);
+      await h.clock.settle(cancelled, 0);
       await h.clock.advance(packetMs);
     } else {
       if (exit === "dead") h.combat.setHealth(0);

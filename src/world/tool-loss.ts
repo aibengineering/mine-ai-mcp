@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { familyIndexOf, type ItemFamily } from "./item-families.js";
 import { equipmentClass, rankedItem, snapshotTools, type EquipmentClass, type ToolSnapshotEntry } from "./tool-tiers.js";
 
-/** The families whose loss stops a call: the tools a break or a fight selects. */
+/** The families whose loss is observed: the tools a break or a fight selects. */
 const LOSS_FAMILIES = ["pickaxe", "shovel", "axe", "hoe", "sword"] as const satisfies readonly ItemFamily[];
 type LossFamily = typeof LOSS_FAMILIES[number];
 const isLossFamily = (kind: EquipmentClass): kind is LossFamily => (LOSS_FAMILIES as readonly string[]).includes(kind);
@@ -11,29 +11,35 @@ export interface ToolTierLoss {
   readonly class: LossFamily;
   readonly before: ToolSnapshotEntry;
   readonly now: ToolSnapshotEntry;
+  /** The best item of the class carried at this loss (`now.item`), null when empty then; later breaks do not change it. */
+  readonly remaining: string | null;
   readonly reason: string;
 }
 
 /**
- * Stop at the navigator/process safe boundary when a tool family actually selected for a break ranks lower than it did
+ * Observe when a tool family actually selected for a break ranks lower than it did
  * (`FamilyIndex.compareRank`: harvest capability, then maximum durability, then mining speed) or its last carried item
  * is gone. Families merely carried by the bot are irrelevant. The failure names the family (`family: pickaxe`) so the
- * brain reads it without parsing an item name.
+ * brain reads it without parsing an item name. Adjacent cases: one of two equal-rank tools breaking, or a lower tool
+ * breaking beside a better one, is no loss; a loss with a spare of the class carried names it as `remaining`.
+ * By default the first loss aborts at the navigator/process safe boundary. Continuing observers record each downgrade
+ * against the last observed loss without aborting, so a walk can go on with the tools it still carries.
  */
-export function observeToolTierLoss(bot: Bot): {
+export function observeToolTierLoss(bot: Bot, options: { readonly continuing?: boolean } = {}): {
   signal: AbortSignal;
   loss: () => ToolTierLoss | null;
+  losses: () => readonly ToolTierLoss[];
   select: (itemType: number | null) => void;
   close: () => void;
 } {
   const controller = new AbortController();
   const initial = new Map(snapshotTools(bot).tools.map((entry) => [entry.class, entry]));
   const relevant = new Set<LossFamily>();
-  let loss: ToolTierLoss | null = null;
+  const losses: ToolTierLoss[] = [];
   let inspectionScheduled = false;
   let closed = false;
   const inspect = () => {
-    if (closed || loss) return;
+    if (closed || (!options.continuing && losses.length > 0)) return;
     const current = new Map(snapshotTools(bot).tools.map((entry) => [entry.class, entry]));
     const index = familyIndexOf(bot);
     for (const kind of relevant) {
@@ -44,9 +50,12 @@ export function observeToolTierLoss(bot: Bot): {
       const position = bot.entity?.position?.floored?.() ?? bot.entity?.position ?? { x: 0, y: 0, z: 0 };
       const remaining = now.item ? `${now.item} remains` : `no ${kind} remains`;
       const reason = `[TOOL_TIER_LOST] ${before.item} was lost at ${position.x},${position.y},${position.z}; family: ${kind}; ${remaining}.`;
-      loss = { class: kind, before, now, reason };
-      controller.abort(reason);
-      return;
+      losses.push({ class: kind, before, now, remaining: now.item, reason });
+      initial.set(kind, now);
+      if (!options.continuing) {
+        controller.abort(reason);
+        return;
+      }
     }
   };
   const scheduleInspect = () => {
@@ -67,7 +76,8 @@ export function observeToolTierLoss(bot: Bot): {
   bot.on?.("heldItemChanged", scheduleInspect);
   return {
     signal: controller.signal,
-    loss: () => loss,
+    loss: () => losses[0] ?? null,
+    losses: () => losses,
     select,
     close: () => {
       closed = true;

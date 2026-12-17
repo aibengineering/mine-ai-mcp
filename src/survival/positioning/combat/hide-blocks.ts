@@ -12,7 +12,7 @@ import type { Bot } from "mineflayer";
 type Item = ReturnType<Bot["inventory"]["items"]>[number];
 
 /** Blocks worth spending on a wall or a cap, most common first. */
-const HIDE_CAP_BLOCKS: readonly string[] = [
+export const HIDE_CAP_BLOCKS: readonly string[] = [
   "cobblestone",
   "dirt",
   "cobbled_deepslate",

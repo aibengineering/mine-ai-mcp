@@ -1,0 +1,35 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-death-cursor
+tags: [regression, exclusive]
+description: >-
+  The actor dies (keepInventory off) while the table craft holds its leftover planks on the cursor. The call and the request
+  settle, nothing is written after the death, nothing is credited that is not carried, and after the respawn a craft with
+  re-given planks succeeds. Exclusive: a death respawns at the world spawn and the rule is server-wide.
+world:
+  difficulty: peaceful
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: false
+    randomTickSpeed: 0
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 12 }
+    op: true # the driver kills the actor and re-gives its planks by command
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime-edges.ts]
+params: { mode: death-cursor }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 4 }

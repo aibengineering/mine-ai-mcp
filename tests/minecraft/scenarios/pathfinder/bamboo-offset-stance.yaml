@@ -1,0 +1,43 @@
+template: ../../templates/flat-single-action.yaml
+
+name: bamboo-offset-stance
+tags: [regression]
+description: >-
+  Run 52 set, P4-39: three bots stood on bamboo for 152 bot-minutes while their client read them airborne and every route
+  refused, because the client's collision box is the one of block 0,0,0 and the server moves it by the cell's offset. The
+  driver places one bamboo in a cell whose offset takes the box past the data box, teleports the bot onto the part only
+  the server's box reaches, and after 20 server ticks the client must read the bot on the ground at the top; a navigate
+  five blocks east must then complete.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+
+players:
+  - name: OnBamboo
+    pos: [-12.5, -60, -12.5] # outside the 8 blocks the driver searches for the bamboo's cell.
+    op: true # the driver places the bamboo at the cell its lane's coordinates call for, and teleports onto it.
+
+tick:
+  - "gamemode spectator @a[name=!OnBamboo,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bamboo-offset-stance.ts]
+
+params:
+  origin: [0, -59, 0] # the bamboo stands on one dirt block above the floor.
+  holdTicks: 20
+  walkEast: 5
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: completion, who: OnBamboo }

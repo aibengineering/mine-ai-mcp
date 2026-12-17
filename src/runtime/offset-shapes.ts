@@ -1,6 +1,6 @@
 // Gives offset blocks (bamboo, pointed dripstone) the collision box the server has at their cell, for everything that reads blocks from the bot's world.
 import type { Bot } from "mineflayer";
-import { offsetBlocks, placeShapes } from "../world/block-offset.js";
+import { blocksWithPlacedShapes, offsetBlocks, shiftedShapes } from "../world/block-offset.js";
 
 type World = Bot["world"];
 
@@ -20,8 +20,8 @@ export function placeOffsetShapes(bot: Bot): () => void {
   if (offsets.size === 0) return () => undefined;
 
   const wrapped = new Map<World, WrappedWorld>();
-  // A world that caches its blocks must not have one moved twice.
-  const placed = new WeakSet<object>();
+  // A world that caches its blocks must not have one moved twice, nor `bot.collisionShapesAt` move it again.
+  const placed = blocksWithPlacedShapes;
 
   const wrap = (world: World): void => {
     // A bare test double has no `getBlock`; a real world always does.
@@ -34,7 +34,7 @@ export function placeOffsetShapes(bot: Bot): () => void {
       const max = block === null ? undefined : offsets.get(block.name);
       if (block === null || max === undefined || block.position === undefined || placed.has(block)) return block;
       placed.add(block);
-      block.shapes = placeShapes(block.shapes, max, block.position.x, block.position.z);
+      block.shapes = shiftedShapes(block.shapes, block.position.x, block.position.z, max) as typeof block.shapes;
       return block;
     };
   };

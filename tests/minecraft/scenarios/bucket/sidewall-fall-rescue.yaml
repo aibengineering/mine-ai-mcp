@@ -1,0 +1,39 @@
+template: ../../templates/flat-single-action.yaml
+name: sidewall-fall-rescue
+tags: [regression]
+description: A two-high wall stands in the path of a native TNT fall. Land alive, recover the bucket and navigate away.
+world:
+  gamerules: { naturalRegeneration: false, fallDamage: true }
+reset:
+  - "fill -14 -60 -13 18 -12 13 air"
+geometry:
+  - fill: { block: stone, from: [-14, -61, -13], to: [18, -61, 13] }
+  - setblock: { block: glass, at: [0, -20, 0] }
+  - setblock: { block: glass, at: [-3, -20, 0] }
+  - setblock: { block: obsidian, at: [8, -60, 0] }
+  - setblock: { block: obsidian, at: [8, -59, 0] }
+players:
+  - name: Actor
+    pos: [0.23, -19, 0.5]
+    op: true
+    equipment: { head: diamond_helmet, chest: diamond_chestplate, legs: diamond_leggings, feet: diamond_boots, mainhand: water_bucket }
+tick: []
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sidewall-fall-rescue.ts]
+params:
+  summon: [-2.77, -19, 0.5]
+  wall: [8, -60, 0]
+  respawn: [1, -60, 4]
+  destination: { x: 8, y: -60, z: 3, range: 0, dig: false, scaffold: false }
+  # The staged open control handed back within 66 ticks at 20 tps and 45 at 10 (q25l, 2026-11-26).
+  observeTicks: 120
+goal:
+  kind: all
+  # The staged open control reached its destination within 94/52 ticks at 20/10 tps (q25l, 2026-11-26).
+  timeout: 10
+  goals:
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

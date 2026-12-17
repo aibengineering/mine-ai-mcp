@@ -6,18 +6,18 @@ export { predictWaterLanding, waterableLanding } from "../world/water-landing.js
 import { horizontalControlsToward } from "../steering/local-steering.js";
 import { liveBlockReader } from "./world.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
-import { timeoutSignal } from "../../utils/wall-timers.js";
+import { armTimeout } from "../../utils/wall-timers.js";
 import { observedEyeHeight } from "../../world/block-visibility.js";
-import { bucketItem } from "../../world/buckets.js";
+import { bucketItem, EMPTY_BUCKET } from "../../world/buckets.js";
 import { recordLifeSavingPlacement } from "../../world/life-saving-placements.js";
+import { acquireWaterLandingAim } from "../../world/water-landing-aim.js";
+import { raceSignal } from "../../utils/race-signal.js";
+import { recoverFailedWaterLanding, reclaimLaunchedSource, scoopWater, settleWaterLanding, type ScoopAttempt } from "./water-landing-settlement.js";
+import { trackIssuedWater, type IssuedWater } from "./water-landing-source.js";
 /** Stop waiting for an unavailable server; every continuation rechecks ownership before issuing another effect. */
 function whileOwned<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    operation().then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
+  return raceSignal(operation(), signal);
 }
 export interface WaterLandingEvidence {
   phase: "armed" | "poured" | "reclaiming" | "landed" | "recovered" | "failed";
@@ -71,19 +71,73 @@ async function selectBucket(bot: Bot, full: boolean, signal: AbortSignal): Promi
 }
 
 /** Issue a source pour into an open cell; the caller observes the server's source and inventory receipts. */
-export async function placeWaterInto(bot: Bot, cell: BlockPosition, signal: AbortSignal, permitted: () => boolean = () => true, options: { readonly lifeSaving?: true } = {}): Promise<boolean> {
+export async function placeWaterInto(bot: Bot, cell: BlockPosition, signal: AbortSignal, permitted: () => boolean = () => true, options: { readonly lifeSaving?: true; readonly beforeUse?: () => void } = {}): Promise<boolean> {
   signal.throwIfAborted();
   if (!bucketAvailable(bot) || !permitted() || !waterableLanding(view(bot), cell)) return false;
   await selectBucket(bot, true, signal);
+  signal.throwIfAborted();
+  if (!permitted()) return false;
+  using _aim = waterLandingActive(bot) || options.lifeSaving ? acquireWaterLandingAim(bot, signal) : null;
   await whileOwned(() => bot.lookAt(new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5), true), signal);
   signal.throwIfAborted();
   if (!permitted() || bot.heldItem?.name !== bucketItem("water", true) || !waterableLanding(view(bot), cell)) return false;
   const point = new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5);
   if (bot.entity.position.offset(0, observedEyeHeight(bot.entity), 0).distanceTo(point) > 4.5) return false;
   if (options.lifeSaving) recordLifeSavingPlacement(bot, new Vec3(cell.x, cell.y, cell.z), "water", "water");
+  options.beforeUse?.();
   bot.activateItem();
   return true;
 }
+
+/** Refused or throwing pours discard their observers; an issued pour transfers them to the save scope. */
+async function pourTrackedWater(bot: Bot, cell: BlockPosition, signal: AbortSignal, permitted: () => boolean): Promise<IssuedWater | null> {
+  const own = trackIssuedWater(bot, cell, signal);
+  try {
+    if (await placeWaterInto(bot, cell, signal, permitted, { beforeUse: () => own.markSent() })) return own;
+  } catch (error) { own[Symbol.dispose](); throw error; }
+  own[Symbol.dispose]();
+  return null;
+}
+/** The live source check shared by flight and settlement. */
+function sourceAt(bot: Bot, cell: BlockPosition): boolean {
+  const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+  return block?.name === "water" && Number(block.getProperties().level) === 0;
+}
+/** Grounded wet feet must settle before recovery; a relaunch hands this obsolete aim back to flight. */
+async function scoopAfterLanding(bot: Bot, cell: BlockPosition, options: {
+  signal: AbortSignal;
+  aim: AbortController;
+  check: () => void;
+  current: () => boolean;
+  issuedWater: IssuedWater | null;
+}): Promise<"issued" | "replaced" | "missing"> {
+  const { signal, check, current } = options;
+  await waitForPhysicsTicks(bot, 2, signal);
+  check();
+  if (!current()) return "replaced";
+  if (!bot.inventory.items().some(item => item.name === EMPTY_BUCKET)) return "missing";
+  await selectBucket(bot, false, signal);
+  check();
+  if (!current()) return "replaced";
+  try {
+    await scoopWater(bot, new Vec3(cell.x + 0.5, cell.y + 0.1, cell.z + 0.5),
+      AbortSignal.any([signal, options.aim.signal]), () => {
+        check();
+        if (!current()) throw new Error("The landing scoop was replaced by a launch.");
+        options.issuedWater?.markRecoverySent();
+      });
+    return "issued";
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!current()) return "replaced";
+    throw error;
+  }
+}
+/** Revoke the landing owner when its original dimension no longer matches. */
+function resetAfterDimensionChange(bot: Bot, dimension: string, reset: () => void): void {
+  if (bot.game.dimension !== dimension) reset();
+}
+
 /** One already-admitted body owner owns equip, aim, controls, placement and recovery through settlement. */
 export async function saveWaterLanding(bot: Bot, options: {
   signal: AbortSignal;
@@ -109,13 +163,15 @@ export async function saveWaterLanding(bot: Bot, options: {
   const waterCount = () => bot.inventory.items().filter(item => item.name === "water_bucket").reduce((total, item) => total + item.count, 0);
   const fullBefore = waterCount();
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([options.signal, lifetime.signal, timeoutSignal(15000)]);
+  using deadline = armTimeout(15000);
+  const signal = AbortSignal.any([options.signal, lifetime.signal, deadline.signal]);
   const reset = () => lifetime.abort("Water landing lost its body or dimension.");
-  const game = () => {
-    if (bot.game.dimension !== dimension) reset();
-  };
+  const game = () => resetAfterDimensionChange(bot, dimension, reset);
   let tickNumber = 0, issued = false, aiming = false, reclaiming = false, airborne = !bot.entity.onGround;
   let recoveryEpoch = 0;
+  let ordinaryScoop: AbortController | null = null;
+  let dryScoop: ScoopAttempt | null = null;
+  const issuedWater = { current: null as IssuedWater | null };
   let redirected = false;
   let issueError: unknown = null;
   let usePending: Promise<void> = Promise.resolve();
@@ -133,12 +189,13 @@ export async function saveWaterLanding(bot: Bot, options: {
   const aimAndPour = async (cell: BlockPosition) => {
     aiming = true;
     try {
-      const poured = await placeWaterInto(bot, cell, signal, () => {
+      const poured = await pourTrackedWater(bot, cell, signal, () => {
         check();
         const latest = predictWaterLanding(bot.entity.position, bot.entity.velocity, world);
         return !!latest && latest.ticks <= 2 && latest.cell.x === cell.x && latest.cell.y === cell.y && latest.cell.z === cell.z;
       });
       if (!poured) return;
+      issuedWater.current?.[Symbol.dispose](); issuedWater.current = poured;
       issued = true;
       evidence.pours++;
       evidence.pouredTick = tickNumber;
@@ -151,12 +208,15 @@ export async function saveWaterLanding(bot: Bot, options: {
       aiming = false;
     }
   };
-  const sourceAt = (cell: BlockPosition) => {
-    const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
-    return block?.name === "water" && Number(block.getProperties().level) === 0;
+  const recoverDryLanding = async (water: IssuedWater) => {
+    ordinaryScoop = new AbortController();
+    try {
+      return await recoverFailedWaterLanding({ bot, issuedWater: water, signal,
+        aimSignal: ordinaryScoop.signal, epoch: recoveryEpoch, current: value => value === recoveryEpoch, check,
+        onAttempt: attempt => { dryScoop = attempt; } });
+    } finally { ordinaryScoop = null; dryScoop = null; }
   };
-  const reclaimAfterLaunch = async (cell: BlockPosition) => {
-    recoveryEpoch++;
+  const reclaimAfterLaunch = async (cell: BlockPosition, transferred: ScoopAttempt | null) => {
     redirected = true;
     reclaiming = true;
     evidence.phase = "reclaiming";
@@ -164,73 +224,26 @@ export async function saveWaterLanding(bot: Bot, options: {
     try {
       check();
       bot.clearControlStates();
-      const point = new Vec3(cell.x + 0.5, cell.y + 0.1, cell.z + 0.5);
-      const acknowledged = () => sourceAt(cell) && bot.heldItem?.name === "bucket" && waterCount() === fullBefore - 1;
-      const inReach = () => bot.entity.position.offset(0, observedEyeHeight(bot.entity), 0).distanceTo(point) <= 4.5;
-      if (!inReach()) throw new Error("A new launch stranded the placed water outside recoverable reach.");
-      if (!acknowledged()) {
-        // Inventory can acknowledge a pour before its block packet. A native
-        // failure released this owner seven milliseconds before the source
-        // arrived, although the body still had reach until the next step.
-        await new Promise<void>((resolve, reject) => {
-          let settled = false, ticks = 0;
-          const finish = (error?: unknown) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeout);
-            bot.off("blockUpdate", observe);
-            bot.off("heldItemChanged", observe);
-            bot.off("move", observe);
-            bot.off("physicsTick", physics);
-            signal.removeEventListener("abort", observe);
-            if (error !== undefined) reject(error); else resolve();
-          };
-          const observe = () => {
-            try {
-              check();
-              if (!inReach()) throw new Error("The launched body lost reach before its water source was acknowledged.");
-              if (acknowledged()) finish();
-            } catch (error) { finish(error); }
-          };
-          const unconfirmed = () => finish(new Error("The issued water source and empty bucket were not acknowledged within the relaunch budget."));
-          const physics = () => { observe(); if (++ticks >= 4) unconfirmed(); };
-          const timeout = setTimeout(unconfirmed, 250);
-          bot.on("blockUpdate", observe);
-          bot.on("heldItemChanged", observe);
-          bot.on("move", observe);
-          bot.on("physicsTick", physics);
-          signal.addEventListener("abort", observe, { once: true });
-          observe();
-        });
-      }
-      // The incoming velocity is known before the next position step. Scoop
-      // only our confirmed source while the launched body is still in reach.
-      await whileOwned(() => bot.lookAt(point, true), signal);
-      check();
-      if (!inReach()) throw new Error("The launched body lost reach of its water source.");
-      if (!acknowledged()) throw new Error("The owned source or empty bucket changed before reclamation.");
-      bot.activateItem();
-      for (let waited = 0; waited < 4; waited++) {
-        await waitForPhysicsTicks(bot, 1, signal);
+      if (transferred) {
+        if (await transferred.receipt !== "recovered") throw new Error("The outstanding scoop did not confirm source removal and bucket recovery.");
         check();
-        const observed = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
-        if (waterCount() === fullBefore && observed && !sourceAt(cell)) {
-          issued = false;
-          evidence.phase = "armed";
-          evidence.cell = null;
-          evidence.pouredTick = null;
-          evidence.impactTick = null;
-          evidence.predictedImpactTick = null;
-          evidence.relaunchRecoveries++;
-          publish();
-          return;
-        }
-      }
-      throw new Error("The relaunched body did not confirm source removal and bucket recovery.");
-    } finally { reclaiming = false; }
+      } else await reclaimLaunchedSource({ bot, cell, signal, check, waterCount, fullBefore,
+        issuedWater: issuedWater.current, source: () => sourceAt(bot, cell) });
+      issued = false;
+      evidence.phase = "armed";
+      evidence.cell = null;
+      evidence.pouredTick = null;
+      evidence.impactTick = null;
+      evidence.predictedImpactTick = null;
+      evidence.relaunchRecoveries++;
+      publish();
+    } finally {
+      try { transferred?.[Symbol.dispose](); }
+      finally { reclaiming = false; }
+    }
   };
   const launched = (packet: { entityId?: number; velocity?: { y?: number } }) => {
-    if (signal.aborted || reclaiming || packet.entityId !== bot.entity.id ||
+    if (signal.aborted || packet.entityId !== bot.entity.id ||
       typeof packet.velocity?.y !== "number" || !Number.isFinite(packet.velocity.y)) return;
     // Before the pour, any hit can displace a planned landing, including a
     // downward or horizontal shove. Forecast its actual destination afresh.
@@ -238,11 +251,16 @@ export async function saveWaterLanding(bot: Bot, options: {
     // Reclaiming an already issued source in flight still needs upward motion.
     if (packet.velocity.y <= 4000) return;
     redirected = true;
+    recoveryEpoch++;
+    ordinaryScoop?.abort("A new launch replaced the landing scoop.");
+    if (reclaiming) return;
     if (!evidence.cell) return;
     // Only a confirmed landing can already have completed its ordinary scoop.
     // Before that, missing receipts still belong to the issued pour.
-    if (evidence.phase === "landed" && waterCount() === fullBefore && !sourceAt(evidence.cell)) return;
-    usePending = whileOwned(() => reclaimAfterLaunch(evidence.cell!), signal).catch(error => {
+    if (evidence.phase === "landed" && waterCount() === fullBefore && !sourceAt(bot, evidence.cell)) return;
+    const transferred = dryScoop?.sent ? dryScoop : null;
+    dryScoop = null;
+    usePending = reclaimAfterLaunch(evidence.cell!, transferred).catch(error => {
       issueError = error;
       // A missing physics stream must not extend the acknowledgment deadline.
       lifetime.abort(error);
@@ -292,7 +310,7 @@ export async function saveWaterLanding(bot: Bot, options: {
     bot._client?.on("entity_velocity", launched);
     tick();
     publish();
-    flight: for (let waited = 0; waited < 200; waited++) {
+    for (let waited = 0; waited < 200; waited++) {
       check();
       if (issueError)
         throw issueError;
@@ -303,40 +321,27 @@ export async function saveWaterLanding(bot: Bot, options: {
         if (source?.name === "water" && Number(source.getProperties().level) === 0 && bot.heldItem?.name === "bucket" && waterCount() === fullBefore - 1)
           evidence.phase = "poured";
         if (evidence.phase === "poured" && bot.entity.onGround && bot.entity.position.y <= cell.y + 0.05 && Reflect.get(bot.entity, "isInWater")) {
-          const landingEpoch = recoveryEpoch;
-          evidence.phase = "landed";
-          publish();
-          // Never scoop midfall: wet feet alone do not prove fall distance was reset on the server.
-          await waitForPhysicsTicks(bot, 2, signal);
-          check();
-          if (landingEpoch !== recoveryEpoch) continue;
-          const empty = bot.inventory.items().find(item => item.name === "bucket");
-          if (!empty)
-            return fail("No empty bucket remained for recovery.");
-          await selectBucket(bot, false, signal);
-          check();
-          if (landingEpoch !== recoveryEpoch) continue;
-          await whileOwned(() => bot.lookAt(new Vec3(cell.x + 0.5, cell.y + 0.1, cell.z + 0.5), true), signal);
-          check();
-          if (landingEpoch !== recoveryEpoch) continue;
-          bot.activateItem();
-          for (let recovery = 0; recovery < 40; recovery++) {
-            await waitForPhysicsTicks(bot, 1, signal);
-            check();
-            if (landingEpoch !== recoveryEpoch) continue flight;
-            const after = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
-            if (waterCount() === fullBefore && after && !(after.name === "water" && Number(after.getProperties().level) === 0)) {
-              evidence.waterRecovered = true;
-              evidence.phase = "recovered";
-              publish();
-              return { ...evidence };
-            }
-          }
-          return fail("The source removal and filled bucket were not both observed.");
+          const result = await settleWaterLanding({
+            bot, cell, signal, epoch: recoveryEpoch, current: epoch => epoch === recoveryEpoch,
+            check, evidence, publish, waterCount, fullBefore, fail,
+            scoop: async current => {
+              ordinaryScoop = new AbortController();
+              try {
+                return await scoopAfterLanding(bot, cell, { signal, aim: ordinaryScoop, check, current, issuedWater: issuedWater.current });
+              } finally { ordinaryScoop = null; }
+            },
+          });
+          if (result === "replaced") continue;
+          return result;
         }
       }
-      if (bot.entity.onGround && evidence.impactTick !== null && tickNumber - evidence.impactTick >= 4)
+      if (bot.entity.onGround && evidence.impactTick !== null && tickNumber - evidence.impactTick >= 4) {
+        const result = issuedWater.current ? await recoverDryLanding(issuedWater.current) : "unavailable";
+        check();
+        if (result === "replaced") continue;
+        evidence.waterRecovered = result === "recovered";
         return fail("The grounded landing did not confirm water protection.");
+      }
       if (airborne && bot.entity.onGround && !issued)
         return fail("Landed before water could be placed.");
       await waitForPhysicsTicks(bot, 1, signal);
@@ -349,20 +354,23 @@ export async function saveWaterLanding(bot: Bot, options: {
     bot._client?.off("entity_velocity", launched);
     lifetime.abort("Water landing settled.");
     await usePending.catch(() => { });
+    issuedWater.current?.[Symbol.dispose]();
     bot.off("death", reset);
     bot.off("respawn", reset);
     bot.off("forcedMove", reset);
     bot.off("end", reset);
     bot.off("game", game);
     active.delete(bot);
-    bot.clearControlStates();
-    bot.deactivateItem();
-    if (restoreSelection) bot.setQuickBarSlot(originalSlot);
     if (options.target && evidence.pours > 0) {
       const totals = bucketDropTotals(bot);
       totals.count += evidence.pours;
       totals.waterRecovered += evidence.relaunchRecoveries + Number(evidence.waterRecovered);
       outcomes.set(bot, totals);
+    }
+    try { bot.clearControlStates(); }
+    finally {
+      try { bot.deactivateItem(); }
+      finally { if (restoreSelection) bot.setQuickBarSlot(originalSlot); }
     }
   }
 }

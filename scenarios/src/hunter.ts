@@ -16,6 +16,7 @@ const paramsSchema = z.strictObject({
   mob_name: z.string().min(1),
   drop_name: z.string().min(1),
   count: z.number().int().positive().default(1),
+  allow_below_margin: z.boolean().default(false),
   /** Equip the armor the fixture granted before the hunt starts. */
   wear_armor: z.boolean().default(false),
   /** Explicit defeat-only goal for finite mobs with random loot. Never substitutes for acquisition. */
@@ -134,6 +135,7 @@ export async function run(context: MineAiScenarioContext): Promise<ClientComplet
         mob_name: params.mob_name,
         drop_name: params.drop_name,
         count: params.count,
+        allow_below_margin: params.allow_below_margin,
       },
       signal,
     );

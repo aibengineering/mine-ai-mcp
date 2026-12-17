@@ -2,7 +2,7 @@ name: fortress-expedition-kit
 description: Collect twelve native blaze rods at the run-14 fortress spawner while surviving repeated volleys on its generated bridges.
 # Exact seed and upper spawner from the live death on 2026-09-07. No arena
 # blocks are replaced. Five native blazes provide the initial crossfire;
-# the untouched spawner supplies the rest, with ordinary health and loot.
+# preparation pauses the spawner; native resume restores its saved configuration and ordinary output.
 minecraft: { version: "1.21.4" }
 world:
   type: default
@@ -14,6 +14,9 @@ world:
     doMobSpawning: false
     naturalRegeneration: true
     keepInventory: false
+setup:
+  - data modify storage mine_ai_fortress:preparation original set from block -28 82 357
+  - data merge block -28 82 357 {RequiredPlayerRange:0s}
 entities:
   - { type: blaze, pos: [-30.5, 85, 355.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["fortress_trial"]}' }
   - { type: blaze, pos: [-25.5, 85, 355.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["fortress_trial"]}' }
@@ -45,4 +48,5 @@ goal:
   # Twelve ordinary rods require repeated native spawn cycles and recovery.
   timeout: 900
 
-params: { handBack: [-27.5, 82, 355.5] }
+# One health-only dose measured by T22i; no effect remains at hunt admission.
+params: { handBack: [-27.5, 82, 355.5], restoration: { effect: "minecraft:instant_health", seconds: 1, amplifier: 10 }, preparationSpawner: { position: [-28, 82, 357], storage: "mine_ai_fortress:preparation" } }

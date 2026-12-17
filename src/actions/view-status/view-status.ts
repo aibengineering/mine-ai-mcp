@@ -1,15 +1,17 @@
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
+import { caveReader } from "../../world/cave.js";
 import type { CoverExit } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
 import {
   CARRIED_SLOT_COUNT,
   carriedStacks,
-  readLastDeath,
+  readDeathStatus,
   snapshotBotStatus,
   updateBotStatus,
-  type InventoryStack,
   type SqlBotData,
 } from "../../bot-data/index.js";
+import { deathHostilesNow } from "../../runtime/death-context.js";
 import {
   DEFAULT_MAXIMUM_DROP,
   MAXIMUM_BUCKET_DROP,
@@ -21,10 +23,14 @@ import { statusThreatLines, statusThreats } from "./status-threat.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
+import { carriedFoods, rawFoodRule } from "./view-status-food.js";
+import { takingBackBed } from "../sleep/own-beds.js";
 import { isBurning } from "../../survival/perception/body.js";
 import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
+import { SIGHTING_LEAD, describePlaces } from "../../world/mob-sightings.js";
+import { unloadedSightings } from "./status-sightings.js";
 import { readDragonClouds } from "../../world/dragon-hazards.js";
 import {
   dragonPhase,
@@ -66,6 +72,7 @@ export function observeLiveSituation(
   observeCoverExit: () => CoverExit | null = () => null,
   fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin,
   combatContext: HostileContext = EMPTY_COMBAT_CONTEXT,
+  seen?: (item: string) => SeenSource,
 ): LiveSituation {
   const snapshot = snapshotBotStatus(bot);
   updateBotStatus(data, snapshot);
@@ -76,20 +83,18 @@ export function observeLiveSituation(
   const ticksUntilChange =
     phase === null ? null : phase === "night" ? ticksUntilDay(snapshot.timeOfDay) : ticksUntilNight(snapshot.timeOfDay);
   const carried = carriedStacks(snapshot.inventory);
-  const lastDeath = readLastDeath(data, bot.username);
-  const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot);
+  const { lastDeath, recentDeaths } = readDeathStatus(data, bot.username, bot.time?.age, deathHostilesNow(bot, snapshot.dimension));
+  const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot, seen);
+  const sightings = unloadedSightings(bot);
   return {
     botId: snapshot.botId,
     observedAt: snapshot.updatedAt ?? new Date().toISOString(),
     dimension: snapshot.dimension,
     gameMode: snapshot.gameMode,
+    inCave: caveReader(bot).inCave(bot.entity.position.floored()),
     difficulty: snapshot.difficulty,
-    lastDeath: lastDeath ? {
-      dimension: lastDeath.dimension,
-      position: roundedPosition(lastDeath.position),
-      observedAt: lastDeath.observedAt,
-      cause: lastDeath.cause,
-    } : null,
+    lastDeath,
+    recentDeaths,
     activity: observeActivity(),
     navigation: { reportOpenSky: readNavigationPolicy(bot).report_open_sky, coverExit: observeCoverExit() },
     vitals: {
@@ -102,6 +107,7 @@ export function observeLiveSituation(
       ...armourVitals,
     },
     ...conditionFacts,
+    ...(sightings.length > 0 ? { sightings } : {}),
     mobility: observeMobility(bot),
     clock: {
       timeOfDay: snapshot.timeOfDay,
@@ -110,6 +116,7 @@ export function observeLiveSituation(
       minutesUntilChange: ticksUntilChange === null ? null : round(ticksToMinutes(ticksUntilChange), 1),
       sleeping: snapshot.isSleeping,
       raining: snapshot.isRaining,
+      ...(takingBackBed(bot) ? { takingBackBed: true } : {}),
     },
     vehicle: observeVehicle(bot),
     position: {
@@ -128,6 +135,7 @@ export function observeLiveSituation(
       freeSlots: CARRIED_SLOT_COUNT - carried.length,
       stacks: snapshot.inventory.map((stack) => ({ ...stack, families: [...stack.families] })),
       foods: carriedFoods(bot, carried),
+      rawFood: rawFoodRule(bot),
     },
     tools: snapshot.tools!,
     item_families: { ...snapshot.itemFamilies!, overrides: [...snapshot.itemFamilies!.overrides] },
@@ -240,19 +248,6 @@ function headingDegrees(yaw: number): number {
   return round((((-yaw * 180) / Math.PI) % 360) + 360, 1) % 360;
 }
 
-/** Each carried food kind once, with what one restores from game data, most filling first. */
-function carriedFoods(bot: Bot, carried: readonly InventoryStack[]): LiveSituation["inventory"]["foods"] {
-  const counts = new Map<string, number>();
-  for (const stack of carried) if (stack.families.includes("food")) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
-  return [...counts]
-    .flatMap(([name, count]) => {
-      // The food family is the registry's food list (item-families.ts); a server tag cannot add an item with no hunger value.
-      const food = bot.registry.foodsByName[name];
-      return food ? [{ name, count, points: food.foodPoints, saturation: food.saturation }] : [];
-    })
-    .sort((left, right) => right.points - left.points || right.saturation - left.saturation || left.name.localeCompare(right.name));
-}
-
 function observeNearby(bot: Bot, fightMargin: number, context: HostileContext): LiveNearby {
   const origin = bot.entity?.position ?? { x: 0, y: 0, z: 0 };
   return {
@@ -360,6 +355,22 @@ function roundedPosition(position: Position3): Position3 {
   return { x: round(position.x, 2), y: round(position.y, 2), z: round(position.z, 2) };
 }
 
+/** Render the bot's position and recorded death history. */
+function positionLines(situation: LiveSituation): string[] {
+  const { position, lastDeath, recentDeaths } = situation;
+  const cave = situation.inCave === null ? "unknown" : situation.inCave ? "yes" : "no";
+  const newest = recentDeaths?.[0]?.worldTicksAgo;
+  return [
+    "### Position",
+    `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
+    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}; in cave: ${cave}`,
+    ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
+    `- Last death: ${lastDeath ? `${at(lastDeath.position)} in \`${lastDeath.dimension}\` at ${lastDeath.observedAt}${lastDeath.cause ? ` (${lastDeath.cause})` : ""}` : "none recorded"}`,
+    `- Recent deaths: ${recentDeaths?.length ?? 0}, newest ${newest == null ? "unknown" : `${newest} ticks ago`}`,
+    ...(situation.sightings ? [`- Out of sight (${SIGHTING_LEAD}): ${situation.sightings.map(({ species, places }) => describePlaces(species, places, { lead: false })).join("; ")}`] : []),
+  ];
+}
+
 function round(value: number, digits: number): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
@@ -406,11 +417,7 @@ export function formatViewStatusResult(result: ViewStatusResult): string {
       : `- Time of day ${clock.timeOfDay} (${clock.phase}); ${phaseChange}`,
     `- Sleeping: ${yesNo(clock.sleeping)}; raining: ${yesNo(clock.raining)}`,
     "",
-    "### Position",
-    `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
-    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}`,
-    ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
-    `- Last death: ${situation.lastDeath ? `${at(situation.lastDeath.position)} in \`${situation.lastDeath.dimension}\` at ${situation.lastDeath.observedAt}${situation.lastDeath.cause ? ` (${situation.lastDeath.cause})` : ""}` : "none recorded"}`,
+    ...positionLines(situation),
     "",
     ...inventoryLines(inventory, situation.item_families),
     ...bestToolsLines(situation),
@@ -547,7 +554,7 @@ function inventoryLines(inventory: LiveSituation["inventory"], families: LiveSit
           ],
     ),
     "- Durability is unavailable or not applicable for stacks without a durability entry.",
-    `- Food carried: ${inventory.foods.length > 0 ? inventory.foods.map((food) => `${food.name} x${food.count} (${food.points} hunger points, ${food.saturation} saturation each)`).join("; ") : "none"}`,
+    `- Food carried: ${inventory.foods.length > 0 ? inventory.foods.map((food) => `${food.name} x${food.count} (${food.points} hunger points, ${food.saturation} saturation each${food.cooksInto ? `; cooks into ${food.cooksInto.name}, ${food.cooksInto.points}` : ""})`).join("; ") : "none"}`,
     `- Item families: ${itemFamiliesLine(families)}; each stack's \`families\` is in the structured result and in \`main.bot_inventory.families\``,
   ];
 }
@@ -575,7 +582,7 @@ function groupCarried(
   return [...groups.values()].sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivity: ObserveStatusActivity, observeCoverExit: () => CoverExit | null = () => null, fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin, combatContext: HostileContext = EMPTY_COMBAT_CONTEXT) {
+export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivity: ObserveStatusActivity, observeCoverExit: () => CoverExit | null = () => null, fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin, combatContext: HostileContext = EMPTY_COMBAT_CONTEXT, seen?: (item: string) => SeenSource) {
   return defineAction({
     name: VIEW_STATUS,
     description: VIEW_STATUS_DESCRIPTION,
@@ -585,6 +592,6 @@ export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivi
     execution: { kind: "information" },
     annotations: viewStatusAnnotations,
     parse: parseViewStatusRequest,
-    execute: async () => ({ status: "succeeded", situation: observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext) }),
+    execute: async () => ({ status: "succeeded", situation: observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen) }),
   });
 }

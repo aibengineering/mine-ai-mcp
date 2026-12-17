@@ -102,11 +102,12 @@ test("the last target alone never schedules a tower break", () => {
 });
 
 /** Run construction against the real navigation runtime and the shared server's placement answers. */
-function build(scene: Scene, navigation: NavigationRuntime, signal = new AbortController().signal, policy = DEFAULT_SURVIVAL_POLICY,
+async function build(scene: Scene, navigation: NavigationRuntime, signal = new AbortController().signal, policy = DEFAULT_SURVIVAL_POLICY,
   startEnclosed?: () => boolean) {
-  return scene.clock.settle(
+  const refusal = await scene.clock.settle(
     staircase.buildCrystalStaircase(scene.bot, navigation, policy, scene.plan, signal, startEnclosed), 45_000,
   );
+  return refusal?.reason ?? null;
 }
 
 test("the open ascent completes, keeps the tower and reaches the stance", async () => {
@@ -213,12 +214,12 @@ function spawnCloud(scene: Scene): void {
   assert.ok(cloudExposure(cloud, FIRST_ASCENT.offset(0.5, 0, 0.5)) > 0);
 }
 
-for (const liftsDuringCall of [false, true]) {
-  test(liftsDuringCall ? "the cloud lifting during the call reconsiders the low tread" :
-    "a cloud over the next tread hands back a named block, and a fresh call completes once it lifts", async () => {
-    const scene = towerScene();
+for (const ticksPerSecond of [20, 10]) for (const sparse of [false, true]) for (const liftsDuringCall of [false, true]) {
+  test(`cloud route ${sparse ? "sparse" : "measured"}, ${liftsDuringCall ? "lift during" : "lift after"} at ${ticksPerSecond} tps`, async () => {
+    const scene = towerScene(fixture, ticksPerSecond);
     const { bot, clock, entities } = scene;
     spawnCloud(scene);
+    if (sparse) delete bot.entities[51]!.metadata[bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!.indexOf("radius")];
     using _timers = clock.install();
     await using navigation = createNavigationRuntime(bot);
     const stop = new AbortController();
@@ -264,7 +265,10 @@ test("the receipt names each cloud meeting the work box in id order, and no clou
   spawnBreathCloud(scene, 77, new Vec3(-15.5, 80, -2.5));
   using _timers = clock.install();
   await using navigation = createNavigationRuntime(bot);
-  const result = await build(scene, navigation) ?? "";
+  const refusal = await clock.settle(staircase.buildCrystalStaircase(bot, navigation, DEFAULT_SURVIVAL_POLICY,
+    scene.plan, new AbortController().signal), 45_000);
+  assert.deepEqual(refusal?.blockingCloudIds, [9, 51]);
+  const result = refusal?.reason ?? "";
   assert.match(result, /CRYSTAL_STAIRCASE_INCOMPLETE.*refused at .*no path/);
   const nine = result.indexOf("Dragon breath #9 at -45.5, 80.0, -2.5 (radius 7.0) meets the staircase's work box.");
   const fiftyOne = result.indexOf("Dragon breath #51 at -45.5, 80.0, -2.5 (radius 7.0) meets the staircase's work box.");

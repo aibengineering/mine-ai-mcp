@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tagNamesOf, tagsOf } from "./block-tags.js";
+import { inAnyVersionTag, tagNamesOf, tagsOf } from "./block-tags.js";
 
 test("a block's tags come from the shipped data of the server's version, the nearest older one, or a newer patch", () => {
   assert.ok(tagsOf("oak_log", "1.21.4").includes("logs"));
@@ -26,4 +26,11 @@ test("a version's tag names are the shipped file's, sorted, and none without dat
   assert.ok(names.includes("logs") && names.includes("mineable/pickaxe"));
   assert.deepEqual([...names], [...names].sort());
   assert.deepEqual(tagNamesOf("1.8.9"), []);
+});
+
+test("a block is in a tag when any shipped version lists it there, so a tag from an older version still answers", () => {
+  assert.equal(inAnyVersionTag("white_concrete_powder", "concrete_powder"), true, "1.19.4 and 1.20.1 lack this tag's entry");
+  assert.equal(inAnyVersionTag("oak_slab", "slabs"), true);
+  assert.equal(inAnyVersionTag("stone", "slabs"), false);
+  assert.equal(inAnyVersionTag("oak_slab", "no_such_tag"), false);
 });

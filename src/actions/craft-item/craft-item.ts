@@ -1,5 +1,6 @@
 import { craftCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
 import { observeInventoryProgress } from "../progress.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import {
@@ -10,7 +11,13 @@ import {
 } from "../../utils/craft-plan.js";
 import type { Position3 } from "../../utils/index.js";
 import type { ObserveRequest } from "../../session/request.js";
-import { executeCraftPlan, type CraftExecution } from "../../world/crafting.js";
+import {
+  executeCraftPlan,
+  newPendingNativeCrafts,
+  settlePendingNativeCrafts,
+  type CraftExecution,
+  type PendingNativeCrafts,
+} from "../../world/crafting.js";
 import { recipesFor } from "../../world/smelting.js";
 import { carriedCount, settledNow, settleInventoryMinimum, startOwnPlacement, type SettledInventoryCount } from "../../world/index.js";
 import type { WorldBlock } from "../../world/placement.js";
@@ -146,10 +153,12 @@ interface CraftProgress {
   readonly table: TableHold;
   /** What this request's own craft calls produced, by item id: carried items it did not craft are never credited. */
   readonly crafted: Map<number, number>;
+  /** Native craft calls an aborted attempt left running: the next attempt waits for them before it plans. */
+  readonly pending: PendingNativeCrafts;
 }
 
 function newCraftProgress(): CraftProgress {
-  return { baselines: new Map(), table: startTableHold(), crafted: new Map() };
+  return { baselines: new Map(), table: startTableHold(), crafted: new Map(), pending: newPendingNativeCrafts() };
 }
 
 /** The recorder every craft call of the request reports to, so an aborted attempt still leaves its credit. */
@@ -285,6 +294,7 @@ async function stationForBatch(
         signal: context.signal,
         planOptions,
         onCrafted: recordCrafted(progress),
+        pending: progress.pending,
       });
   // A reflex may have moved the bot away from a table that is still ours (also the temporary one).
   if (station.kind === "ready" && station.craftingTable && (providedTable || placedTableAt(progress.table))) {
@@ -301,9 +311,12 @@ async function craftBatch(
   context: ActionContext,
   progress: CraftProgress,
   providedTable?: WorldBlock,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
 ): Promise<CraftItemResult> {
   context.signal?.throwIfAborted();
+  // After the reflex released the body (this runs in the resumed attempt): what an earlier attempt's abandoned call
+  // proves or returns is carried before the gains are read; this attempt's own signal interrupts the wait.
+  await settlePendingNativeCrafts(bot, progress.pending, context.signal);
   const { items, requestedItems, unknownItems } = resolveCraftTargets(bot, request, progress);
   if (unknownItems.length > 0) {
     return { status: "failed", error: craftItemOutcomes.unknownItems(unknownItems), craft: craftEvidence({ items: requestedItems }) };
@@ -340,7 +353,7 @@ async function craftBatch(
       items: unsettled(),
     }, bot.version);
   }
-  const execution = await executeCraftPlan(bot, preparation.applications, station.craftingTable, context.signal, recordCrafted(progress));
+  const execution = await executeCraftPlan(bot, preparation.applications, station.craftingTable, context.signal, recordCrafted(progress), progress.pending);
   const settled = await settleCraftedGains(bot, items, progress, context.signal);
   return craftOutcome(bot, settled, execution, preparation, progress);
 }
@@ -354,7 +367,7 @@ export function beginCraftItem(
   navigation: NavigationRuntime,
   request: CraftItemRequest,
   observe: ObserveRequest,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
   operations: WorkstationOperations = workstationOperations(bot, navigation),
 ): (context: ActionContext) => Promise<CraftItemResult> {
   observeInventoryProgress({ observeProgress: observe }, bot, request.items, () => "crafting", "All requested net item gains are still carried after crafting and workstation cleanup.");
@@ -400,7 +413,7 @@ export async function craftItem(
   navigation: NavigationRuntime,
   request: CraftItemRequest,
   context: ActionContext,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
 ): Promise<CraftItemResult> {
   return beginCraftItem(bot, navigation, request, context.observeProgress ?? (() => {}), seen)(context);
 }
@@ -442,7 +455,7 @@ export function formatCraftItemResult(result: CraftItemResult): string {
   return lines.join("\n");
 }
 
-export function createCraftItemAction(bot: Bot, navigation: NavigationRuntime, seen?: (item: string) => number) {
+export function createCraftItemAction(bot: Bot, navigation: NavigationRuntime, seen?: (item: string) => SeenSource) {
   return defineAction({
     checkpointSchema: craftCheckpointSchema,
     name: CRAFT_ITEM,

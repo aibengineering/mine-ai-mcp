@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-bed-break
+tags:
+  - contract
+description: "Measure a survival break of a red bed: both halves to air, the item dropped at the head cell and the ticks the break takes, then the day uses before the break and after a bed is placed again in its cells (plan 2026-12-07-l4b-bed-take-back T1)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: bed-break
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - difficulty peaceful
+  - time set 6000
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # wall: whole-trial hang detector; each observation is bounded in server ticks in the contract.
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

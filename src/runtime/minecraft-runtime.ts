@@ -52,10 +52,12 @@ import { createCombatController, type CombatController } from "../survival/index
 import { CombatPerception } from "../survival/perception/combat/observations.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
+import { createRuntimeResources } from "./runtime-resources.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
 import { attachFireReflex } from "../survival/reflexes/fire.js";
 import { attachFootingReflex } from "../survival/reflexes/footing.js";
 import { guardFooting } from "../survival/weapons/footing-guard.js";
+import { createFootingClaim } from "../survival/control/combat/context.js";
 import { attachHostileReflex } from "../survival/reflexes/hostile.js";
 import { routeAroundHostiles } from "../survival/reflexes/hostile-routing.js";
 import { attachHungerReflex } from "../survival/reflexes/hunger.js";
@@ -76,6 +78,7 @@ export interface MinecraftRuntimeOptions {
   readonly onSurvivalReceipt?: (receipt: SurvivalReceipt) => void;
   readonly highlighter?: BlockHighlighter;
   readonly debugExecuteJavaScript?: boolean;
+  readonly collectionRandom?: () => number;
   readonly onDisconnect?: (reason: string) => void;
   /** Set: incoming lines that are command lines for the launcher (`!bots`) go to `chatCommands`, not the event log. */
   readonly chatCommandPrefix?: string | null;
@@ -346,14 +349,15 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     dimension: bot.game.dimension, x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z,
   } : null;
   // One watch per runtime: a bot pinned for ten minutes escapes on its next movement action (run 15: 14 % of bot time).
-  const pinned = new PinnedWatch({ position, windowMs: options.pinned?.windowMs });
+  const pinnedEscape = createPinnedEscape(bot, routesAsEscape);
+  const pinned = new PinnedWatch({ position, windowMs: options.pinned?.windowMs, facts: pinnedEscape.facts });
   // The one record of how this bot's routes end: navigation notes them, the runner counts a movement failure only if one failed.
   const routes = new RouteOutcomes();
   const runner = new ActionRunner({
     worldAge: () => bot.time?.age ?? null,
     highlighter: options.highlighter,
     pinned,
-    pinnedEscape: createPinnedEscape(bot, routesAsEscape),
+    pinnedEscape,
     routes,
     physicsStallMs: PHYSICS_STALL_MS,
     physicsExpected: () => currentVehicle(bot) === null,
@@ -427,7 +431,7 @@ function observeWorld(bot: Bot, botData: SqlBotData, options: MinecraftRuntimeOp
 
 /** Own every long-lived facility attached to one connected Minecraft bot. */
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
-  await using resources = new AsyncDisposableStack();
+  await using resources = createRuntimeResources(bot);
   const botData = resources.use(SqlBotData.create(options.botData));
   // One list per bot: routes read it through the provider, the region tools write it (ADR-012).
   const protectedRegions = new ProtectedRegionStore(botData, bot.username);
@@ -443,13 +447,10 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const frontier = observeWorld(bot, botData, options, resources);
   const perception = resources.use(new CombatPerception(bot));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
-  const combat = (options.createCombatController ?? createCombatController)(
-    bot,
-    navigation,
-    perception,
-    footingRecovery,
-    reflexes,
-  );
+  const footingClaim = createFootingClaim();
+  const combat = resources.adopt((options.createCombatController ?? createCombatController)(
+    bot, navigation, perception, footingRecovery, reflexes,
+  ), (owned) => owned.releasePolicyObservation?.());
   const survival = resources.use(new SurvivalObserver(bot, runner, reflexes, combat));
   const incidents = resources.adopt(
     observeIncidents(bot, navigation, {
@@ -531,12 +532,10 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   };
   const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
   bot.once("end", ended);
-  resources.defer(() => {
-    bot.off("end", ended);
-  });
+  resources.defer(() => { bot.off("end", ended); });
   const commandLines = options.chatCommandPrefix ? { prefix: options.chatCommandPrefix, ring: new ChatCommandRing() } : null;
   const chatCommands = commandLines?.ring ?? null;
-  resources.defer(observeBotEvents(bot, botData, runner, navigation, commandLines));
+  observeBotEvents(bot, botData, runner, navigation, commandLines, resources);
   let bodyDimension = bot.game.dimension;
   const retireWorld = () => {
     if (bodyDimension === bot.game.dimension) return;
@@ -545,9 +544,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
     runner.dimensionChanged(from, bodyDimension);
   };
   bot.on("game", retireWorld);
-  resources.defer(() => {
-    bot.off("game", retireWorld);
-  });
+  resources.defer(() => { bot.off("game", retireWorld); });
   const actions = createActions(
     {
       budgets: reflexes.budgets,
@@ -564,17 +561,17 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
         return { owner, activeAction };
       },
     },
-    { debugExecuteJavaScript: options.debugExecuteJavaScript },
+    { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
   installActionQueryCatalog(botData, actionSqlQueries(actions));
   resources.use(attachBreathReflex(bot, reflexes, () => navigation.diveBackstop?.() ?? null));
   resources.use(attachIdleWaterControl(bot, navigation, runner));
   resources.use(attachFireReflex(bot, reflexes, navigation.world, footingRecovery));
   resources.use(attachFootingReflex(reflexes, combat, footingRecovery, navigation.releaseForTakeover,
-    { maintain: () => guardFooting(bot, combat.policy.combat), release: () => bot.deactivateItem() }));
+    { maintain: () => guardFooting(bot, combat.policy.combat), release: () => bot.deactivateItem() }, () => footingClaim.owned()));
   resources.use(attachDragonReflex(bot, reflexes, combat));
   resources.use(attachEndermanGazeControl(bot, () => combat.activeEngagement()));
-  const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception));
+  const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception, { footingRecovery, footingClaim }));
   // The one place that holds both the navigation runtime and combat's live view of who is a threat, so the one place that
   // can join them: prices and vetoes (`hostile-routing.ts`).
   routeAroundHostiles(bot, navigation, hostiles, combat, options.stepFieldProvider);

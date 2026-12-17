@@ -24,6 +24,7 @@
     "avoided_food": ["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "enchanted_golden_apple"],
     "container": ["chest", "trapped_chest", "barrel", "hopper", "dropper", "dispenser"],
     "chest": ["chest", "trapped_chest", "ender_chest"],
+    "storage": ["chest", "trapped_chest", "barrel"],
     "projectile_entity": ["small_fireball", "trident"]
   },
   "why": {
@@ -42,8 +43,9 @@
     "station": "vanilla has no tag of crafting stations",
     "falling_block": "a full block that falls when unsupported: vanilla has no tag of them and minecraft-data has no gravity field (the other falling blocks are not full cubes)",
     "avoided_food": "the foods the hunger reflex never picks, each carrying an effect the model weighs for itself (this list is the only home of the choice: selectReflexFood, src/world/food.ts, skips the family); vanilla has no tag of them",
-    "container": "vanilla has no block tag of storage containers (shulker boxes come from the shulker_boxes tag)",
+    "container": "vanilla has no block or item tag of storage containers (shulker boxes come from the shulker_boxes tag, shipped for 1.21.4 only)",
     "chest": "vanilla has no block tag of chests: the chests whose lid an opaque block above stops (src/world/chest-clearance.ts)",
+    "storage": "vanilla has no tag of the blocks that store items without a use of their own: the container family also holds the hopper, the dropper and the dispenser; shulker boxes come from the shulker_boxes tag, shipped for 1.21.4 only",
     "projectile_entity": "the blaze's small fireball and thrown trident are shield projectiles beside arrows; the entity tag impact_projectiles also holds snowballs and eggs; tridents use direction guarding, not unmeasured arrow flight physics"
   }
 }

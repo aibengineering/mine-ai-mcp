@@ -14,6 +14,7 @@ import { ZERO_ARENA, arenaFrame, type ArenaFrame } from "../arena/frame.ts";
 import { CONTRACT_CHECKS } from "./checks.ts";
 import { fakeHarnessFor } from "./fake-harness.ts";
 import { fakeContractSubject, serverContractSubject } from "./subject.ts";
+import { refusedShaftCapA3 } from "./checks/refused-shaft-cap-a3.ts";
 
 /** Lane 3 (`LANE_SPACING` 512 on z) with an x offset no lane has, so a check that forgets or doubles either axis is seen. */
 const FRAMES: readonly { readonly label: string; readonly frame: ArenaFrame }[] = [
@@ -26,7 +27,7 @@ for (const check of CONTRACT_CHECKS) {
     for (const rate of check.fakeTickRates ?? [undefined]) {
       const name = `contract ${check.name} holds on the fake bot at ${label}${rate === undefined ? "" : ` (${rate} tps)`}`;
       test(name, { skip: check.waitsForFake }, async () => {
-        const harness = fakeHarnessFor(check.fixture, frame, rate === undefined ? {} : { ticksPerSecond: rate });
+        const harness = fakeHarnessFor(check.fixture, frame, rate === undefined ? {} : { ticksPerSecond: rate }, 0, check.fakePhysics, check.fakePhysics ? -61 : undefined);
         using _installed = harness.clock.install();
         await check.run(fakeContractSubject(harness, frame));
       });
@@ -37,6 +38,50 @@ for (const check of CONTRACT_CHECKS) {
 const FRAME = arenaFrame(ZERO_ARENA);
 const DRY_FEET = new Vec3(-2.5, -60, 0.5);
 const WET_FEET = new Vec3(0.5, -58.76, 0.5);
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`expired mode requests cannot change a later placement at ${ticksPerSecond} tps`, async () => {
+    const h = createFakeBot({ position: DRY_FEET, cells: { "2,-60,0": "stone" }, carried: { cobblestone: 2 }, server: { ticksPerSecond } });
+    const subject = fakeContractSubject(h, FRAME);
+    h.server.stop();
+    await assert.rejects(subject.setGameMode("adventure"), /not answered/);
+    assert.equal(h.bot.time.age, 24_000);
+    h.server.resume();
+    await h.clock.advance(100);
+    assert.equal(h.bot.game.gameMode, "survival");
+    await h.clock.settle(h.bot.placeBlock(h.bot.blockAt(new Vec3(2, -60, 0))!, new Vec3(-1, 0, 0)), 6_000);
+    assert.equal(h.bot.blockAt(new Vec3(1, -60, 0))!.name, "cobblestone");
+  });
+
+  test(`mode packets represent transitions at ${ticksPerSecond} tps`, async () => {
+    const h = createFakeBot({ server: { ticksPerSecond } });
+    const subject = fakeContractSubject(h, FRAME);
+    const changes: number[] = [];
+    h.bot._client.on("game_state_change", (packet: { gameMode: number }) => { changes.push(packet.gameMode); });
+    for (const mode of ["survival", "adventure", "survival", "survival"] as const) await subject.setGameMode(mode);
+    assert.deepEqual(changes, [2, 0]);
+  });
+
+  test(`cancellation at Adventure acknowledgement sends no later cap at ${ticksPerSecond} tps`, async () => {
+    const h = fakeHarnessFor(refusedShaftCapA3.fixture, FRAME, { ticksPerSecond }, 0, true, -61);
+    using _timers = h.clock.install();
+    let cancelledAt: number | undefined;
+    const onMode = (packet: { gameMode: number }) => {
+      if (packet.gameMode === 2 && cancelledAt === undefined) {
+        cancelledAt = h.clock.now();
+        h.bot.emit("end", "injected cancellation");
+      }
+    };
+    h.bot._client.on("game_state_change", onMode);
+    try { await assert.rejects(refusedShaftCapA3.run(fakeContractSubject(h, FRAME))); }
+    finally { h.bot._client.off("game_state_change", onMode); }
+    assert.notEqual(cancelledAt, undefined);
+    assert.equal(h.server.packets.filter(packet => packet.name === "block_place" && packet.atMs >= cancelledAt!).length, 0);
+    assert.equal(h.bot.game.gameMode, "survival");
+    await h.clock.settle(h.bot.placeBlock(h.bot.blockAt(new Vec3(1, -58, 0))!, new Vec3(-1, 0, 0)), 6_000);
+    assert.equal(h.bot.blockAt(new Vec3(0, -58, 0))!.name, "cobblestone");
+  });
+}
 
 for (const ticksPerSecond of [20, 10]) {
   const oneTick = 1_000 / ticksPerSecond;

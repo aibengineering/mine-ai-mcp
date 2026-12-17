@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { placeShapes } from "../../world/block-offset.js";
+import { shiftedShapes } from "../../world/block-offset.js";
 import { MemoryWorld } from "./memory-world.js";
 import { collisionBoxesAt } from "./world.js";
 
@@ -23,7 +23,7 @@ test("a block without offset hands back its own boxes, allocating nothing", () =
 
 test("an offset block's data box is placed where the server has it at Ayla's cell", () => {
   const [box] = collisionBoxesAt(loaded(0.25), AT.x, AT.z);
-  const [expected] = placeShapes([[0.15625, 0, 0.15625, 0.34375, 1, 0.34375]], 0.25, AT.x, AT.z);
+  const [expected] = shiftedShapes([[0.15625, 0, 0.15625, 0.34375, 1, 0.34375]], AT.x, AT.z, 0.25);
   assert.ok(box !== undefined && expected !== undefined);
   assert.deepEqual([box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ], expected);
   assert.ok(Math.abs(box.minX - 0.622917) < 1e-6 && Math.abs(box.minZ - 0.55625) < 1e-6, `${box.minX}, ${box.minZ}`);

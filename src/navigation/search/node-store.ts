@@ -10,9 +10,42 @@
  * arrays alongside, in the same index. This is Baritone's PathNode with
  * primitive fields, laid out the way JavaScript can keep it unboxed.
  */
-import type { GeneratedMovement, PlanningState } from "../movements/catalogue.js";
+import type { GeneratedMovement, PlanningState, RouteFeet } from "../movements/catalogue.js";
+import type { ArrivalFrontier } from "./arrival-frontier.js";
 
 const INITIAL_CAPACITY = 1024;
+
+/** The nodes from the first step out of the root to `node`, in walking order. */
+export function routeNodes(store: NodeStore, node: number): readonly number[] {
+  const nodes: number[] = [];
+  for (let cursor = node; store.parent[cursor] !== -1; cursor = store.parent[cursor]!) nodes.push(cursor);
+  nodes.reverse();
+  return nodes;
+}
+
+/** Choose the closest live first hurting landing after ordinary search exhausts. */
+export function bestHurtingArrival(store: NodeStore, arrivals: ArrivalFrontier): number {
+  let best = -1;
+  for (let node = 0; node < store.length; node++) {
+    const parent = store.parent[node]!;
+    if (parent < 0 || store.hurtDrops[parent] !== 0 || store.hurtDrops[node] !== 1 || !arrivals.isLive(node)) continue;
+    if (best < 0 || store.progress[node]! < store.progress[best]! ||
+      (store.progress[node] === store.progress[best] && store.cost[node]! < store.cost[best]!)) best = node;
+  }
+  return best;
+}
+
+/** Build the route's feet lazily, only when a dig needs them. */
+export function routeFeetOf(store: NodeStore, node: number): RouteFeet {
+  let feet: Set<number> | undefined;
+  return { has(key) {
+    if (!feet) {
+      feet = new Set();
+      for (let cursor = node; cursor !== -1; cursor = store.parent[cursor]!) feet.add(store.key[cursor]!);
+    }
+    return feet.has(key);
+  } };
+}
 
 export class NodeStore {
   #capacity = INITIAL_CAPACITY;
@@ -29,6 +62,7 @@ export class NodeStore {
   estimate = new Float64Array(INITIAL_CAPACITY);
   /** Scaffold blocks left on arrival. */
   remaining = new Int32Array(INITIAL_CAPACITY);
+  hurtDrops = new Int32Array(INITIAL_CAPACITY);
   depth = new Int32Array(INITIAL_CAPACITY);
   /** The node this one was reached from, or -1 for the root. */
   parent = new Int32Array(INITIAL_CAPACITY);
@@ -55,6 +89,7 @@ export class NodeStore {
     this.progress[node] = heuristic;
     this.estimate[node] = estimate;
     this.remaining[node] = state.node.remainingScaffolds;
+    this.hurtDrops[node] = state.node.hurtDrops ?? 0;
     this.depth[node] = depth;
     this.parent[node] = parent;
     this.state[node] = state;
@@ -76,6 +111,7 @@ export class NodeStore {
     this.progress = grown(this.progress, this.#capacity);
     this.estimate = grown(this.estimate, this.#capacity);
     this.remaining = grown(this.remaining, this.#capacity);
+    this.hurtDrops = grown(this.hurtDrops, this.#capacity);
     this.depth = grown(this.depth, this.#capacity);
     this.parent = grown(this.parent, this.#capacity);
   }

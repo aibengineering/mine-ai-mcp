@@ -5,8 +5,28 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import type { ChatInput } from "../mind.ts";
+import { decideChat } from "./chat-routing.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+
+test("chat reads the chosen stance without keeping it, and a host without a keeper still chats", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: false,
+    combatDefaults: { engagement: "respond_to_threats", critical_health: 8, engage_min_health: 12, recover_to_health: 18 }, combatSet: {} } };
+  const seen: ChatInput[] = [];
+  const mind = scriptedMind().mind;
+  mind.chat = async (input) => { seen.push(input); return { route: "ignore", say: "", request: "" }; };
+  const persona = testPersona({ settings: { ...testPersona().settings, combatStance: "defend_and_run" } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+  await agent.handle(say("Steve", "hello"));
+  assert.equal(seen[0]?.combatStance?.name, "defend_and_run");
+  assert.equal(seen[0]?.combatStance?.inForce, false);
+  assert.deepEqual(runtime.combatEdits, [], "chat reads must never reapply a stance");
+  const { combatStanceView: _keeper, ...host } = agent["chatHost"];
+  await decideChat(host, say("Steve", "hello again"), undefined, 0, undefined);
+  assert.equal(seen[1]?.combatStance, undefined);
+});
 
 test("chatting while working is answered at once and the work goes on", async (t) => {
   const runtime = new FakeRuntime();
@@ -171,7 +191,7 @@ test("under an order, what it starts doing and why is given to the chat tier, wh
   await agent.handle(say("Steve", "get me 2 dirt"));
   await until(() => runtime.said.length === 3);
   assert.deepEqual(runtime.said, ["Sure.", "Digging a bit of dirt for you.", "Got it!"]);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /working on what you were asked \("get 2 dirt"\)\. Now you start gathering 2 dirt for getting 2 dirt\./u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /working on what you were asked \("get 2 dirt"\)\. Now you start "gathering 2 dirt for getting 2 dirt"\./u);
 
   // Its own goal: the same work, no line.
   planner.reply({ objective: "get 2 dirt" });

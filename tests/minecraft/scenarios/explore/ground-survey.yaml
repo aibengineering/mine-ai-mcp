@@ -1,0 +1,57 @@
+template: ../../templates/flat-single-action.yaml
+name: ground-survey-of-chunk-windows
+tags: [regression, exclusive]
+description: >-
+  The ground of each chunk's central 10 x 10 window is recorded by the frontier walk (plan 2026-12-11-l5-home-record
+  Task 5). Four fixture chunks 12..15 (blocks x 192..255, z 0..15) lie 12 or more chunks east of the actor, beyond the
+  server view distance, so the walk has to scan them when the actor comes near. Chunk 12 is flat grass: spread 0, no
+  wet columns. Chunk 13 holds a 5 x 4 water pond in its window: at least 20 wet columns. Chunk 14 holds ten oak logs
+  with leaves in its window: at least 10 tree columns. Chunk 15 holds a four-step stone stair across its window:
+  a ground spread of at least 3. The driver walks the actor east and reads the four rows of frontier_chunk_ground.
+
+world:
+  gamerules:
+    randomTickSpeed: 0
+
+geometry:
+  # Chunk 13 (blocks x 208..223): the window is x 211..220, z 3..12. The pond is x 214..218, z 6..9 (water source
+  # blocks on the flat grass at y -60): its flow stays out of chunk 12's window (x 195..204) and chunk 14's (x 227..236).
+  - fill: { block: water, from: [214, -60, 6], to: [218, -60, 9] }
+  # Chunk 14 (blocks x 224..239): the window is x 227..236, z 3..12. Ten oak logs in row z 3 (two high), leaves on top
+  # (persistent, so they do not decay into air before the walk).
+  - fill: { block: "oak_log", from: [227, -60, 3], to: [236, -59, 3] }
+  - fill: { block: "oak_leaves[persistent=true]", from: [227, -58, 3], to: [236, -58, 3] }
+  # Chunk 15 (blocks x 240..255): the window is x 243..252, z 3..12. Stone steps up to y -61, -60, -59, -58 in
+  # shares of 30, 30, 20 and 20 columns: the lower median of the dry grounds is -60 (ground_y -59), the spread is 3.
+  - fill: { block: stone, from: [243, -61, 3], to: [245, -61, 12] }
+  - fill: { block: stone, from: [246, -61, 3], to: [248, -60, 12] }
+  - fill: { block: stone, from: [249, -61, 3], to: [250, -59, 12] }
+  - fill: { block: stone, from: [251, -61, 3], to: [252, -58, 12] }
+
+# The four fixture chunks stay loaded for the whole trial: the tick commands force them every tick, as the crops
+# scenario does (Mine Labs releases the arena pin after the join, which would unload them otherwise).
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+  - "forceload add 192 0 255 15"
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/ground-survey.ts
+
+params:
+  # The walk's end: block x 180, in chunk 11, four chunks from chunk 15's edge, so chunks 12..15 are inside the
+  # view distance of the bot there. The start (x 0.5) is 12 chunks from chunk 12: outside any view distance under 12.
+  target: [180, -60, 8]
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

@@ -13,25 +13,28 @@ import { observeNavigationEvents } from "./navigation-events.js";
 import { observeBotStatus } from "./bot-status.js";
 import type { ChatCommandRing } from "./chat-commands.js";
 import { observePlayerEvents } from "./player-events.js";
+import { watchCaves } from "./cave-watch.js";
+import { createMobSightings } from "../world/mob-sightings.js";
 import type { MinecraftRuntimeOptions } from "./minecraft-runtime.js";
 
-/** Starts the observers that write what happens to the bot into its event log; the returned function stops them all. */
+/** Register event observers with the runtime's disposal stack, before its database closes. */
 export function observeBotEvents(
   bot: Bot,
   botData: SqlBotData,
   runner: ActionRunner,
   navigation: NavigationRuntime,
   commandLines: { readonly prefix: string; readonly ring: ChatCommandRing } | null,
-): () => void {
+  resources: AsyncDisposableStack,
+): void {
+  resources.adopt(createMobSightings(bot), (sightings) => sightings.dispose());
+  resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
   const stops = [
     observePlayerEvents(bot, botData, (reason) => runner.cancelActive(reason, { kind: "death" }), commandLines ?? undefined),
     observeEquipmentEvents(bot, botData),
     observeNavigationEvents(navigation, bot.username, botData),
     observeBotStatus(bot, botData),
   ];
-  return () => {
-    for (const stop of stops.toReversed()) stop();
-  };
+  for (const stop of stops) resources.defer(stop);
 }
 
 /** Select an incident directory and register cleanup when the runtime owns it. */

@@ -20,16 +20,29 @@ console.error("boot stderr line");
 process.stdout.write("boot stdout line\\n");
 if (mode.startsWith("exit:")) process.exit(Number(mode.slice(5)));
 if (mode.startsWith("flood:")) process.exit(4);
+const transportWhen = mode.startsWith("transport:") ? mode.slice("transport:".length) : undefined;
+const transports = () => {
+  send({ type: "transportFailure", reason: "socket reset" });
+  send({ type: "transportFailure", reason: "second reason" });
+  send({ type: "log", message: "transport sent" });
+};
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type === "init" && mode === "die-on-init") process.exit(5);
   if (message.type === "init") {
     send({ type: "log", message: "init " + JSON.stringify({ hasEnv: "env" in message, env: message.env, artifacts: process.env.MINE_LABS_ARTIFACTS_DIR, spawned: process.env.SPAWN_MARK }) });
+    if (transportWhen === "before-ready" || transportWhen === "after-stop") transports();
     send({ type: "ready" });
   }
   if (message.type === "arranged") send({ type: "prepared" });
-  if (message.type === "start") send({ type: "finish", completion: { status: "succeeded", detail: "d".repeat(3000) } });
-  if (message.type === "stop") process.exit(0);
+  if (message.type === "start") {
+    if (transportWhen !== "during-work") send({ type: "finish", completion: { status: "succeeded", detail: "d".repeat(3000) } });
+    if (transportWhen === "during-work" || transportWhen === "after-finish") transports();
+  }
+  if (message.type === "stop") {
+    if (transportWhen === "after-stop") process.stdout.write(JSON.stringify({ type: "transportFailure", reason: "late" }) + "\\n", () => process.exit(0));
+    else process.exit(0);
+  }
 });
 `;
 
@@ -59,11 +72,18 @@ function launch(mode: string, extra: Partial<mineLabs.LaunchScenarioClientOption
   const { client, ...definition } = scenario;
   const logs: string[] = [];
   const completions: ClientCompletion[] = [];
+  const transports: string[] = [];
+  const marked = Promise.withResolvers<void>();
   const process_ = mineLabs.launchScenarioClient({
     client, scenario: definition, host: "127.0.0.1", port: 25565, username: "Walker", version: "1.21.4", artifactsDirectory: "lane-artifacts",
-    log: (message) => logs.push(message), onChat: () => {}, onCompletion: (completion) => completions.push(completion), ...extra,
+    log: (message) => {
+      logs.push(message);
+      if (message.endsWith("transport sent")) marked.resolve();
+    },
+    onChat: () => {}, onCompletion: (completion) => completions.push(completion),
+    onTransportFailure: (reason) => transports.push(reason), ...extra,
   });
-  return { client: process_, logs, completions };
+  return { client: process_, logs, completions, transports, marked: marked.promise };
 }
 
 /** The `init` report the fixture logged, parsed. */
@@ -145,6 +165,60 @@ test("output past the bound drops the oldest lines and says how many", async () 
   const { client, logs } = launch("flood:1000", { clientProvider: () => ahead });
   await assert.rejects(client.ready, /exited with code 4 before it was handed over/u);
   assert.ok(logs.some((entry) => /\d+ earlier output lines? dropped/u.test(entry)), JSON.stringify(logs.slice(0, 3)));
+});
+
+test("a transport failure before ready reaches onTransportFailure once, with the first reason, and never completes the trial", async () => {
+  const { client, transports, completions, marked } = launch("transport:before-ready");
+  await client.ready;
+  await marked;
+  assert.deepEqual(transports, ["socket reset"]);
+  assert.deepEqual(completions, []);
+  await client.stop("test complete");
+});
+
+test("a transport failure during work reaches onTransportFailure once and does not complete the trial", async () => {
+  const { client, transports, completions, marked } = launch("transport:during-work");
+  await client.ready;
+  client.arranged();
+  await client.prepared;
+  client.start();
+  await marked;
+  assert.deepEqual(transports, ["socket reset"]);
+  assert.deepEqual(completions, []);
+  await client.stop("test complete");
+});
+
+test("a transport failure after a successful finish reaches onTransportFailure and leaves the first completion alone", async () => {
+  const { client, transports, completions, marked } = launch("transport:after-finish");
+  await client.ready;
+  client.arranged();
+  await client.prepared;
+  client.start();
+  await marked;
+  assert.deepEqual(transports, ["socket reset"]);
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0]!.status, "succeeded");
+  await client.stop("test complete");
+});
+
+test("a transport failure from a client handed over alive reaches onTransportFailure once and never completes the trial", async () => {
+  const { client: spec } = clientSpec("transport:before-ready");
+  const ahead = mineLabs.spawnClientAhead(spec);
+  const { client, transports, completions, marked } = launch("transport:before-ready", { clientProvider: () => ahead });
+  await client.ready;
+  await marked;
+  assert.deepEqual(transports, ["socket reset"]);
+  assert.deepEqual(completions, []);
+  await client.stop("test complete");
+});
+
+test("a transport failure before stop reaches onTransportFailure, and one reported after stop is ignored", async () => {
+  const { client, transports, marked } = launch("transport:after-stop");
+  await client.ready;
+  await marked;
+  assert.deepEqual(transports, ["socket reset"]);
+  await client.stop("test complete");
+  assert.deepEqual(transports, ["socket reset"]);
 });
 
 test("a provider that throws fails the launch with the user's name and the cause", () => {

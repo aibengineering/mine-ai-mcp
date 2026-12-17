@@ -1,6 +1,6 @@
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { standStill, wearArmor } from "../../../src/runtime.ts";
+import { standStill, waitForScenarioFact, wearArmor } from "../../../src/runtime.ts";
 import type { MineAiScenarioContext } from "../../../src/scenario-client.ts";
 
 export interface Site {
@@ -26,13 +26,8 @@ export const canopy: Site = {
   ],
 };
 
-export async function observe(bot: Bot, fact: () => boolean, label: string): Promise<void> {
-  // Arrangement and explicit stimulus must settle before the runner's outer deadline.
-  for (let tick = 0; tick < 400; tick++) {
-    if (fact()) return;
-    await bot.waitForTicks(1);
-  }
-  throw new Error(`Did not observe ${label} within 20 seconds.`);
+export async function observe(bot: Bot, fact: () => boolean, label: string, signal = new AbortController().signal): Promise<void> {
+  await waitForScenarioFact({ bot, signal }, fact, label);
 }
 
 /**
@@ -79,7 +74,7 @@ export async function arrange(context: MineAiScenarioContext, site: Site): Promi
     bot.chat(
       '/execute if items entity @s armor.head iron_helmet if items entity @s armor.chest iron_chestplate if items entity @s armor.legs iron_leggings if items entity @s armor.feet golden_boots run tellraw @s "HAZARD_ARMOR_CONFIRMED"',
     );
-    await observe(bot, () => confirmed, "server equipment confirmation");
+    await observe(bot, () => confirmed, "server equipment confirmation", context.signal);
   } finally {
     bot.off("messagestr", onMessage);
   }

@@ -17,6 +17,8 @@ Steps so far, oldest first:
 3. get 3 oak_log -> failed: step3 0 step3 8 step3 16 step3 25 step3 34 step3 43 step3 52 step3 61 step3 70 step3 79 step3 88 step3 97 step3 106 step3 116 step3 126 step
 4. get 4 oak_log -> done: step4 0 step4 8 step4 16 step4 25 step4 34 step4 43 step4 52 step4 61 step4 70 step4 79 step4 88 step4 97 step4 106 step4 116 step4 126 step
 
-Steps that failed lately in this objective (sent again as they are, they fail again; the reason says what to do instead; one that failed twice is refused):
-- craft 1 cooked_beef, failed 2 times, the last 1 minute ago (refused now): failure1 0 failure1 11 failure1 23 failure1 35 failure1 47 failure1 59 failure1 71 failure1 83 failure1 95 failure1 107 failure1 120 failure1 133 failure1 146 failure1 159 failure1 172 failure1 185 failure1 198 failure1.
+Since this objective began (4 steps, 5 min): carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"
+
+Steps that failed lately in this objective (the reason says what to do instead):
+- craft 1 cooked_beef, failed 2 times, the last 1 minute ago (refused now: do not send it): failure1 0 failure1 11 failure1 23 failure1 35 failure1 47 failure1 59 failure1 71 failure1 83 failure1 95 failure1 107 failure1 120 failure1 133 failure1 146 failure1 159 failure1 172 failure1 185 failure1 198 failure1.
 - craft 2 cooked_beef, 2 minutes ago: failure2 0 failure2 11 failure2 23 failure2 35 failure2 47 failure2 59 failure2 71 failure2 83 failure2 95 failure2 107 failure2 120 failure2 133 failure2 146 failure2 159 failure2 172 failure2 185 failure2 198 failure2.

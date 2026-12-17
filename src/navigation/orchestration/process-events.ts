@@ -34,6 +34,18 @@ export interface NavigationCalculationFailureEvent {
 
 export type NavigationCalculationFailureResult = { readonly kind: "completed" } | { readonly kind: "continue" };
 
+/**
+ * One search's terminal calculation, reported once: `complete` reached the goal's route, `partial` is a route segment
+ * that the run will continue from, `failed` found none within its limits. `unharvestable` counts, per registry block
+ * identity, the distinct cells this search's policy refused because no carried tool can harvest them. `searchId` is the
+ * `<runId>:search:<n>` of the run's telemetry: unique per search, across the run's route restarts too.
+ */
+export interface NavigationSearchSettled {
+  readonly searchId: string;
+  readonly kind: "complete" | "partial" | "failed";
+  readonly unharvestable: ReadonlyMap<number, number>;
+}
+
 const REFUSAL_PHRASES: Readonly<Record<string, (count: number) => string>> = {
   opens_into_liquid: (count) => `${count} digs would open into water or lava`,
   under_water: (count) => `${count} under water`,

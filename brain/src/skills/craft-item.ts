@@ -7,7 +7,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { houseReserve } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
 import { getItems } from "./get-items.ts";
-import { once } from "./single-action.ts";
+import { once, wearGained } from "./single-action.ts";
 
 /**
  * Crafts one item. A table close by is used where it stands; else the runtime sets a carried one down. With no room for
@@ -15,9 +15,10 @@ import { once } from "./single-action.ts";
  * carried, one is made first (run 12: "needs inventory room to store 1 stone_shovel", "No crafting_table is carried").
  */
 export async function craftItem(context: SkillContext, step: Extract<Step, { skill: "craft_item" }>, why: string): Promise<SkillResult> {
+  const before = await context.runtime.status();
   // The walk to a table keeps an unfinished house's blocks (the table may be far: it lays what it needs to cross).
   await walkToStation({ ...context, walkKeep: (await houseReserve(context)).keep }, CRAFTING_STATION);
-  const run = () => once(context, "craft_item", { items: [{ item_name: step.item, count: step.count }] }, why, `crafted ${step.count} ${step.item}`);
+  const run = async () => wearGained(context, before, await once(context, "craft_item", { items: [{ item_name: step.item, count: step.count }] }, why, `crafted ${step.count} ${step.item}`));
   const first = await run();
   if (first.status !== "failed") return first;
   if (FULL_INVENTORY.test(first.detail) && (await makeRoom(context, await consumedBy(context.runtime, "craft_item", { items: [{ item_name: step.item, count: step.count }] })))) return run();

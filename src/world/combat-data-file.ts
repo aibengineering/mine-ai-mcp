@@ -23,8 +23,15 @@ export interface MeasuredItemAttack {
   readonly attackSpeed: number;
 }
 
+export interface MeasuredArmour {
+  readonly slot: "head" | "torso" | "legs" | "feet";
+  readonly armor: number;
+  readonly toughness: number;
+}
+
 /** What one combat-data check logs on its `MEASURED` line: the mob check gives the first three fields, the item check the last two. */
 export interface MeasuredPart {
+  readonly armour?: Readonly<Record<string, MeasuredArmour>>;
   readonly mobs?: Readonly<Record<string, MeasuredMob>>;
   readonly varies?: Readonly<Record<string, readonly string[]>>;
   readonly skipped?: readonly string[];
@@ -33,6 +40,7 @@ export interface MeasuredPart {
 }
 
 export interface CombatDataFile {
+  readonly armour?: Readonly<Record<string, MeasuredArmour>>;
   /** The version of the server that was measured. */
   readonly version: string;
   readonly bareHand: MeasuredItemAttack;
@@ -44,4 +52,23 @@ export interface CombatDataFile {
   readonly varies: Readonly<Record<string, readonly string[]>>;
   /** Registry entities the measurement could not read (not living, or a boss the box could not hold). */
   readonly skipped: readonly string[];
+}
+
+type CombatDataFileInput = Omit<CombatDataFile, "armour"> & {
+  readonly armour?: Readonly<Record<string, Omit<MeasuredArmour, "slot"> & { readonly slot: string }>>;
+};
+
+/** Check JSON's widened armour slots before exposing the shipped file as typed combat data. */
+export function readCombatDataFile(file: CombatDataFileInput): CombatDataFile {
+  const { armour, ...rest } = file;
+  if (armour === undefined) return rest;
+  const checked: Record<string, MeasuredArmour> = {};
+  for (const [item, piece] of Object.entries(armour)) {
+    const { slot } = piece;
+    if (slot !== "head" && slot !== "torso" && slot !== "legs" && slot !== "feet") {
+      throw new Error(`combat data ${file.version}: armour ${item} has invalid slot ${JSON.stringify(slot)}; expected head, torso, legs or feet`);
+    }
+    checked[item] = { ...piece, slot };
+  }
+  return { ...rest, armour: checked };
 }

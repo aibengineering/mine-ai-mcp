@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-attribute-keys
+tags:
+  - contract
+description: "Every attribute the client holds for its own body equals the server's own total, after max_health, fall_damage_multiplier and safe_fall_distance bases are set (a stale entity_update_attributes id table files one attribute under another's label). Contract check tests/minecraft/contract/checks/attribute-keys.ts, real server only (bot-contract.test.ts skips it on the fake); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: attribute-keys
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

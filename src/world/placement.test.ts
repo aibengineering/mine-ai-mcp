@@ -10,6 +10,7 @@ import {
   createFakeClock,
 } from "../test-support/fake-bot/index.js";
 import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
+import { isBedBlock } from "../actions/sleep/bed-placement.js";
 import { placementAt } from "../test-support/placement-request.js";
 import { placeBlock, type InventoryItem, type WorldBlock } from "./placement.js";
 import { SERVER_CLOCK_STOPPED_MS } from "./world-age.js";
@@ -124,7 +125,7 @@ test("places an oriented block while sneaking and always releases sneak", async 
   const { bot, clock, server, item } = placer("red_bed");
   using _timers = clock.install();
 
-  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target, { matches: (block: WorldBlock) => block.name.endsWith("_bed"), lookDirection: new Vec3(1, 0, 0) })), QUARTER_TURN_MS);
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target, { matches: (block: WorldBlock) => isBedBlock(bot, block.name), lookDirection: new Vec3(1, 0, 0) })), QUARTER_TURN_MS);
 
   assert.equal(result.kind, "placed");
   // `forceLook: "ignore"` leaves the look where `look` turned it, and `swingArm: "right"` is the arm_animation of hand 0.
@@ -213,7 +214,7 @@ test("does not accept half of a multi-block placement", async () => {
   const result = await clock.settle(placeBlock(bot, {
       ...placementAt(bot, item, foot),
       expectedCells: [foot, head],
-      matches: (block: WorldBlock) => block.name.endsWith("_bed"),
+      matches: (block: WorldBlock) => isBedBlock(bot, block.name),
       lookDirection: new Vec3(1, 0, 0),
     }), QUARTER_TURN_MS + TWO_TIME_PACKETS_MS);
 
@@ -238,7 +239,7 @@ test("waits for every cell of a multi-block placement", async () => {
   const result = await clock.settle(placeBlock(bot, {
       ...placementAt(bot, item, foot),
       expectedCells: [foot, head],
-      matches: (block: WorldBlock) => block.name.endsWith("_bed"),
+      matches: (block: WorldBlock) => isBedBlock(bot, block.name),
       lookDirection: new Vec3(1, 0, 0),
     }), QUARTER_TURN_MS);
 

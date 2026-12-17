@@ -1,17 +1,17 @@
 // Who a chat line is for: the names it calls, the exchange with the speaker, the others chatting, the chat prompt's name lists (ADR-017).
 import type { ChatInput, ChatLine, StepRecord } from "./mind.ts";
+import { fetchablePlace } from "./skills/explore.ts";
 
 /**
- * Where the last explore for `block` said one is known ("the nearest oak_log you know of is <where>, around x z: ..."),
- * or null: none explored for it, its result named none, or a `get_items` of it failed since (then it is not fetchable
- * and exploring is fair). From the step records only.
+ * Where the last explore for `block` said `get_items` goes to one ("20 blocks east, around 30 4"), or null: none explored
+ * for it, its result named no such place, or a `get_items` of it failed since (exploring is fair). From the step records only.
  */
 export function knownByEarlierExplore(steps: readonly StepRecord[], block: string): string | null {
   for (const record of steps.toReversed()) {
     if (record.step.startsWith("get ") && record.outcome === "failed" && record.step.split(/[^a-z0-9_]+/u).includes(block)) return null;
     if (!record.step.startsWith("explore ") || !record.step.endsWith(` for ${block}`)) continue;
     // Done or failed: a walk that stopped still names the block it knows (`skills/explore.ts` adds that before it decides the outcome).
-    return record.detail.includes("you know of") ? /you know of is (.*?): get_items /u.exec(record.detail)?.[1] ?? record.detail : null;
+    return fetchablePlace(record.detail, block);
   }
   return null;
 }

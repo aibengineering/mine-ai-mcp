@@ -53,14 +53,14 @@ for (const location of ["no houses", "far", "standing"] as const) test(`start, e
   if (location === "far") f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, x: 13 } };
   const run = await f.run();
   await f.runner.recordStep(f.work, WALK, run, f.runtime.snapshot);
-  assert.equal(f.calls.status, 3, "start baseline, end read, and the read after the visit check (activityOf reuses the last)");
+  assert.equal(f.calls.status, 4, "start baseline, the read before navigate, end read, and the read after the visit check (activityOf reuses the last)");
   assert.equal(f.calls.readSigns, near ? 1 : 0);
   assert.equal(f.calls.cellsAt + f.calls.blockKinds + f.calls.itemFamily + f.calls.craftingNeeds, 0);
   assert.equal(f.runtime.submitted.length, 1, "standing visit adds only read_signs; no house adds no call");
   if (near) {
     for (let i = 0; i < 20; i += 1) await f.run();
     assert.equal(f.calls.readSigns, 1, "staying near for 20 more step ends never checks again");
-    assert.equal(f.calls.status, 63, "three status reads per step end; no status call inside the standing-sign check");
+    assert.equal(f.calls.status, 84, "four status reads per step with one action; no status call inside the standing-sign check");
     assert.equal(f.runtime.submitted.length, 21, "subsequent nearby steps only navigate");
   }
 });
@@ -71,13 +71,13 @@ test("an unavailable step-end status skips the visit; activityOf retains its fal
   let reads = 0;
   f.runtime.status = async () => {
     reads += 1;
-    if (reads === 2) throw new Error("end status unavailable");
+    if (reads === 3) throw new Error("end status unavailable");
     return status();
   };
   const run = await f.run();
   assert.equal(run.after, null);
   await f.runner.recordStep(f.work, WALK, run, f.runtime.snapshot);
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
   assert.equal(f.calls.readSigns, 0);
 });
 
@@ -142,7 +142,7 @@ test("the unfinished house is claimed at a visit and keeps the observed claim", 
   assert.deepEqual(f.memory.building.unfinished?.claim, CLAIM);
 });
 
-test("a blank sign at a visit is filled: four runtime calls and one model call", async () => {
+test("a blank sign at a visit is filled: six status reads and one model call", async () => {
   const f = fixture();
   f.runtime.signs = [sign(["", "", "", ""])];
   let models = 0;
@@ -151,7 +151,7 @@ test("a blank sign at a visit is filled: four runtime calls and one model call",
   const placed = f.runtime.submitted.filter(({ tool }) => tool === "place_sign");
   assert.equal(placed.length, 1);
   assert.equal(placed[0]?.input.fill_blank, true);
-  assert.equal(f.calls.status, 4, "baseline, end, pre-fill status, and the status read again after the visit acted");
+  assert.equal(f.calls.status, 6, "baseline, before navigate, end, pre-fill status, before place_sign, and the status read again after the visit acted");
   assert.equal(f.calls.readSigns, 1);
   assert.equal(f.calls.blockKinds + f.calls.cellsAt + f.calls.itemFamily + f.calls.craftingNeeds, 0);
   assert.equal(models, 1);
@@ -175,8 +175,8 @@ for (const row of [
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, row.reserved ? 0 : 1);
   assert.equal(f.calls.readSigns, 1);
   assert.ok(f.logs.some((line) => line.includes(row.reserved ? "no_sign" : "placed")));
-  if (!row.reserved) assert.equal(Object.values(f.calls).reduce((sum, count) => sum + count, 0), 12,
-    "all runtime calls of the crafting visit step: start and end status, craft, placement and the status read after the visit");
+  if (!row.reserved) assert.equal(Object.values(f.calls).reduce((sum, count) => sum + count, 0), 15,
+    "all runtime calls of the crafting visit step: start and end status, craft, placement, the status read after the visit and one before each of the three actions");
   assert.equal((await f.run()).result.status, "done", "the body remains usable after crafting or no_sign");
   assert.equal(f.calls.readSigns, 1);
 });

@@ -8,8 +8,11 @@ import { findLoadedBlockPositions } from "../world/loaded-block-scan.js";
 import { SqlBotData, worldWriteRetryDelayMs } from "../bot-data/index.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
-import { CHUNK_WIDTH, chunkPosition, loadedColumns } from "../world/chunks.js";
+import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
 import { startLegacyFrontierImport, type LegacyFrontierImport } from "./legacy-frontier-import.js";
+import { stateObservation, type LoadedBlock } from "../navigation/index.js";
+import { materialSkyMarks, type WindowGround } from "../world/chunk-sky.js";
+import { treePartTest } from "../world/target-situation.js";
 
 export interface SessionFrontierStatus {
   observedChunks: number;
@@ -61,7 +64,17 @@ interface ChunkScan {
   readonly scannedAt: string;
   readonly surfaceWaterFraction: number;
   readonly materials: readonly string[];
+  /** Each material's sky mark (`open`, `under_water` or `roofed`), by material name. */
+  readonly skyMarks: ReadonlyMap<string, string>;
+  /** The ground of the chunk's central window, or null when no column of it was read. */
+  readonly ground: WindowGround | null;
   readonly biomes: ReadonlyArray<readonly [name: string, count: number]>;
+}
+
+/** How a recorder reads a palette state for the sky marks: its observation and whether its block is a tree part. */
+interface SkyReaders {
+  readonly observe: (stateId: number) => LoadedBlock;
+  readonly isTreePart: (block: LoadedBlock) => boolean;
 }
 
 interface PendingChunk extends FrontierChunk {
@@ -92,6 +105,12 @@ export interface FrontierTiming {
 export const RESCAN_AFTER_MS = 10 * 60_000;
 
 type SurfaceKind = "air" | "water" | "other";
+
+/** How a recorder reads a palette state for the sky marks: its observation and whether its block is a tree part. */
+interface SkyReaders {
+  readonly observe: (stateId: number) => LoadedBlock;
+  readonly isTreePart: (block: LoadedBlock) => boolean;
+}
 
 const SECTION_HEIGHT = 16;
 const CHUNK_SURFACE_CELLS = CHUNK_WIDTH * CHUNK_WIDTH;
@@ -130,7 +149,7 @@ const ROUTINE_MATERIALS = new Set([
   "deepslate_diamond_ore",
 ]);
 
-/** How far around the bot loaded blocks count as seen for the crafting planner (run 10: Mira, at the surface). */
+/** How far around the bot (3D, from the floored feet) a loaded block counts as seen for the crafting planner; the scan reaches this far horizontally through the whole column, so `nearest` can be farther (spec 2026-11-28-craft-source-by-distance D1). */
 export const SEEN_RADIUS = 32;
 /** Loaded blocks of one kind counted at most: enough to tell near from none, cheap to ask. */
 export const SEEN_CAP = 64;
@@ -138,50 +157,66 @@ export const SEEN_CAP = 64;
 export const SEEN_TTL_MS = 20_000;
 export const SEEN_MOVED = 8;
 
+export interface SeenSource {
+  readonly count: number;
+  readonly nearest: number | null;
+}
+
 /**
  * How much of an item the explored world has, for the crafting planner's ties: over the blocks it is gathered from,
  * the most of the loaded blocks of that kind within {@link SEEN_RADIUS} of the bot (up to {@link SEEN_CAP}) or the
  * recorded chunks that hold it (the frontier leaves out stone, deepslate and the like, so those count by what is
  * near). Run 10: a stone pickaxe planned cobbled_deepslate at the surface, Mira dug toward it for 18 minutes, with
- * stone underfoot. Each block kind is scanned once per {@link SEEN_TTL_MS}.
+ * stone underfoot. The count uses 3D distance from floored feet. Answers read while the bot's own column has no blocks
+ * are not cached (r51: 37 plans in the 9-11 seconds after respawn named cobbled_deepslate). Each block kind is otherwise scanned once per {@link SEEN_TTL_MS}.
  */
 export function seenInWorld(
   bot: Bot,
   frontier: Pick<SessionFrontier, "chunksWithMaterial">,
   now: () => number = monotonicNow,
-): (item: string) => number {
-  let byBlock = new Map<string, number>();
+): (item: string) => SeenSource {
+  let byBlock = new Map<string, SeenSource>();
   let askedAt = Number.NEGATIVE_INFINITY;
   let askedFrom: Vec3 | null = null;
+  let askedDimension: string | null = null;
   // The planner asks for every wood kind of every recipe, and the brain asks again within seconds: the answers are
   // kept while the bot stays about where it was (run 12: 70 of 86 runtime stalls were this scan, 0.4-0.5 s a call).
   const refresh = (): Vec3 | null => {
     const position = bot.entity?.position ?? null;
     const moved = position !== null && askedFrom !== null && position.distanceTo(askedFrom) > SEEN_MOVED;
-    if (moved || now() - askedAt > SEEN_TTL_MS) {
+    if (moved || bot.game.dimension !== askedDimension || now() - askedAt > SEEN_TTL_MS) {
       byBlock = new Map();
       askedAt = now();
       askedFrom = position?.clone() ?? null;
+      askedDimension = bot.game.dimension;
     }
     return position;
   };
-  const blockSeen = (block: string, position: Vec3 | null): number => {
+  const blockSeen = (block: string, position: Vec3 | null): SeenSource => {
     let seen = byBlock.get(block);
     if (seen === undefined) {
       const definition = bot.registry.blocksByName[block];
       let near = 0;
+      let nearest: number | null = null;
       if (definition !== undefined && position !== null) {
         const stateIds = new Set<number>();
         for (let stateId = definition.minStateId!; stateId <= definition.maxStateId!; stateId += 1) stateIds.add(stateId);
-        near = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP }).length;
+        const positions = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP });
+        const feet = position.floored();
+        near = positions.filter((cell) => cell.distanceTo(feet) <= SEEN_RADIUS).length;
+        if (positions[0]) nearest = positions[0].distanceTo(feet);
       }
-      byBlock.set(block, (seen = Math.max(near, frontier.chunksWithMaterial(block))));
+      const ready = ownColumnReady(bot);
+      seen = { count: Math.max(near, frontier.chunksWithMaterial(block)), nearest };
+      if (ready) byBlock.set(block, seen);
     }
     return seen;
   };
   return (item) => {
     const position = refresh();
-    return Math.max(0, ...sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position)));
+    const sources = sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position));
+    const distances = sources.flatMap(({ nearest }) => nearest === null ? [] : [nearest]);
+    return { count: Math.max(0, ...sources.map(({ count }) => count)), nearest: distances.length ? Math.min(...distances) : null };
   };
 }
 
@@ -205,6 +240,7 @@ class ChunkRecorder {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  private readonly sky: SkyReaders;
 
   constructor(bot: Bot, data: SqlBotData, private readonly legacyImport: LegacyFrontierImport, timing: FrontierTiming) {
     this.bot = bot;
@@ -212,6 +248,7 @@ class ChunkRecorder {
     this.now = timing.now ?? monotonicNow;
     this.random = timing.random ?? Math.random;
     this.wait = timing.wait ?? sleepMs;
+    this.sky = { observe: (stateId) => stateObservation(bot, stateId), isTreePart: treePartTest(bot) };
     this.observedChunks = Number(data.read("SELECT COUNT(*) AS count FROM frontier_chunks")[0]?.count ?? 0);
   }
 
@@ -352,7 +389,7 @@ class ChunkRecorder {
   private record(chunk: PendingChunk): "busy" | "new sighting" | "known" {
     const key = chunkKey(chunk);
     if (this.worldScanIsStale(key)) {
-      chunk.scan ??= scanChunk(this.bot, chunk);
+      chunk.scan ??= scanChunk(this.bot, chunk, this.sky);
       const written = this.data.world.write((database) => writeWorldScan(database, chunk, chunk.scan!), { name: "scanAndRecord" });
       if (written.status === "busy") return "busy";
     }
@@ -469,18 +506,38 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData, timing: Fronti
   };
 }
 
-/** Reads the chunk column's palettes: materials, biome samples and surface water. Nothing is written. */
-function scanChunk(bot: Bot, chunk: PendingChunk): ChunkScan {
+/**
+ * Reads the chunk column's palettes: materials with their sky marks, biome samples, surface water and the window ground
+ * (spec 2026-12-11-l5-home-record D5). Nothing is written.
+ */
+function scanChunk(bot: Bot, chunk: PendingChunk, readers: SkyReaders): ChunkScan {
   const blockNameFor = (stateId: number) => bot.registry.blocksByStateId[stateId]?.name;
+  const materials = namesFromPalettes(chunk.column.sections, 4096, blockNameFor, ROUTINE_MATERIALS);
+  // The game plugin supplies the world's floor; Mineflayer's type omits it (as target-ground.ts reads it).
+  const worldFloor = (bot.game as typeof bot.game & { minY: number }).minY;
+  const sky = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials, worldFloor);
   return {
-    materials: namesFromPalettes(chunk.column.sections, 4096, blockNameFor, ROUTINE_MATERIALS),
+    materials,
+    skyMarks: sky.marks,
+    ground: sky.ground,
     biomes: countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name),
     surfaceWaterFraction: measureSurfaceWaterFraction(chunk.column.sections, blockNameFor),
     scannedAt: new Date().toISOString(),
   };
 }
 
-/** One chunk's scan in the world file: the row (the later scan replaces an earlier one) with its materials and biomes. */
+/** Replaces the chunk's window ground row; a chunk with no window ground keeps no row. */
+function recordWindowGround(database: DatabaseSync, key: string, ground: WindowGround | null): void {
+  database.prepare("DELETE FROM frontier_chunk_ground WHERE chunk_key = ?").run(key);
+  if (ground === null) return;
+  database
+    .prepare(
+      "INSERT INTO frontier_chunk_ground (chunk_key, ground_y, ground_spread, wet_columns, lava_columns, tree_columns) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .run(key, ground.groundY, ground.spread, ground.wet, ground.lava, ground.trees);
+}
+
+/** One chunk's scan in the world file: the row (the later scan replaces an earlier one) with its materials, biomes and ground. */
 function writeWorldScan(database: DatabaseSync, chunk: PendingChunk, scan: ChunkScan): void {
   const key = chunkKey(chunk);
   database
@@ -492,10 +549,11 @@ function writeWorldScan(database: DatabaseSync, chunk: PendingChunk, scan: Chunk
     .run(key, chunk.dimension, chunk.chunkX, chunk.chunkZ, chunk.firstObservedAt, scan.scannedAt, scan.surfaceWaterFraction);
   database.prepare("DELETE FROM frontier_chunk_materials WHERE chunk_key = ?").run(key);
   database.prepare("DELETE FROM frontier_chunk_biomes WHERE chunk_key = ?").run(key);
-  const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES (?, ?)");
-  for (const material of scan.materials) insertMaterial.run(key, material);
+  const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES (?, ?, ?)");
+  for (const material of scan.materials) insertMaterial.run(key, material, scan.skyMarks.get(material)!);
   const insertBiome = database.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, ?)");
   for (const [biome, sampleCount] of scan.biomes) insertBiome.run(key, biome, sampleCount);
+  recordWindowGround(database, key, scan.ground);
 }
 
 function chunkKey(chunk: FrontierChunk): string {

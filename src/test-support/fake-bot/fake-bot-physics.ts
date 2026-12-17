@@ -2,10 +2,12 @@
  * The fake bot's client ticks as Mineflayer's physics plugin runs them (`physics.js`): when a tick fires, when it
  * does not (unloaded feet, a mount, a death), the look that waits for a tick, and `waitForTicks`. Nothing moves the
  * body unless the bot is made with `simulatePhysics`: then each tick runs Mineflayer's own engine (`prismarine-physics`)
- * on the fake world before `physicsTick`, as `physics.js` does; otherwise a test sets the position it needs.
+ * on the fake world's blocks, read as `physics.js` reads them, before `physicsTick`; otherwise a test sets the position
+ * it needs.
  */
 import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 import type { FakeBot } from "./fake-bot.js";
 import type { FakeClock } from "./fake-clock.js";
 import type { ReceivedPacket } from "./fake-server.js";
@@ -16,13 +18,24 @@ interface PrismarinePhysics {
   PlayerState: new (bot: object, controls: object) => object;
 }
 
+/** The world `physics.js:19-20` hands the engine: each block read through `bot.collisionShapesAt`, when set. */
+function physicsWorld(bot: FakeBot): { getBlock(position: Vec3): ReturnType<Bot["blockAt"]> } {
+  return {
+    getBlock: (position) => {
+      const block = bot.blockAt(position, false);
+      return block && bot.collisionShapesAt ? bot.collisionShapesAt(block) : block;
+    },
+  };
+}
+
 /** One step of `physics.js` `tickPhysics`: the player's state simulated with its controls and written back. */
 function physicsStep(bot: FakeBot): () => void {
   const { Physics, PlayerState } = createRequire(import.meta.url)("prismarine-physics") as PrismarinePhysics;
-  const engine = Physics(bot.registry, bot.world);
+  const world = physicsWorld(bot);
+  const engine = Physics(bot.registry, world);
   // The fields `PlayerState` reads that Mineflayer's physics plugin keeps on the bot (`physics.js:40-45`).
   Object.assign(bot, { jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0 });
-  return () => engine.simulatePlayer(new PlayerState(bot, bot.controlState), bot.world).apply(bot);
+  return () => engine.simulatePlayer(new PlayerState(bot, bot.controlState), world).apply(bot);
 }
 
 /** Mineflayer's `PHYSICS_TIMESTEP`: one client tick each 50 ms. */

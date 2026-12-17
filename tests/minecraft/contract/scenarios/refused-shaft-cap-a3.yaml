@@ -1,0 +1,40 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-refused-shaft-cap-a3
+tags: [contract]
+description: Measure a real Adventure cap refusal after the final shaft dig, with a permitted control and acknowledged Survival closure.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: refused-shaft-cap-a3
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 0 -59 0 dirt
+  - setblock 1 -60 0 stone
+  - setblock -1 -60 0 stone
+  - setblock 0 -60 1 stone
+  - setblock 0 -60 -1 stone
+  - setblock 1 -59 0 stone
+  - setblock -1 -59 0 stone
+  - setblock 0 -59 1 stone
+  - setblock 0 -59 -1 stone
+  - setblock 1 -58 0 stone
+  - setblock -1 -58 0 stone
+  - setblock 0 -58 1 stone
+  - setblock 0 -58 -1 stone
+players:
+  - name: Actor
+    pos: [0.5, -58, 0.5]
+    op: true
+    inventory:
+      - item: cobblestone
+        count: 4
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

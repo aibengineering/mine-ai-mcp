@@ -1,0 +1,37 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-evade-open-1z-fast-melee-off
+tags: [reliability]
+description: >-
+  Measurement, not a gate (plan 2026-12-11-l5-hurt-no-food-a4, report 2026-12-12-l5-evade-timeout-analysis section 6):
+  1 zombie chase a bare-handed actor on open flat ground, the zombies as fast as the actor (movement speed 0.35 against the zombie's 0.23; measured: the actor gains about 9 blocks over the 15 s clock) so that the race is close, retreat melee off.
+  The driver records the first evade (end, basis, ticks, gain per mob, swings, path) and passes when it happened.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/evade-measure.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -60 -64 80 -40 64 air"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 7, op: true, inventory: [] }
+params:
+  mob: zombie
+  place: open
+  melee: false
+  health: 7
+  mobSpeed: 0.35
+  target: [55, -60, 0]
+  spawns: [[-2.5, -60, 0.5]]
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

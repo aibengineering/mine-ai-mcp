@@ -35,3 +35,29 @@ export interface RequestSnapshot {
   readonly evidence: RequestEvidence | null;
   readonly observationError?: string;
 }
+
+/** The request as it stands in `state`, with the evidence its executor reads now. */
+export function requestSnapshot(
+  request: Pick<RequestSnapshot, "id" | "requestId" | "action" | "admittedAt" | "objective"> & {
+    readonly evidence: (() => RequestEvidence) | null;
+  },
+  state: RequestState,
+): RequestSnapshot {
+  const observed = (() => {
+    try { return { evidence: request.evidence?.() ?? null }; }
+    catch (error) {
+      // An observer failure must not erase physical execution results or
+      // become an uncaught exception in the periodic persistence callback.
+      return { evidence: null, observationError: error instanceof Error ? error.message : String(error) };
+    }
+  })();
+  return {
+    id: request.id,
+    requestId: request.requestId,
+    action: request.action,
+    admittedAt: request.admittedAt,
+    state,
+    objective: request.objective,
+    ...observed,
+  };
+}

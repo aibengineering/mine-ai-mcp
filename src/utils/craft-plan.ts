@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../runtime/frontier.js";
 
 export interface CraftTarget {
   readonly id: number;
@@ -45,20 +46,25 @@ export type CraftPreparation =
   | { readonly kind: "planner_failed"; readonly plan: CraftPlanEvidence; readonly items: readonly string[] };
 
 export interface CraftPlanOptions {
+  /** Recipe source, defaulting to Mineflayer's full crafting-table recipe list. */
+  readonly recipes?: (id: number) => MineflayerRecipe[];
   /**
    * Materials to choose, in this order, where recipes accept several and none is carried: the logs that grow nearby
    * rather than the first wood in registry order. Unknown names are ignored.
    */
   readonly prefer?: readonly string[];
+  /** Soft penalty on missing leaves before seen/prefer, not a claim of absence. Carried units remain usable; when all alternatives need avoided leaves, the best concrete unmet plan remains. */
+  readonly avoid?: readonly string[];
   /**
    * How much of an item the explored world has (chunks holding its sources; 0 when none seen). Among plans equally
    * short of what is carried, the one whose missing materials are seen most wins, and a material seen nowhere comes
    * last (run 10: a stone pickaxe planned cobbled_deepslate, which nobody had seen, over cobblestone).
    */
-  readonly seen?: (item: string) => number;
+  readonly seen?: (item: string) => SeenSource;
 }
 
 interface PlanningState {
+  readonly recipes: (id: number) => MineflayerRecipe[];
   readonly available: Map<number, number>;
   readonly craftedSurplus: Map<number, number>;
   readonly required: Map<number, number>;
@@ -67,8 +73,9 @@ interface PlanningState {
   readonly applications: CraftApplication[];
   /** Item id -> rank among the caller's preferred materials (0 first); shared, never copied. */
   readonly prefer: ReadonlyMap<number, number>;
+  readonly avoid: ReadonlySet<number>;
   /** Item id -> how much of it the explored world has, when the caller knows; shared, never copied. */
-  readonly seen: ((itemId: number) => number) | null;
+  readonly seen: ((itemId: number) => SeenSource) | null;
 }
 
 type ItemSource =
@@ -99,6 +106,7 @@ interface PlannedTarget {
 
 function copyState(state: PlanningState): PlanningState {
   return {
+    recipes: state.recipes,
     available: new Map(state.available),
     craftedSurplus: new Map(state.craftedSurplus),
     required: new Map(state.required),
@@ -106,6 +114,7 @@ function copyState(state: PlanningState): PlanningState {
     missing: new Map(state.missing),
     applications: [...state.applications],
     prefer: state.prefer,
+    avoid: state.avoid,
     seen: state.seen,
   };
 }
@@ -123,30 +132,35 @@ function recipeInputs(recipe: MineflayerRecipe): readonly { id: number; count: n
 }
 
 /**
- * Lower is better: units missing, then units missing of materials the plan does
- * not already take from the inventory, then kinds missing, then crafts. The
- * second term breaks the tie between wood families: two oak logs short of a
- * table and a pickaxe were reported as one missing pale_oak_log, the first
- * planks recipe in registry order, and a gatherer then looked for pale oak in
- * an oak forest. A material it already carries is the one it can find again. Carrying none of them, the caller's
- * explored world has the most of comes next (items seen nowhere last), then the caller's preferred materials, in its order (live 3 October: carrying nothing, a stone pickaxe was still "3
- * pale_oak_log", and the gatherer walked 900 blocks for them past oak and birch).
+ * Lower is better: avoided missing units, unseen units, missing units, unfamiliar units (missing units of a material the plan does not
+ * already take from the inventory: the pale_oak_log incident), negative seen evidence per unit, preference,
+ * unloaded units, distance, missing kinds, then crafts. Seen comes first so a few carried units of a material
+ * seen nowhere near do not send the bot after it (spec C3, r51). Per-unit evidence keeps split materials equal
+ * to one kind (spec C2); loaded sources and distance break ties after preference.
  */
-function missingScore(state: PlanningState): readonly [number, number, number, number, number, number, number] {
+export function missingScore(state: Pick<PlanningState, "missing" | "carried" | "seen" | "prefer" | "applications"> & { readonly avoid?: ReadonlySet<number> }): readonly number[] {
+  let avoidedUnits = 0;
   let missingUnits = 0;
   let unfamiliarUnits = 0;
   let unseenUnits = 0;
-  let seenTotal = 0;
+  let seenUnits = 0;
   let unpreferred = 0;
+  let unloadedUnits = 0;
+  let nearSum = 0;
   for (const [itemId, count] of state.missing) {
+    if (state.avoid?.has(itemId)) avoidedUnits += count;
     missingUnits += count;
     if (!state.carried.has(itemId)) unfamiliarUnits += count;
-    const seen = state.seen?.(itemId) ?? 1;
-    if (seen === 0) unseenUnits += count;
-    seenTotal += state.seen === null ? 0 : seen;
+    const seen = state.seen?.(itemId);
+    if (seen) {
+      if (seen.count === 0) unseenUnits += count;
+      seenUnits += count * seen.count;
+      if (seen.nearest === null) unloadedUnits += count;
+      else nearSum += count * seen.nearest;
+    }
     unpreferred += count * (state.prefer.get(itemId) ?? state.prefer.size);
   }
-  return [missingUnits, unfamiliarUnits, unseenUnits, -seenTotal, unpreferred, state.missing.size, state.applications.length];
+  return [avoidedUnits, unseenUnits, missingUnits, unfamiliarUnits, -seenUnits, unpreferred, unloadedUnits, nearSum, state.missing.size, state.applications.length];
 }
 
 function isBetterCandidate(candidate: PlannedCandidate, current: PlannedCandidate | null): boolean {
@@ -208,7 +222,7 @@ function planNeededItem(
   };
   // A recolouring recipe (a bed or wool dyed into another colour) makes nothing new: planned, it sent a bot after
   // black wool and lily of the valley for its first white bed (live 2026-10-04). Kept only when it is the sole recipe.
-  const allRecipes = bot.recipesAll(itemId, null, true);
+  const allRecipes = state.recipes(itemId);
   const fresh = allRecipes.filter((recipe) => !isRecolouring(bot, itemId, recipe));
   const recipes = fresh.length > 0 ? fresh : allRecipes;
   if (recipes.length === 0) return missingLeaf();
@@ -337,14 +351,21 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     const id = bot.registry.itemsByName[name]?.id;
     if (id !== undefined && !prefer.has(id)) prefer.set(id, prefer.size);
   }
-  const seenBy = new Map<number, number>();
-  const seen = options.seen === undefined ? null : (itemId: number): number => {
+  const avoid = new Set<number>();
+  for (const name of options.avoid ?? []) {
+    const id = bot.registry.itemsByName[name]?.id;
+    if (id !== undefined) avoid.add(id);
+  }
+  const seenBy = new Map<number, SeenSource>();
+  const seen = options.seen === undefined ? null : (itemId: number): SeenSource => {
     let chunks = seenBy.get(itemId);
     if (chunks === undefined) seenBy.set(itemId, (chunks = options.seen!(itemName(bot, itemId))));
     return chunks;
   };
   let state: PlanningState = {
+    recipes: options.recipes ?? ((id) => bot.recipesAll(id, null, true)),
     prefer,
+    avoid,
     seen,
     available,
     craftedSurplus: new Map(),
@@ -358,7 +379,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
   const plannerFailures: string[] = [];
 
   for (const target of targets) {
-    if (bot.recipesAll(target.id, null, true).length === 0) {
+    if (state.recipes(target.id).length === 0) {
       uncraftable.push(target.name);
       plannedTargets.push({ target });
       continue;

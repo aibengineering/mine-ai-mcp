@@ -21,6 +21,8 @@ const ON_TIME_TICKS_PER_SECOND = 20;
  */
 const STALL_DROPPED_OVER_MS = 2_000;
 const STALL_WARNING_EVERY_MS = 15_000;
+/** The game's own `playersSleepingPercentage`: the share of sleepers that skips the night. Only a share above it is measured (no skip), below it nothing is. */
+export const GAME_SLEEPING_PERCENTAGE = 100;
 
 export interface FakeServerOptions {
   readonly startAge?: number;
@@ -46,6 +48,12 @@ export interface FakeServerOptions {
    * seat is set with the list and no position is sent, which the older tests of a mount rely on.
    */
   readonly seatPositionLeadTicks?: number;
+  /**
+   * The `playersSleepingPercentage` gamerule: the share of players who must sleep for the night to be skipped. Above 100 no share reaches it, so the
+   * night is never skipped (the contract check `bed-wake-at-dawn` sets 101 and measures the wake at the dawn without a skip). 100 (default) is the game's own;
+   * a value below it is refused (`createFakeServer`): no check measured a share under the game's.
+   */
+  readonly playersSleepingPercentage?: number;
 }
 
 export interface ReceivedPacket {
@@ -92,6 +100,8 @@ export interface FakeServer {
   readonly thunderLevel: number;
   /** Whether the sky is dark enough to sleep under, at the day time and in the weather now (`!Level.isDay`). */
   readonly skyAllowsSleep: boolean;
+  /** The `playersSleepingPercentage` gamerule the server runs (`FakeServerOptions.playersSleepingPercentage`). */
+  readonly playersSleepingPercentage: number;
   /** What a client joining now is told of the weather. */
   weatherJoinPackets(): WeatherPacket[];
   /** React to the `game_state_change` packets the server sends. */
@@ -360,6 +370,13 @@ function stallOutcome(owedMs: number, nowMs: number, lastDropMs: number | null, 
   return owedMs > STALL_DROPPED_OVER_MS && !warnedRecently ? "drop" : "catch up";
 }
 
+/** The share of sleepers the server runs with: the game's own, or one above it; a share below it is refused (no check measured one). */
+function sleepingShareOf(options: FakeServerOptions): number {
+  const share = options.playersSleepingPercentage ?? GAME_SLEEPING_PERCENTAGE;
+  if (share < GAME_SLEEPING_PERCENTAGE) throw new RangeError(`playersSleepingPercentage ${share}: ${GAME_SLEEPING_PERCENTAGE} or above`);
+  return share;
+}
+
 export function createFakeServer(clock: FakeClock, options: FakeServerOptions = {}): FakeServer {
   const lagMs = options.lagMs ?? 0;
   const ticks = createServerTicks(options);
@@ -424,6 +441,7 @@ export function createFakeServer(clock: FakeClock, options: FakeServerOptions = 
     },
     setRespawnPoint: (point: Vec3) => void (respawnPoint = point.clone()),
     onWeatherPacket: weatherChannel.onWeatherPacket,
+    playersSleepingPercentage: sleepingShareOf(options),
     ...createClientPackets(clock),
     ...createPositions(),
     stop,

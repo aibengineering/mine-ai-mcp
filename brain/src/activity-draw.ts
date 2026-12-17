@@ -15,22 +15,27 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
 
 /**
  * Never drawn: getting there is never a purpose (spec 2026-10-04), following and fighting players need someone and come
- * from requests. The activities no skill does yet (guarding, storing) are out by having no skill.
+ * from requests. The activities no skill does yet (guarding) are out by having no skill; storing is out the same
+ * way: `store_items` is an errand with no activity.
  */
-const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "following", "pvp"]);
+const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
+
+/** Activities that can be offered for an own objective, before skill and situation checks. */
+export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity));
 
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
  * is in sight where it needs a target (hunting an animal that is not hostile, mob combat a hostile mob, socialising someone
- * to talk with: `partners`, trading someone and something to give). In
- * {@link ACTIVITIES} order.
+ * to talk with: `partners`, trading someone and something to give).
+ * Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
  */
-export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[]): Activity[] {
+export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[] = [], caringNeeds?: number): Activity[] {
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
   const animals = snapshot.mobs.some((mob) => !mob.hostile);
   const monsters = snapshot.mobs.some((mob) => mob.hostile);
-  return ACTIVITIES.filter((activity) => {
-    if (!can.has(activity) || NOT_DRAWN.has(activity)) return false;
+  return DRAWABLE_ACTIVITIES.filter((activity) => {
+    if (!can.has(activity)) return false;
+    if (activity === "caring") return (caringNeeds ?? 0) > 0;
     if (activity === "hunting") return animals;
     if (activity === "mob_combat") return monsters;
     if (activity === "socialising") return partners.length > 0;
@@ -45,7 +50,8 @@ function hasStackToGive(snapshot: BotSnapshot): boolean {
   return snapshot.inventory.some((stack) => stack.count > (worn.has(stack.name) ? 1 : 0));
 }
 
-function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
+/** The preference a persona has for an activity, neutral when unnamed. */
+export function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
   if (preferences === undefined) return "neutral";
   if (preferences.loves === activity) return "loves";
   if (preferences.likes === activity) return "likes";

@@ -1,0 +1,39 @@
+template: ../../templates/combat-assessment.yaml
+
+name: contact-fight-health-hide
+tags: [acceptance, regression]
+description: >-
+  A zombie in contact hits an actor with a stone sword and 32 dirt, normal
+  difficulty, food 20 (recovery possible, so the hide is open). When the actor
+  falls to 7 health, below critical_health 8, the contact fight hands over: the
+  reflex's hide starts (the status shows it as the active response) instead of the fight going on.
+
+# The fight is red on the old code: it goes on after the drop, with no disengaged outcome under critical_health.
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: dirt, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/contact-fight-health.ts]
+
+params:
+  expect: handover
+  response: hide
+  dropTo: 7
+  observeTicks: 200
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

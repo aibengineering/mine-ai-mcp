@@ -1,0 +1,28 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-no-safe-zone
+tags: [regression, exclusive]
+description: A carried bed slept at night on open ground, outside every safe zone and closed pocket, is refused before any bed is placed. The answer names BED_NO_SAFE_ZONE, which starts the brain's bed shelter. The old code placed the bed and the lone sleeper's skip woke her without moving the time.
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 14000
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+params:
+  action: sleep
+  input: {}
+  # Night, no safe zone, no pocket: the gate refuses the placement before a bed stands. The sleep answers failed with the refusal's text.
+  # No still span (the refusal ends the step): 3/3 at 20 tps in 5.2-6.6 s, 3/3 at 10 tps in 5.0-6.9 s (with the carried-bed goal). Old code (49e7b397): partial [BED_WOKE_AT_NIGHT] in 7.7 s.
+  expect: { status: failed, errorContains: "[BED_NO_SAFE_ZONE]" }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: hasItem, who: Actor, item: red_bed, count: 1 }
+    - { kind: completion, who: Actor }

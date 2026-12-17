@@ -1,9 +1,12 @@
 import { sleepMs } from "./wall-timers.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
+import type { KnowledgeRead } from "./runtime-client.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
+import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
+import type { FightRecord } from "./fight-record.ts";
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
 
@@ -16,8 +19,17 @@ export interface FakeRecipe {
   readonly needs: readonly ItemCount[];
 }
 
-/** Blocks the fake world reports as not solid ground. */
-const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion"]);
+/** Blocks the fake world reports as not solid ground. torch, wall_torch, brown_mushroom: boundingBox `empty` in minecraft-data 1.21.4 `blocks.json` (checked by hand); the others as before. */
+const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion", "torch", "wall_torch", "redstone_torch", "brown_mushroom"]);
+
+/** The light the fake's blocks give, from game data (minecraft-data 1.21.4 `blocks.json`, `emitLight`; redstone_torch 7 and its boundingBox `empty` read there too); others give none. */
+const FAKE_EMIT_LIGHT: Readonly<Record<string, number>> = { torch: 14, wall_torch: 14, redstone_torch: 7, glowstone: 15, brown_mushroom: 1, lava: 15, fire: 15 };
+
+/** The kind of a cell a box read cannot read (an unloaded chunk): nothing known, nothing claimed; as the runtime's `UNKNOWN_BOX_KIND` (`src/actions/view-blocks/view-blocks.ts:136`). */
+const UNKNOWN_BOX_KIND: BlockKind = { tool: null, solid: false, fullCube: false, harvest: null, emitLight: 0, tags: [], known: false };
+
+/** Blocks the fake reports as falling when unsupported: sand and gravel fall, dirt and stone do not (`src/actions/view-blocks/view-blocks.test.ts` "kinds say whether a block is a full cube and whether it falls", on the runtime's own traits; contract check `tests/minecraft/contract/checks/block-classes-falling.ts`). */
+const FAKE_FALLING = new Set(["sand", "gravel"]);
 
 /** Drops of blocks that do not drop themselves, for the fake `collect_block`. */
 const FAKE_DROPS: Readonly<Record<string, string>> = { stone: "cobblestone", short_grass: "wheat_seeds", fern: "wheat_seeds", iron_ore: "raw_iron" };
@@ -59,6 +71,40 @@ export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
+  fights: FightRecord[] = [];
+  recentFights(): readonly FightRecord[] { return [...this.fights]; }
+  async loadFights(_username: string): Promise<void> {}
+  readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
+  combatAnswer?: { error: string } | { throws: string };
+  private heldCombat: { started: () => void; released: Promise<void> } | undefined;
+
+  holdNextCombat(): { started: Promise<void>; release: () => void } {
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    this.heldCombat = { started: start, released };
+    return { started, release };
+  }
+
+  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<import("./combat-policy.ts").CombatEditOutcome> {
+    this.combatEdits.push({ changes, revision, reason });
+    const held = this.heldCombat;
+    this.heldCombat = undefined;
+    held?.started();
+    if (held) await held.released;
+    const answer = this.combatAnswer;
+    this.combatAnswer = undefined;
+    if (answer && "throws" in answer) throw new Error(answer.throws);
+    if (answer) return { ok: false, revision: null, error: answer.error };
+    if (this.snapshot.policy === null || this.snapshot.policy.revision !== revision) return { ok: false, revision: null, error: "Error: [POLICY_REVISION_STALE] Read the current survival policy before editing." };
+    const leaves = Object.fromEntries(Object.entries(changes).flatMap(([key, value]) => key === "terrain" && value !== null && typeof value === "object" ? Object.entries(value).map(([field, entry]) => [`terrain.${field}`, entry]) : [[key, value]]));
+    if (Object.keys(leaves).length === 0) return { ok: false, revision: null, error: "Error: [POLICY_EMPTY_CHANGE] The set names no fields." };
+    const combatSet = { ...this.snapshot.policy.combatSet, ...leaves };
+    const criticalHealth = combatSet.critical_health ?? this.snapshot.policy?.combatDefaults?.critical_health;
+    this.editPolicy(revision, { combatSet, ...(typeof criticalHealth === "number" ? { criticalHealth } : {}) });
+    return { ok: true, revision: `${revision}+`, error: null };
+  }
   /** Registry members returned by item-family queries. */
   itemFamilies: Readonly<Record<string, readonly string[]>> = {};
 
@@ -106,8 +152,10 @@ export class FakeRuntime implements BotRuntime {
   dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it. */
   refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
-  /** The next call of that tool fails once with this error, after `effect` (what it got done before failing). */
-  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** The next call settles once with this error/status after `effect` (what it got done before stopping). */
+  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
+  succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
@@ -176,7 +224,7 @@ export class FakeRuntime implements BotRuntime {
    */
   die(cause: string | null, { cancelRunning = true }: { readonly cancelRunning?: boolean } = {}): void {
     this.deaths += 1;
-    this.snapshot = { ...this.snapshot, lastDeath: { dimension: "overworld", position: this.snapshot.position, observedAt: `death-${this.deaths}`, minutesAgo: 0, cause } };
+    this.snapshot = { ...this.snapshot, lastDeath: { dimension: "overworld", position: this.snapshot.position, observedAt: `death-${this.deaths}`, minutesAgo: 0, cause, worldTicksAgo: null, carried: null } };
     if (cancelRunning) for (const action of this.actions.values()) action.cancelled = true;
   }
 
@@ -232,9 +280,11 @@ export class FakeRuntime implements BotRuntime {
     if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [] };
     if (items.some(({ item }) => this.recipes[item] === undefined)) return { status: "uncraftable", missing: [] };
     const { missing, carried } = this.plan(items);
+    const recipes: NonNullable<CraftingNeeds["recipes"]>[number][] = [];
+    for (const { item, count } of items) this.leaves(item, count, new Map(), recipes);
     const inputs = new Set<string>();
     for (const { item } of items) this.inputsOf(item, inputs);
-    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], carried };
+    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], carried, recipes };
   }
 
   /**
@@ -303,7 +353,8 @@ export class FakeRuntime implements BotRuntime {
     for (let x = min.x; x <= max.x; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z; z <= max.z; z += 1) {
       blocks.set(`${x},${y},${z}`, this.world.get(`${x},${y},${z}`) ?? (y <= this.groundTop ? "dirt" : "air"));
     }
-    const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, this.kindOf(name)]));
+    // As the runtime's box read: every known kind with its game tags and `known: true` (`src/actions/view-blocks/view-blocks.ts:159`), a cell the world names "unloaded" the unknown kind (`:136`; `unloadedCells` still answers `cellsAt` only).
+    const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, name === "unloaded" ? UNKNOWN_BOX_KIND : { ...this.kindOf(name), tags: this.blockTags[name] ?? [], known: true }]));
     return { blocks, kinds };
   }
 
@@ -335,8 +386,11 @@ export class FakeRuntime implements BotRuntime {
   blockTags: Readonly<Record<string, readonly string[]>> = {
     dirt: ["dirt", "mineable/shovel"], grass_block: ["dirt", "mineable/shovel"], sand: ["mineable/shovel"], gravel: ["mineable/shovel"],
     stone: ["mineable/pickaxe"], cobblestone: ["mineable/pickaxe"], iron_ore: ["mineable/pickaxe"], coal_ore: ["mineable/pickaxe"],
-    oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors"], spruce_door: ["doors"],
+    oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors", "mob_interactable_doors"], spruce_door: ["doors", "mob_interactable_doors"],
     oak_planks: ["planks"], birch_planks: ["planks"], spruce_planks: ["planks"], birch_log: ["logs", "mineable/axe"],
+    // short_grass in `replaceable`, oak_leaves in `leaves`: src/world/data/block-tags/1.21.4.json (checked by hand).
+    // air in `air` and `replaceable` (same file): a torch is placed into air.
+    air: ["air", "replaceable"], short_grass: ["replaceable"], oak_leaves: ["leaves"],
   };
 
   /** Where blocks were seen, by name, as the bot data's frontier map would answer (others: never seen). */
@@ -357,7 +411,7 @@ export class FakeRuntime implements BotRuntime {
     return this.water[`${Math.floor(position.x / 16)},${Math.floor(position.z / 16)}`] ?? null;
   }
 
-  async waterAlong(from: Position, to: Position): Promise<WaterShare | null> {
+  async waterAlong(from: Position, to: Position, _dimension?: string): Promise<WaterShare | null> {
     const known = chunksAlong(from, to).map(([x, z]) => this.water[`${x},${z}`]).filter((share) => share !== undefined);
     return known.length === 0 ? null : { chunks: known.length, share: known.reduce((sum, share) => sum + share, 0) / known.length };
   }
@@ -374,6 +428,39 @@ export class FakeRuntime implements BotRuntime {
       .map(([key]) => { const [x, z] = key.split(",").map(Number) as [number, number]; return { x: x * 16 + 8, z: z * 16 + 8 }; })
       .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
     return land[0] ?? null;
+  }
+
+  /** Name facts by word; `nameFacts` rejects when any asked word is unlisted, so every test keeps the fallback path. */
+  names: Readonly<Record<string, NameFacts>> = {};
+  /** Where each mob is, by mob; `mobWhereabouts` returns the listed ones. */
+  whereabouts: Readonly<Record<string, MobWhereabouts>> = {};
+  /** The chunk middles where each biome was seen, by biome; `nearestBiome` answers the nearest to `from`. */
+  biomes: Readonly<Record<string, readonly { readonly x: number; readonly z: number }[]>> = {};
+  /** When true, `nameFacts`, `mobWhereabouts` and `nearestBiome` reject. */
+  failReads = false;
+  /** Called with the position of each `nearestBiome` read, before it answers (a test adds a biome between reads). */
+  onBiomeRead?: (from: Position) => void;
+
+  async mobWhereabouts(mobs: readonly string[]): Promise<Readonly<Record<string, MobWhereabouts>>> {
+    if (this.failReads) throw new Error("no whereabouts");
+    return Object.fromEntries(mobs.flatMap((mob) => { const read = this.whereabouts[mob]; return read === undefined ? [] : [[mob, read] as const]; }));
+  }
+
+  async nameFacts(names: readonly string[]): Promise<Readonly<Record<string, NameFacts>>> {
+    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts");
+    return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
+  }
+
+  async nearestBiome(biome: string, from: Position): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null> {
+    this.onBiomeRead?.(from);
+    if (this.failReads) throw new Error("no biome read");
+    const places = (this.biomes[biome] ?? []).map((place) => ({ ...place, distance: Math.round(Math.hypot(place.x - from.x, place.z - from.z)) }));
+    return places.sort((a, b) => a.distance - b.distance)[0] ?? null;
+  }
+
+  async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
+    const values = await this.seenPlaces(block, from, beyond, limit);
+    return { values, complete: values.length < limit };
   }
 
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
@@ -399,9 +486,22 @@ export class FakeRuntime implements BotRuntime {
     return Object.fromEntries(names.filter((name) => !this.notBlocks.has(name)).map((name) => [name, { ...this.kindOf(name), tags: this.blockTags[name] ?? [] }]));
   }
 
+  /** Fields a test sets on the kind of a block name, for both `blockKinds` and the box read (a block the fake has no data for: an invented light block). */
+  blockKindOverrides: Readonly<Record<string, Partial<BlockKind>>> = {};
+
   private kindOf(name: string): BlockKind {
     const solid = !FAKE_NOT_SOLID.has(name);
-    return { tool: this.toolClasses[name] ?? null, solid, fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name), harvest: this.harvestTools[name] ?? null };
+    return {
+      tool: this.toolClasses[name] ?? null,
+      solid,
+      fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name),
+      ...(FAKE_FALLING.has(name) && { falls: true }),
+      // water is a fluid (**unverified**: the runtime's `fluid` field for water is not yet a contract check).
+      ...(name === "water" && { fluid: true }),
+      emitLight: FAKE_EMIT_LIGHT[name] ?? 0,
+      harvest: this.harvestTools[name] ?? null,
+      ...this.blockKindOverrides[name],
+    };
   }
 
   /** Non-open situations reported by view_blocks find (water-targets T2); absent means open. */
@@ -464,6 +564,10 @@ export class FakeRuntime implements BotRuntime {
 
   async signClaims(_self: string, _at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
     return [...this.claims];
+  }
+
+  async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
+    return { values: await this.protectedRegions(), complete: true };
   }
 
   async readEvents(): Promise<RuntimeEvents> {
@@ -542,6 +646,18 @@ export class FakeRuntime implements BotRuntime {
       into.add(need.item);
       this.inputsOf(need.item, into);
     }
+  }
+
+  private leaves(item: string, count: number, into: Map<string, number>, recipes?: NonNullable<CraftingNeeds["recipes"]>[number][]): void {
+    const recipe = this.recipes[item];
+    if (recipe === undefined) {
+      into.set(item, (into.get(item) ?? 0) + count);
+      return;
+    }
+    const applications = Math.ceil(count / recipe.makes);
+    const ingredients = recipe.needs.map((need) => ({ item: need.item, count: need.count * applications }));
+    for (const need of ingredients) this.leaves(need.item, need.count, into, recipes);
+    recipes?.push({ result: item, ingredients });
   }
 
   /** Adds (or with a negative delta removes) carried items. */
@@ -638,12 +754,18 @@ export class FakeRuntime implements BotRuntime {
     if (once !== undefined) {
       delete this.failNext[action.tool];
       once.effect?.();
-      return { state: "settled", actionId, status: "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
+      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
     }
     const failure = this.failures[action.tool];
     if (failure !== undefined) {
       const result = this.failureResults[action.tool];
       return { state: "settled", actionId, status: "failed", error: failure, ...(result !== undefined && { result }) };
+    }
+    const success = this.succeedNext[action.tool];
+    if (success !== undefined) {
+      delete this.succeedNext[action.tool];
+      success.effect?.();
+      return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
     this.applyEffects(action.tool, action.input);
     this.succeedEffects[action.tool]?.(action.input);

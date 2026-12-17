@@ -12,13 +12,13 @@ import { observedEyeHeight, STANDING_EYE_HEIGHT } from "../../../world/block-vis
 import { exposedBodyFrom, nearestBodyPoint } from "../../../world/entity-geometry.js";
 import { hasExposedBody } from "../../../world/entity-visibility.js";
 import { familyIndexOf, hasItemFamily } from "../../../world/item-families.js";
+import { gearDataFor } from "../../../world/gear-rank.js";
 import { isRangedAttacker, positionThreat } from "../../perception/combat/observations.js";
 import { arrowImpact, incomingShieldProjectiles } from "../../perception/combat/shield-projectiles.js";
 import { arrowFlight } from "../../perception/combat/arrow-flight.js";
 import { retreatGuardLimit } from "../../weapons/projectile-guard.js";
 import { observeProjectileDefence } from "../../weapons/shield-facing.js";
 import { isThreat } from "../../perception/combat/threats.js";
-import { permittedCombatItems } from "../../policy/combat/permissions.js";
 import { positionWorld } from "../../positioning/combat/geometry.js";
 import { aimPoint } from "../../weapons/aim.js";
 import { bowTrajectory, clearBowTrajectory } from "../../weapons/bow-trajectory.js";
@@ -27,6 +27,7 @@ import {
   equipCombatLoadout,
   MELEE_RANGE,
   permittedMeleeLoadout,
+  permittedRangedLoadout,
   selectCombatLoadout,
   selectMeleeLoadout,
   selectRangedLoadout,
@@ -47,6 +48,7 @@ import {
 import { shieldCoverage, shieldFacing } from "../../weapons/shield-facing.js";
 import { hasSelfExplosion, mobCombatData } from "../../../world/combat-data.js";
 import type { FightScene } from "./scene.js";
+import { fightItems } from "./items.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
 /** Credit a volley's server ticks while keeping a real-time exit if packets or client physics stop. */
@@ -106,6 +108,53 @@ export class FightWeapons {
     const allowance = Math.hypot(velocity?.x ?? 0, velocity?.z ?? 0) * 5;
     return observeProjectileDefence(this.scene.bot, allowance);
   };
+  /** An exposed warning and an already operating guard qualify the obstructed bow for a protected handoff. */
+  readonly canProtectObstructedBow = (): boolean =>
+    this.scene.policy.combat.shield && this.itemUse.shieldOperating && this.projectileDefence() !== null;
+
+  /** Recheck before route admission, the actual look, and each subsequent movement write. */
+  readonly obstructedBowWalkRefusal = (yaw: number): string | null => {
+    const interruption = this.obstructedBowInterruption();
+    if (interruption !== null) return interruption;
+    if (!this.scene.policy.combat.shield || !this.itemUse.shieldReady) return "the off-hand shield is no longer ready";
+    const defence = this.projectileDefence();
+    if (!defence) return "the ranged warning cleared";
+    return defence.imminent || !defence.aligned || !defence.coversHeading(yaw)
+      ? "incoming projectile needs combat facing" : null;
+  };
+
+  /** These observations return ownership to the normal fight turn. */
+  private readonly obstructedBowInterruption = (): string | null => {
+    const { scene } = this;
+    if (scene.signal.aborted || scene.ownerSignal.aborted || scene.settled() || scene.bot.health <= 0)
+      return "the fight ended";
+    if (scene.footingRecovery.needed) return "external impulse requires footing recovery";
+    if (canMeleeTarget(scene.bot, scene.target) || this.contact()) return "a hostile entered melee reach";
+    return this.hasClearShot() ? "the bow has a clear shot" : null;
+  };
+
+  /** Keep the guard under one volley budget after the route has released, including a refused dry-walk admission. */
+  readonly holdObstructedGuard = (): Promise<"windup_limit" | null> =>
+    this.scene.execution.run("guard", async () => {
+      const { scene, itemUse } = this;
+      const budget = volleyBudget(scene.bot, scene.policy.combat.volley_wait_ticks);
+      while (this.obstructedBowInterruption() === null && this.projectileDefence()) {
+        if (!scene.policy.combat.shield || !this.currentLoadout().shield) {
+          if (itemUse.shieldRaised) itemUse.lowerShield();
+          return null;
+        }
+        if (budget.spent()) return "windup_limit";
+        if (!itemUse.shieldOperating) {
+          if (itemUse.shieldRaised) itemUse.lowerShield();
+          await this.raiseGuard({ wallEnd: budget.wallEnd, stop: budget.spent });
+          if (this.obstructedBowInterruption() !== null || !this.projectileDefence()) return null;
+        }
+        if (budget.spent()) return "windup_limit";
+        await this.faceGuard();
+        if (!(await this.waitTickBefore(budget.wallEnd))) return "windup_limit";
+      }
+      return null;
+    });
   /** Mineflayer sends movement immediately after physicsTick listeners return.
    * Forced look applies synchronously; awaiting the next tick would miss that send. */
   readonly aimGuardBeforeMovement = (): void => {
@@ -376,19 +425,14 @@ export class FightWeapons {
     });
   };
   readonly loadoutFrom = (feet: Vec3) => {
-    // Endermen evade arrows by teleporting; a carried bow cannot answer this target.
     const index = familyIndexOf(this.scene.bot);
-    const available = permittedCombatItems(
-      index,
-      combatItemsForTarget(this.scene.bot, this.scene.target),
-      this.scene.policy.combat,
-    ).filter((item) => this.scene.target.name !== "enderman" || !index.itemFamilies(item.name).includes("bow"));
-    if (this.scene.position.plan || this.scene.movement === "hold") {
+    const available = fightItems(this.scene.bot, this.scene.target, this.scene.policy.combat);
+    if (this.scene.position.plan || this.scene.movement === "hold" || this.scene.policy.combat.prefer_ranged) {
       const eye = feet.offset(0, STANDING_EYE_HEIGHT, 0);
-      // Holding a position forbids chasing. The six-block open-ground
-      // weapon cutoff must not strand an otherwise reachable bow target.
+      // A held position or an explicit ranged preference uses a firing line
+      // inside the ordinary six-block cutoff, while contact still permits melee.
       if (nearestBodyPoint(eye, positionThreat(this.scene.bot, this.scene.target)).distanceTo(eye) > MELEE_RANGE) {
-        const ranged = selectRangedLoadout(index, available);
+        const ranged = permittedRangedLoadout(this.scene.bot, available, this.scene.policy.combat);
         if (ranged) return ranged;
       }
     }
@@ -406,7 +450,7 @@ export class FightWeapons {
       if (ranged) return ranged;
     }
     if (feet.equals(this.scene.bot.entity.position) && canMeleeTarget(this.scene.bot, this.scene.target))
-      return selectMeleeLoadout(index, available);
+      return selectMeleeLoadout(index, available, gearDataFor(this.scene.bot.version));
     // The six-block cutoff anticipates a walking melee attacker closing
     // during the draw. A shooter outside swing reach can be answered here
     // when its bow trajectory is already clear, including a hovering blaze.
@@ -414,7 +458,7 @@ export class FightWeapons {
       const ranged = selectRangedLoadout(index, available);
       if (ranged) return ranged;
     }
-    return selectCombatLoadout(index, available, this.scene.target.position.minus(feet));
+    return selectCombatLoadout(index, available, this.scene.target.position.minus(feet), gearDataFor(this.scene.bot.version));
   };
   /** Another live, unresolved threat whose game data has an explosion, within twice its radius of the target. */
   readonly explosiveNeighbourBeside = (): boolean => {
@@ -434,7 +478,7 @@ export class FightWeapons {
     this.scene.signal.throwIfAborted();
     await this.raiseGuard();
   };
-  readonly raiseGuard = async () => {
+  readonly raiseGuard = async (limit?: { readonly wallEnd: number; readonly stop: () => boolean }) => {
     if (!this.scene.policy.combat.shield) return;
     const shield = this.currentLoadout().shield;
     if (!shield || (this.itemUse.shieldRaised && shieldInOffHand(this.scene.bot))) return;
@@ -444,7 +488,8 @@ export class FightWeapons {
         this.itemUse.invalidateShield();
       }
       this.scene.signal.throwIfAborted();
-      await this.itemUse.raiseShield(() => this.scene.settled() || this.interruptions.returnToCover());
+      if (limit?.stop()) return;
+      await this.itemUse.raiseShield(() => this.scene.settled() || this.interruptions.returnToCover() || !!limit?.stop(), limit?.wallEnd);
     });
   };
   readonly canAttackFrom = (feet: Vec3) => {

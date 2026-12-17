@@ -14,6 +14,8 @@ export interface CaveReader {
   beginScan(): void;
   inCave(cell: BlockPosition): boolean | null;
   caveTarget(target: BlockPosition): boolean | null;
+  /** The cave rule's surface of a column: the top of its first solid block that is no tree and no water; null when unknown. */
+  surfaceAt(x: number, z: number): number | null;
 }
 
 interface Column {
@@ -57,12 +59,13 @@ function caveInRange(column: Column, low: number, high: number, excludedY?: numb
   });
 }
 
-/** Read and memoize one column, resuming a partial walk after the next scan. */
-function readColumn(column: Column, cell: BlockPosition, range: { high: number; excludedY?: number }, minY: number, read: (x: number, y: number, z: number) => LoadedBlock | null, isTree: (block: LoadedBlock) => boolean): boolean | null {
-  // The hint (or a partial surface walk) is already an upper bound; no block read can raise it.
-  if ((column.surface ?? column.next) < cell.y + CAVE_AIR_MIN - 1 + CAVE_ROOF_MIN) return false;
+/**
+ * Walk down the memo's next cell until a solid block that is no tree and no water: the surface, or null when a read
+ * fails first. The `minY - 1` fallback applies only once the walk reached `minY`.
+ */
+function findSurface(column: Column, x: number, z: number, minY: number, read: (x: number, y: number, z: number) => LoadedBlock | null, isTree: (block: LoadedBlock) => boolean): number | null {
   while (column.surface === null && column.next >= minY) {
-    const block = read(cell.x, column.next, cell.z);
+    const block = read(x, column.next, z);
     if (block === null) return null;
     const y = column.next--;
     if (!isPassable(block) && !cellHoldsWater(block) && !isTree(block)) {
@@ -70,7 +73,16 @@ function readColumn(column: Column, cell: BlockPosition, range: { high: number; 
     }
   }
   column.surface ??= minY - 1;
-  if (column.surface < cell.y + CAVE_AIR_MIN - 1 + CAVE_ROOF_MIN) return false;
+  return column.surface;
+}
+
+/** Read and memoize one column, resuming a partial walk after the next scan. */
+function readColumn(column: Column, cell: BlockPosition, range: { high: number; excludedY?: number }, minY: number, read: (x: number, y: number, z: number) => LoadedBlock | null, isTree: (block: LoadedBlock) => boolean): boolean | null {
+  // The hint (or a partial surface walk) is already an upper bound; no block read can raise it.
+  if ((column.surface ?? column.next) < cell.y + CAVE_AIR_MIN - 1 + CAVE_ROOF_MIN) return false;
+  const surface = findSurface(column, cell.x, cell.z, minY, read, isTree);
+  if (surface === null) return null;
+  if (surface < cell.y + CAVE_AIR_MIN - 1 + CAVE_ROOF_MIN) return false;
   while (column.next >= cell.y) {
     const block = read(cell.x, column.next, cell.z);
     if (block === null) return caveInRange(column, cell.y, range.high, range.excludedY) || null;
@@ -175,6 +187,24 @@ class CaveScan implements CaveReader {
     return this.inRange(cell.x, cell.z, cell.y, cell.y);
   }
 
+  surfaceAt(x: number, z: number): number | null {
+    const column = this.columnAt(x, z);
+    if (column === null) return null;
+    return findSurface(column, x, z, this.#minY, this.#readCell, this.#isTree);
+  }
+
+  /**
+   * True when the highest known solid block is at or below the target, so no solid block lies above it (the target may
+   * be that block). Judged from heights already known: the surface, or the walk's cursor (every cell above it was read
+   * as air). It reads no cell, so the scan budget of other targets stays whole; an unknown height answers false and the
+   * cave answer stands.
+   */
+  private openSkyAt(target: BlockPosition): boolean {
+    const column = this.columnAt(target.x, target.z);
+    if (column === null) return false;
+    return (column.surface ?? column.next) <= target.y;
+  }
+
   caveTarget(target: BlockPosition): boolean | null {
     const key = `${target.x},${target.y},${target.z}`;
     const cached = this.#targets.get(key);
@@ -185,7 +215,12 @@ class CaveScan implements CaveReader {
       for (let z = target.z - CAVE_REACH; z <= target.z + CAVE_REACH; z++) {
         const cave = this.inRange(x, z, target.y - CAVE_REACH, target.y + CAVE_REACH,
           x === target.x && z === target.z ? target.y : undefined);
-        if (cave === true) { this.#targets.set(key, true); return true; }
+        // A cave reached from open sky is no cave target: the target's own column settles it; the open-sky check reads no cell.
+        if (cave === true) {
+          const open = this.openSkyAt(target);
+          this.#targets.set(key, !open);
+          return !open;
+        }
         if (cave === null) unknown = true;
       }
     }

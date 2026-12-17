@@ -1,7 +1,10 @@
 // `footprintStandsOnCell`: the geometry of a 0.6-wide body over a cell column (plan 2026-11-15-p4-34-cleanup-footprint T1).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { footprintStandsOnCell } from "./player-physics.js";
+import { Vec3 } from "vec3";
+import { createFakeBot } from "../test-support/fake-bot/index.js";
+import { facing } from "../test-support/navigation.js";
+import { airborneTravel, footprintStandsOnCell } from "./player-physics.js";
 
 const CELL = { x: 1, y: 64, z: 0 };
 const none = () => false;
@@ -27,3 +30,38 @@ for (const [name, feet, carriedBy, stands] of [
     assert.equal(footprintStandsOnCell({ ...feet, y: CELL.y + 1 }, CELL, carriedBy), stands);
   });
 }
+
+// `airborneTravel` against prismarine-physics' own engine (plan 2026-12-13-l6fix-long-drop Task 1): the body falls in open air
+// from a measured second air tick, and the travel it makes until its feet have fallen `height` is what the forecast says.
+async function simulatedTravel(startMove: number, pressing: boolean, height: number) {
+  const { bot, clock } = createFakeBot({ position: { x: 0.5, y: 120, z: 0.5 }, groundY: 0, simulatePhysics: true });
+  bot.entity.onGround = false;
+  bot.entity.yaw = facing(1, 0);
+  bot.entity.velocity = new Vec3(startMove, 0, 0);
+  bot.controlState.forward = pressing;
+  const records: { x: number; y: number }[] = [{ x: bot.entity.position.x, y: bot.entity.position.y }];
+  bot.on("physicsTick", () => void records.push({ x: bot.entity.position.x, y: bot.entity.position.y }));
+  await clock.advance(100); // two air ticks: the last tick's displacement is what the controller's snapshot carries
+  assert.equal(records.length, 3, "two ticks ran");
+  const [, previous, last] = records as [unknown, { x: number; y: number }, { x: number; y: number }];
+  const move = last.x - previous.x;
+  const vertical = last.y - previous.y;
+  while (last.y - bot.entity.position.y < height) await clock.advance(50);
+  return { move, vertical, travel: bot.entity.position.x - last.x };
+}
+
+for (const height of [1, 2, 6, 31, 49]) {
+  for (const startMove of [0, 0.15, 0.22]) {
+    for (const pressing of [true, false]) {
+      test(`airborneTravel: ${height} blocks, first move ${startMove}, forward ${pressing} -> the engine's travel within 0.05`, async () => {
+        const run = await simulatedTravel(startMove, pressing, height);
+        assert.ok(Math.abs(airborneTravel(run.move, run.vertical, height, pressing) - run.travel) <= 0.05, `engine ${run.travel} forecast ${airborneTravel(run.move, run.vertical, height, pressing)} move ${run.move} v ${run.vertical}`);
+      });
+    }
+  }
+}
+
+test("airborneTravel: no height left, no travel", () => {
+  assert.equal(airborneTravel(0.2, -0.3, 0, true), 0);
+  assert.equal(airborneTravel(0.2, -0.3, -1, true), 0);
+});

@@ -11,5 +11,5 @@ export function needsCombatRecovery(health: number, minimum: number): boolean {
 }
 
 export function guardHealthRefusal(health: number, policy: Readonly<CombatPolicy>): string | null {
-  return health < policy.critical_health ? `Stationary projectile guard reached ${health} health.` : null;
+  return health < (policy.guard_min_health ?? policy.critical_health) ? `Stationary projectile guard reached ${health} health.` : null;
 }

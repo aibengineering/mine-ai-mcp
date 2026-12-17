@@ -1,0 +1,51 @@
+template: ../../templates/flat-single-action.yaml
+
+name: perch-drop-refused-hurt
+tags: [regression]
+description: >-
+  A bot at half health on a lone branch six blocks above grass, with nothing to build with. After three failed
+  navigates the pinned escape refuses the fall the danger line does not allow and names it, and the next request is
+  refused as pinned with the building blocks it carries and could collect.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+
+reset:
+  - "fill -8 -60 -8 12 -48 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [12, -61, 8] }
+  - setblock: { block: oak_log, at: [0, -55, 0] }
+
+players:
+  - name: PerchBot
+    pos: [0.5, -54, 0.5]
+    health: 10 # a budget of 2 under the default danger line of 8: the six-block fall costs 3.
+    op: true # the driver reads the body's health and position from the server.
+
+tick:
+  - "gamemode spectator @a[name=!PerchBot,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pinned-escape.ts]
+
+params:
+  pinnedWindowMs: 2000 # wall: the existing pinned watch measures stationary real time; the driver waits server ticks.
+  waitServerTicks: 70
+  target: [2, -60, 0]
+  expect: refused
+  escapeErrorContains: "The nearest way down is a drop of 6 blocks"
+  pinnedErrorContains: "No block carried to build with. In reach for collect_block: no block to build with."
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: reach, who: PerchBot, pos: [0.5, -54, 0.5], radius: 1.0 }
+    - { kind: health, who: PerchBot, health: 10 }
+    - { kind: completion, who: PerchBot }

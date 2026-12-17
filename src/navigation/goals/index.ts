@@ -554,5 +554,3 @@ export function itemPickupGoal(entity: EntityReference): Goal {
     },
   };
 }
-
-export { outsideRegionsGoal } from "./outside-regions.js";

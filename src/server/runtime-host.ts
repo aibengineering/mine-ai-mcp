@@ -16,7 +16,7 @@ import { snapshotInventory } from "../bot-data/bot-status.js";
 import type { SourceIdentity } from "../diagnostics/incident-recorder.js";
 import { createMinecraftRuntime, type MinecraftRuntime, type MinecraftRuntimeOptions } from "../runtime/minecraft-runtime.js";
 import { watchHeightHints } from "../world/height-hints.js";
-import { timeoutSignal } from "../utils/wall-timers.js";
+import { armTimeout } from "../utils/wall-timers.js";
 import type { HostOptions } from "./config.js";
 import { sendMessage } from "../actions/send-message/send-message.js";
 import { handleChatCommandRoute } from "./chat-commands-route.js";
@@ -27,6 +27,8 @@ import { createMinecraftMcpServer } from "./mcp.js";
 import { joinAsNeoForgeClient, readNeoForgeComponents } from "./neoforge-client.js";
 import { watchServerTags } from "../world/server-tags.js";
 import { watchAirHistory } from "../world/air-supply.js";
+import { watchPlacedLights } from "../world/placed-lights.js";
+import { watchSyncSections } from "../diagnostics/sync-sections.js";
 
 const DEBUG_CONNECTION_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
 /** `send_message` itself gives up on the echo after 5 s; this bounds a call that never settles at all. */
@@ -98,7 +100,8 @@ function mountChatCommandRoutes(app: Express, runtime: MinecraftRuntime, bot: Bo
     const answered = handleChatCommandRoute(request, response, {
       ring: runtime.chatCommands,
       whisper: async (to, message) => {
-        const result = await sendMessage(bot, { to, message }, { signal: timeoutSignal(CHAT_COMMAND_WHISPER_TIMEOUT_MS) });
+        using deadline = armTimeout(CHAT_COMMAND_WHISPER_TIMEOUT_MS);
+        const result = await sendMessage(bot, { to, message }, { signal: deadline.signal });
         return result.status === "succeeded" ? { ok: true } : { ok: false, error: result.error };
       },
     });
@@ -116,10 +119,17 @@ function createWatchedBot(configuration: HostOptions): Bot {
     version: configuration.version,
     ...BOT_PHYSICS_OPTIONS,
   });
+  attachBotWatchers(bot);
+  return bot;
+}
+
+/** The watchers of a new bot: its listeners under sync sections first (a freeze names the listener it sat in), then the captures. */
+export function attachBotWatchers(bot: Bot): void {
+  watchSyncSections(bot);
   watchServerTags(bot);
   watchAirHistory(bot);
+  watchPlacedLights(bot);
   watchHeightHints(bot);
-  return bot;
 }
 
 async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {

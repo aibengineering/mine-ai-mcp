@@ -31,12 +31,13 @@ import type { PartialRouteCheckpoint, SearchLimits, SearchEvidence } from "./sea
 import { lavaWatchCells, routeLavaDependencies } from "../world/lava-watch.js";
 import { blockKey, packKey, type NavigationObservation, type WorldView } from "../world/world.js";
 import { breakRemovesEdgeSupport } from "../world/body-support.js";
-import type { GenerationContext, MovementCatalogue, PlanningState, RouteFeet } from "../movements/catalogue.js";
+import type { GenerationContext, MovementCatalogue, PlanningState } from "../movements/catalogue.js";
 import { digContextAt } from "./dig-context.js";
 import { ArrivalFrontier } from "./arrival-frontier.js";
 import { endsStrandedUnderWater } from "./stranded-segment.js";
 import { countStartRefusals } from "./start-refusals.js";
-import { NodeStore } from "./node-store.js";
+import { NodeStore, bestHurtingArrival, routeFeetOf, routeNodes } from "./node-store.js";
+import { startWaterRegion } from "./start-water.js";
 import { OpenSet } from "./open-set.js";
 
 export type { SearchEvidence } from "./search-result.js";
@@ -219,30 +220,6 @@ function rootMovementRetainsSupport(step: PlannedStep, actualStart: NavigationOb
   return true;
 }
 
-/** The nodes from the first step out of the root to `node`, in walking order. */
-function routeNodes(store: NodeStore, node: number): readonly number[] {
-  const nodes: number[] = [];
-  let cursor = node;
-  while (store.parent[cursor] !== NO_NODE) {
-    nodes.push(cursor);
-    cursor = store.parent[cursor]!;
-  }
-  nodes.reverse();
-  return nodes;
-}
-
-/** Build the route's feet lazily, only when a dig needs them. */
-function routeFeetOf(store: NodeStore, node: number): RouteFeet {
-  let feet: Set<number> | undefined;
-  return { has(key) {
-    if (!feet) {
-      feet = new Set();
-      for (let cursor = node; cursor !== NO_NODE; cursor = store.parent[cursor]!) feet.add(store.key[cursor]!);
-    }
-    return feet.has(key);
-  } };
-}
-
 function reconstructStep(options: SearchOptions, store: NodeStore, node: number): PlannedStep | null {
   const finish = store.finish[node];
   if (finish) return finish.step;
@@ -251,9 +228,10 @@ function reconstructStep(options: SearchOptions, store: NodeStore, node: number)
   const state = store.state[parent]!;
   const key = store.key[node]!;
   const remaining = store.remaining[node]!;
-  const movements = options.context.catalogue.generate(state, options.context, digContextAt(options.context, state), routeFeetOf(store, parent));
+  const movements = options.context.catalogue.generate(state, { ...options.context, refusedDrop: undefined }, digContextAt(options.context, state), routeFeetOf(store, parent));
   for (let index = 0; index < movements.length; index += 1) {
     if (movements.remainingScaffolds[index] !== remaining) continue;
+    if (movements.hurtDrops[index] !== store.hurtDrops[node]) continue;
     if (packKey(movements.toX[index]!, movements.toY[index]!, movements.toZ[index]!) !== key) continue;
     if (!movements.settle(index)) continue;
     const step = movements.movement(index).step;
@@ -282,6 +260,7 @@ function buildPlan(
     if (step === null) break;
     steps.push(step);
     endpoint = item;
+    if (step.hurtingDrop) break;
   }
   if (route.length > 0 && steps.length === 0) return null;
   const dependencies = new Set<number>();
@@ -306,7 +285,8 @@ function buildPlan(
     dependencies,
     lavaDependencies: routeLavaDependencies(steps.map((step) => step.to)),
     totalCost: steps.reduce((total, step) => total + step.cost.total, 0),
-    complete: complete && steps.length === route.length,
+    complete: complete && (steps.length === route.length ||
+      (steps.at(-1)?.hurtingDrop !== undefined && options.goal.isSatisfied(endState.node, endState.overlay.view(options.context.world)))),
   });
 }
 
@@ -358,6 +338,7 @@ function attemptSegment(
  */
 export class IncrementalSearch {
   readonly #options: SearchOptions;
+  readonly #context: SearchOptions["context"];
   readonly #now: () => number;
   /** The goal with its heuristic scaled by the policy's weight; nothing reads `options.goal` after construction. */
   readonly #goal: SearchOptions["goal"];
@@ -378,6 +359,7 @@ export class IncrementalSearch {
   #computeMs = 0;
   #outsideRadius: number | null = null;
   #cancelled = false;
+  #refusedDrop: import("../movements/catalogue.js").RefusedDrop | undefined;
   /** Set the first time a timeout finds nothing worth walking, so that checkpoint is reported once. */
   #unavailablePartialRouteReported = false;
   /** Selected nodes `attemptSegment` refused, with what selected them: the refusal is read from the node, so it stays until the search ends. */
@@ -386,7 +368,10 @@ export class IncrementalSearch {
   #slice: { began: number; checkpoint: PartialRouteCheckpoint | undefined } = { began: 0, checkpoint: undefined };
 
   constructor(options: SearchOptions) {
-    this.#options = options;
+    const region = options.observedStart && startWaterRegion(options.context.world, options.context.policy, options.start.node.feet);
+    this.#context = { ...options.context, ...(region && region.size ? { startWater: region } : {}),
+      refusedDrop: (drop) => { if (!this.#refusedDrop || drop.damage < this.#refusedDrop.damage) this.#refusedDrop = drop; } };
+    this.#options = { ...options, context: this.#context };
     this.#now = options.now ?? performance.now.bind(performance);
     // Goals report ticks, the same unit as costs, so nothing is converted here.
     // They used to report blocks and be scaled by the cheapest per-block edge,
@@ -396,10 +381,10 @@ export class IncrementalSearch {
     // the axes — ten blocks up scored the same as ten blocks along, when it
     // costs more than twice as much — and `cavern-ore-return` went from 13
     // visited nodes to 6,230 and failed.
-    this.#goal = {
+    this.#goal = { // a search starting in the dark pays its steps twice over: its estimate is scaled by the price's `heuristicScale`, fixed at its start
       ...options.goal,
-      heuristic: (node) => options.goal.heuristic(node) * options.context.policy.heuristicWeight,
-      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * options.context.policy.heuristicWeight,
+      heuristic: (node) => options.goal.heuristic(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.heuristicScale ?? 1),
+      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.progressScale ?? this.#context.darkPrice?.heuristicScale ?? 1),
     };
     const heuristic = this.#goal.heuristic(options.start.node);
     this.#root = this.#store.add(
@@ -422,7 +407,6 @@ export class IncrementalSearch {
   cancel(): void {
     this.#cancelled = true;
   }
-
   /** Expand until this slice's budget is spent or something terminal is known. */
   advance(budget: PlanningBudget = {}): SearchUpdate {
     this.#slices += 1;
@@ -445,7 +429,7 @@ export class IncrementalSearch {
         store.finish[current] ||
         this.#goal.isSatisfied(
           store.state[current]!.node,
-          store.state[current]!.overlay.view(this.#options.context.world),
+          store.state[current]!.overlay.view(this.#context.world),
         )
       ) {
         return this.#finish(() => {
@@ -475,8 +459,13 @@ export class IncrementalSearch {
     this.#computeMs += this.#now() - this.#slice.began;
     return build();
   }
-
   #exhausted(): SearchUpdate {
+    const hurting = bestHurtingArrival(this.#store, this.#arrivals);
+    if (hurting !== NO_NODE) {
+      const plan = buildPlan(this.#options, this.#store, hurting, this.#visited, false);
+      if (plan && !endsStrandedUnderWater(this.#context.world, this.#context.policy, plan))
+        return { kind: "segment_ready", plan, evidence: this.#evidence(), checkpoint: this.#slice.checkpoint };
+    }
     const maximumRadius = this.#options.limits?.maximumRadius;
     if (maximumRadius !== undefined && this.#outsideRadius !== null) {
       const selection = this.#candidates.select(this.#bestGoal, this.#closest);
@@ -500,7 +489,7 @@ export class IncrementalSearch {
         evidence: this.#evidence(),
       };
     }
-    const { world, policy } = this.#options.context;
+    const { world, policy } = this.#context;
     return {
       kind: "no_path",
       closest: this.#closestEvidence(),
@@ -587,7 +576,6 @@ export class IncrementalSearch {
       this.#closest = current;
     }
   }
-
   /** Clip generated nodes before they can enter either the open set or a partial plan. */
   #withinRadius(x: number, y: number, z: number): boolean {
     const maximum = this.#options.limits?.maximumRadius;
@@ -601,11 +589,11 @@ export class IncrementalSearch {
 
   /** Ask the catalogue for every transition out of `current`; queue the ones that improve on a known arrival. */
   #expand(current: number): void {
-    const { context } = this.#options;
+    const context = this.#context;
     const store = this.#store;
     const state = store.state[current]!;
     const depth = store.depth[current]! + 1;
-    const digContext = digContextAt(this.#options.context, state);
+    const digContext = digContextAt(context, state);
     const actualStart = current === this.#root ? this.#options.observedStart : undefined;
     const finish = this.#goal.finish?.(state, context, digContext, actualStart);
     if (finish && this.#withinRadius(finish.to.x, finish.to.y, finish.to.z)) {
@@ -637,7 +625,7 @@ export class IncrementalSearch {
       if (!this.#withinRadius(x, y, z)) continue;
       const key = packKey(x, y, z);
       const cost = store.cost[current]! + movements.cost[index]!;
-      if (this.#arrivals.dominated(key, movements.remainingScaffolds[index]!, cost)) continue;
+      if (this.#arrivals.dominated(key, movements.remainingScaffolds[index]!, cost, movements.hurtDrops[index]!)) continue;
       // Only now is the row's sight settled: whether its digs can be seen is
       // the dear part of a dig and can only refuse the row, never reprice it,
       // so the rows a known arrival beats are never asked.
@@ -651,7 +639,7 @@ export class IncrementalSearch {
       store.progress[node] = this.#goal.progress!(arrival.node);
       this.#arrivals.keep(node);
       if (
-        this.#goal.isSatisfied(arrival.node, arrival.overlay.view(this.#options.context.world)) &&
+        this.#goal.isSatisfied(arrival.node, arrival.overlay.view(context.world)) &&
         (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)
       ) {
         this.#bestGoal = node;
@@ -665,15 +653,14 @@ export class IncrementalSearch {
     return {
       queued: this.#open.size, visited: this.#visited, farthestVisited: this.#farthestVisited, generated: this.#generated,
       slices: this.#slices, computeMs: this.#computeMs,
+      ...(this.#refusedDrop && { refusedDrop: this.#refusedDrop }),
     };
   }
-
   #noteFarthest(node: number): void {
     const root = this.#store.feet(this.#root);
     const feet = this.#store.feet(node);
     this.#farthestVisited = Math.max(this.#farthestVisited, Math.abs(feet.x - root.x), Math.abs(feet.y - root.y), Math.abs(feet.z - root.z));
   }
-
   #nodeEvidence(node: number) {
     const store = this.#store;
     return {
@@ -683,7 +670,6 @@ export class IncrementalSearch {
       depth: store.depth[node]!,
     };
   }
-
   #partialRouteCheckpoint(
     threshold: number,
     selection: ProgressSelection,

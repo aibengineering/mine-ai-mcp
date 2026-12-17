@@ -144,7 +144,7 @@ export function loadedObservation(
 /** The boxes of `block` where cell `x`, `z` has them: the observation's own array for a block that is not offset, else moved by vanilla's per-cell offset. */
 export function collisionBoxesAt(block: LoadedBlock, x: number, z: number): readonly CollisionBox[] {
   if (block.horizontalOffset === 0) return block.collisionShapes;
-  const offset = horizontalOffset(block.horizontalOffset, x, z);
+  const offset = horizontalOffset(x, z, block.horizontalOffset);
   const dx = block.horizontalOffset + offset.x;
   const dz = block.horizontalOffset + offset.z;
   return block.collisionShapes.map((box) => ({

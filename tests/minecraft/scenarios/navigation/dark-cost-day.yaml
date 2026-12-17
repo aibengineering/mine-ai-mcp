@@ -1,0 +1,71 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-cost-day
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 2: the price of a dark cell), day. A 64-cell tunnel (x 0..63, z 0, two
+  high) through a stone block (z -10..10, four high): sky light falls by one a cell from each mouth, so the 36 cells x
+  14..49 read sky 0 and block 0 (the driver counts them through the bot's own light reader and needs 30). Leg 1: from
+  the west of the block to the east of it, y -60 given. The tunnel is the short way; the open way round the block is
+  longer (see costs: the model's cheapest walk, 4 ticks a block, 4 more for a dark cell after the price). Before the
+  price the tunnel is cheaper, after it the open way: red before (the walk takes the tunnel), green after. Leg 2 (the
+  control, a price and not a ban): the driver has the server build two stone fins at x 64 (z 3..78 and -78..-3, three
+  high), the way back to the west from the east end then costs about 2.7 times the tunnel's: the tunnel is still taken,
+  before and after. Asserted first (S6): the hour, the Actor's cell, the tunnel and stone cells, and that at least 30
+  tunnel cells read sky 0 and block 0.
+reset:
+  - "fill -10 -60 -100 100 -57 100 air"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: stone, from: [0, -60, -10], to: [63, -57, 10] }
+  - fill: { block: air, from: [0, -60, 0], to: [63, -59, 0] }
+players:
+  - name: Actor
+    pos: [-2.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dark-cost-day.ts]
+params:
+  hour: day
+  start: [-3, -60, 0]
+  air: [[0, -60, 0], [32, -60, 0], [32, -59, 0], [63, -60, 0], [66, -60, 0]]
+  solid: [[32, -58, 0], [32, -60, 1], [32, -60, -1], [32, -57, 0], [66, -61, 0]]
+  light:
+    - { at: [32, -60, 0], sky: 0, block: 0 }
+    - { at: [-3, -60, 0], sky: 15, block: 0 }
+    - { at: [30, -60, 12], sky: 15, block: 0 }
+  darkRun: { from: [0, -60, 0], to: [63, -60, 0], atLeast: 30, rule: day }
+  ways:
+    tunnel:
+      - { from: [20, -60, -1], to: [44, -59, 1] }
+    open:
+      - { from: [20, -60, 11], to: [44, -60, 200] }
+      - { from: [20, -60, -200], to: [44, -60, -11] }
+  # The model's cheapest walk (ticks: 4 a block, times 1.41 on a diagonal, 4 more for a dark cell after the price; tests/minecraft/drivers/nav-scene-model.ts).
+  # Leg 1: the tunnel is the short way (276); the open way is 28 % longer (355); the price makes the tunnel 420, so the open way wins.
+  # Leg 2: the open way is 751 (172 % longer): the tunnel (276, 420 after the price) is taken.
+  costs:
+    open-after-price:
+      before: { tunnel: 276, open: 355 }
+      after: { tunnel: 420, open: 355 }
+    tunnel-kept-when-the-open-way-is-much-longer:
+      before: { tunnel: 276, open: 751 }
+      after: { tunnel: 420, open: 751 }
+  settleTicks: 200
+  legs:
+    - name: open-after-price
+      call: { action: navigate, input: { x: 66, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: open, wayBefore: tunnel, endWithin: { at: [66, -60, 0], radius: 2 } }
+    - name: tunnel-kept-when-the-open-way-is-much-longer
+      fills:
+        - { from: [64, -60, 3], to: [64, -58, 78], block: stone }
+        - { from: [64, -60, -78], to: [64, -58, -3], block: stone }
+      call: { action: navigate, input: { x: -3, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: tunnel, wayBefore: tunnel, endWithin: { at: [-3, -60, 0], radius: 2 } }
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - { kind: completion, who: Actor }

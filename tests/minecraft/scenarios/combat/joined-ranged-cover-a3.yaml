@@ -1,0 +1,36 @@
+template: ../../templates/flat-single-action.yaml
+name: joined-ranged-cover-a3
+tags: [regression, reliability]
+description: "A hurt, unfed actor's evade from a zombie is reconsidered when a skeleton joins; the hide's claim comes before the threat is cleared, the held navigate returns cancelled with its receipts in order, and a distinct navigate digs out and arrives."
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/joined-ranged-cover-a3.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -63 -64 80 -62 47 dirt"
+  - "fill -64 -63 48 80 -62 64 dirt"
+  - "fill -16 -60 -16 64 -50 16 air"
+setup:
+  - "difficulty normal"
+  # The lee the hide can take: a wall east of the start, beside the route the navigate takes.
+  - "fill 10 -60 3 10 -58 9 stone"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 7, op: true, inventory: [] }
+params:
+  zombie: [-6.5, -60, 0.5]
+  shooter: [20.5, -60, 6.5]
+  target: [55, -60, 0]
+  next: [0, -60, 0]
+  foodTarget: 6
+  observeTicks: 600
+goal:
+  kind: all
+  timeout: 400
+  goals:
+    - { kind: completion, who: Actor }

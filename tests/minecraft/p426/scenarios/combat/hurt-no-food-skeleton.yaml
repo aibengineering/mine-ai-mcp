@@ -1,0 +1,42 @@
+template: ../../../templates/flat-single-action.yaml
+name: p426-hurt-no-food-skeleton
+tags: [reliability]
+description: Record a fixed admission-relative no-food comparison window, including every response and death. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/hurt-no-food.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -60 -64 80 -40 64 air"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+setup: [difficulty normal]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    health: 6
+    op: true
+    equipment: { mainhand: iron_sword }
+    inventory: [{ item: dirt, count: 32 }]
+params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
+  mode: arm
+  hide_policy: when_exposed
+  mobs: [{ type: skeleton, at: [-11.5, -60, 0.5] }]
+  observe_ticks: 600
+  target: [48, -60, 0]
+  next_target: [8, -60, 8]
+  # All six new scenes at 20/10 tps, max 340 ticks; two times that measured maximum.
+  successor_ticks: 680
+  foreground_ticks: 1100
+goal:
+  kind: completion
+  who: Actor
+  timeout: 360
+  stillTicks: 1140 # two times measured max 569, rounded up to 20

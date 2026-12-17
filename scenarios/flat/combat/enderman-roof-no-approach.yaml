@@ -35,6 +35,7 @@ goal:
     - kind: completion
       who: PatientRoofBot
 params:
+  allow_below_margin: true
   mob_name: enderman
   drop_name: ender_pearl
   count: 1

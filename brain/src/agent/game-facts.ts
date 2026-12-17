@@ -1,4 +1,4 @@
-// Game facts the agent learns from the runtime and keeps for the session: block tags, foods seen, how items are got, the kind of work a step was.
+// Static block facts and foods kept for the session, with fresh material activities and finished-step classifications.
 import type { Step } from "../actions.ts";
 import { activityOf, activityTimes, gatheringActivity, type Activity, type ActionTime, type ActivityPhase, type ActivitySpan } from "../activities.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
@@ -11,7 +11,6 @@ export class GameFacts {
   /** The game's data per block name, as the runtime reports it (null: no such block), read once. */
   private readonly blockKindCache = new Map<string, BlockKind | null>();
   readonly foods = new Set<string>();
-  private readonly itemActivities = new Map<string, Activity | null>();
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void) {}
 
@@ -51,17 +50,18 @@ export class GameFacts {
     return this.blockKindCache;
   }
 
-  /** Each missing material with the work that gets it (as `get_items` would); the ones no work gets are left out. */
+  /** Fresh work for each material, derived once per name in this call; items no work gets are left out. */
   async withActivities(items: readonly MaterialCount[]): Promise<Shortfall[]> {
+    const itemActivities = new Map<string, Activity | null>();
     const missing: Shortfall[] = [];
     for (const { item, count } of items) {
-      let activity = this.itemActivities.get(item);
+      let activity = itemActivities.get(item);
       if (activity === undefined) {
         const how = await obtainedBy(this.runtime, item);
         activity = how.way === "gather"
           ? gatheringActivity(how.block, { tags: await this.tagsOf([how.block]), hostile: new Set(), foods: this.foods })
           : how.way === "craft" || how.way === "smelt" ? "crafting" : how.way === "farm" ? "farming" : how.way === "hunt" ? "hunting" : null;
-        this.itemActivities.set(item, activity);
+        itemActivities.set(item, activity);
       }
       if (activity !== null) missing.push({ item, count, activity });
     }

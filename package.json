@@ -91,6 +91,7 @@
   "patchedDependencies": {
     "mine-labs@github:aibengineering/mine-labs#aba1cdf": "patches/mine-labs@github%3Aaibengineering%2Fmine-labs#aba1cdf.patch",
     "prismarine-chunk@1.41.0": "patches/prismarine-chunk@1.41.0.patch",
-    "mineflayer@github:aibengineering/mineflayer#9fa1140": "patches/mineflayer@github%3Aaibengineering%2Fmineflayer#9fa1140.patch"
+    "mineflayer@github:aibengineering/mineflayer#9fa1140": "patches/mineflayer@github%3Aaibengineering%2Fmineflayer#9fa1140.patch",
+    "minecraft-data@https://github.com/aibengineering/node-minecraft-data/releases/download/mine-ai-c932f743/minecraft-data-3.116.0.tgz": "patches/minecraft-data@https%3A%2F%2Fgithub.com%2Faibengineering%2Fnode-minecraft-data%2Freleases%2Fdownload%2Fmine-ai-c932f743%2Fminecraft-data-3.116.0.tgz.patch"
   }
 }

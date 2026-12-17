@@ -1,0 +1,29 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-cursor-cancel
+tags: [regression]
+description: >-
+  A foreground cancel arrives while the native table craft holds its leftover six planks on the cursor (r52: the old call kept
+  clicking the player window, 101 wrong-window writes at unchanged world age). The cancelled call must write nothing after
+  its end, and the next craft_item must make four stairs.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 12 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: cursor-cancel }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 4 }

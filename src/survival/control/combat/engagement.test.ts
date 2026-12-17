@@ -14,6 +14,7 @@ import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
 import type { CombatDecisionFacts } from "../../policy/combat/decision.js";
 import { combatDecisionFacts } from "../../../test-support/combat.js";
 import type { CombatOutcome } from "./contract.js";
+import { contact } from "../../policy/combat/decision-fixture-a3.test.js";
 
 import { runEngagement } from "./engagement.js";
 import { runMobEngagement } from "./mob.js";
@@ -28,6 +29,41 @@ const result = (kind: "cancelled" | "died", attacks: number): CombatOutcome => (
   shieldRaisedSwings: 0,
   projectileGuards: 0,
   explosions: 0,
+});
+
+for (const aborted of [false, true]) {
+  test(`a pending caller stop ${aborted ? "yields to owner cancellation" : "precedes goals and recovery"}`, async () => {
+    const bot = createFakeBot({ health: 7 }).bot;
+    const owner = new AbortController();
+    if (aborted) owner.abort("real cancellation");
+    const outcome = await runEngagement(owner.signal, {
+      ...operations(bot),
+      pursuitStopReason: () => "Pursuit ended; choose another target.",
+      satisfied: () => true,
+      fight: async () => { throw new Error("A pending stop starts no fight."); },
+      recover: async () => { throw new Error("A pending stop starts no recovery."); },
+    });
+    assert.equal(outcome.kind, aborted ? "cancelled" : "unreachable");
+    if (outcome.kind === "unreachable") assert.equal(outcome.observation, "Pursuit ended; choose another target.");
+  });
+}
+
+test("a caller stop between fights preserves accumulated attack evidence", async () => {
+  const bot = createFakeBot().bot;
+  let stopped = false;
+  const outcome = await runEngagement(new AbortController().signal, {
+    ...operations(bot),
+    pursuitStopReason: () => stopped ? "Pursuit ended; choose another target." : null,
+    nextTick: async () => { throw new Error("A pending pursuit stop must not wait for stopped physics."); },
+    fight: async () => {
+      if (stopped) return result("died", 5);
+      stopped = true;
+      return { ...result("cancelled", 2), kind: "response_required", observation: "A different response is needed." };
+    },
+    recover: async () => { throw new Error("No recovery needed."); },
+  });
+  assert.equal(outcome.kind, "unreachable");
+  assert.equal(outcome.attacks, 2);
 });
 
 test("a health stop recovers and continues the same target with accumulated evidence", async () => {
@@ -194,6 +230,65 @@ test("a contact defence of an answered target keeps its evade", async () => {
   });
   assert.equal(recovered, 1, "the reflex's evade still runs once");
   assert.equal(outcome.kind, "capability_blocked");
+});
+
+/** A zombie (id 7) in contact and in reach, a contact defence whose health the test sets, the hide open. */
+function handoverOperations(bot: Bot, health: () => number) {
+  const base = operations(bot);
+  return {
+    ...base,
+    purpose: { kind: "contact_defence", targetId: 7 } as const,
+    observe: (): CombatDecisionFacts => combatDecisionFacts({
+      ...base.observe(), health: health(), contactHealthVersion: 1,
+      contacts: [contact("zombie", 7, { defendsOnContact: true })],
+    }),
+  };
+}
+
+test("a contact defence under critical_health ends handed_over with no recovery of its own", async () => {
+  const bot = createFakeBot({ health: 7 }).bot;
+  let recovered = 0;
+  const outcome = await runEngagement(new AbortController().signal, {
+    ...handoverOperations(bot, () => 7),
+    fight: async () => { throw new Error("A handed-over fight is not fought."); },
+    // Bounded: the old code recovers, finds the same decision and loops without yielding.
+    recover: async () => { if (++recovered > 1) throw new Error("The engagement looped on its own recovery."); return { kind: "recovered" }; },
+  });
+  assert.equal(outcome.kind, "handed_over");
+  if (outcome.kind === "handed_over") {
+    assert.match(outcome.observation, /under critical_health 8/);
+    assert.match(outcome.observation, /hide takes over/);
+  }
+  assert.equal(recovered, 0, "the reflex's own response recovers, not the engagement");
+});
+
+test("a fight that ends response_required into a health handover ends handed_over, never looping", async () => {
+  const bot = createFakeBot({ health: 20 }).bot;
+  let health = 20;
+  let fights = 0;
+  const outcome = await runEngagement(new AbortController().signal, {
+    ...handoverOperations(bot, () => health),
+    fight: async () => {
+      // Bounded: the old code asks for a fight again and again after the health fell.
+      if (++fights > 1) throw new Error("The handover must end the engagement, not fight again.");
+      health = 7;
+      return { ...result("cancelled", 2), kind: "response_required", observation: "Health fell." };
+    },
+    recover: async () => { throw new Error("A handed-over fight starts no recovery."); },
+  });
+  assert.equal(fights, 1, "the fight ran once and the handover ended the engagement");
+  assert.equal(outcome.kind, "handed_over");
+  assert.equal(outcome.attacks, 2, "the blows of the fight before the handover are kept");
+});
+
+test("health exactly at critical_health keeps the contact defence fighting", async () => {
+  const bot = createFakeBot({ health: 8 }).bot;
+  const outcome = await runEngagement(new AbortController().signal, {
+    ...handoverOperations(bot, () => 8),
+    fight: async () => result("died", 1),
+    recover: async () => { throw new Error("No recovery at critical_health."); },
+  });
+  assert.equal(outcome.kind, "died");
 });
 
 function operations(bot: Bot, minimumHealth = 12) {

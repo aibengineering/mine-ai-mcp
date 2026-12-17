@@ -24,17 +24,26 @@ interface Episode {
 }
 
 const episodes = new WeakMap<Bot, Episode>();
-/** The bots whose `death` listener is on: one per bot for its life, however many episodes end and start before it dies. */
-const clearedOnDeath = new WeakSet<Bot>();
+/** One death callback per bot while its burn observation is owned, across episodes of the same life. */
+const clearedOnDeath = new WeakMap<Bot, () => void>();
+
+/** Release the lazy burn callback and episode when its owning runtime has finished stopping. */
+export function releaseBurnObservation(bot: Bot): void {
+  const death = clearedOnDeath.get(bot);
+  if (death) bot.off("death", death);
+  clearedOnDeath.delete(bot);
+  episodes.delete(bot);
+}
 
 /** Remember a contact in the current episode until the body stops burning or dies; a later contact never shortens what is owed. */
 export function recordFireContact(bot: Bot, kind: "lava" | "fire", age: number): void {
   if (!clearedOnDeath.has(bot)) {
-    clearedOnDeath.add(bot);
-    bot.once("death", () => {
+    const death = () => {
       episodes.delete(bot);
       clearedOnDeath.delete(bot);
-    });
+    };
+    clearedOnDeath.set(bot, death);
+    bot.once("death", death);
   }
   // An unknown kind (a caller outside the type) keeps today's 300 ticks.
   const owed = BURN_AFTER_CONTACT[kind] ?? BURN_AFTER_LAVA_TICKS;

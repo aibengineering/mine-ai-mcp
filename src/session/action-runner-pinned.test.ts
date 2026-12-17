@@ -22,6 +22,7 @@ function pinnedRunner() {
   let routesAsEscape = false;
   const escape: PinnedEscape = {
     leave: async () => { log.push("leave"); },
+    facts: () => "",
     routesAsEscape: () => {
       routesAsEscape = true;
       return { [Symbol.dispose]: () => { routesAsEscape = false; } };

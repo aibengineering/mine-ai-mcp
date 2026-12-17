@@ -7,7 +7,68 @@ import { breakBlockInPlace } from "./in-place-break.js";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
-import { MineflayerWorldView } from "../mineflayer/world.js";
+import { MineflayerWorldView, observeMineflayerBlock } from "../mineflayer/world.js";
+import minecraftData from "minecraft-data";
+import PrismarineBlock from "prismarine-block";
+
+// As the Mineflayer view describes a state (MineflayerWorldView#observation, navigation/mineflayer/world.ts).
+const registry = minecraftData("1.21.4");
+const Block = PrismarineBlock("1.21.4");
+
+test("an in-place break of a liquid target answers failed and starts no effect", async () => {
+  for (const name of ["water", "lava"] as const) {
+    const world = flatWorld();
+    const target = { x: 1, y: 64, z: 0 };
+    const liquid = observeMineflayerBlock(Block.fromStateId(registry.blocksByName[name]!.defaultState!, 0));
+    assert.equal(liquid.traits.liquid, name);
+    world.load(target, { stateId: liquid.stateId, collisionShapes: liquid.collisionShapes, traits: liquid.traits });
+    const bot = new FakeNavigationBot();
+    bot.current = { ...bot.current, position: { x: 0.5, y: 64, z: 0.5 } };
+    let effects = 0;
+    bot.startEffect = () => {
+      effects += 1;
+      throw new Error("a liquid must not be dug");
+    };
+    const result = await breakBlockInPlace({ world, bot }, { position: target, movements: createMovementPolicy() });
+    assert.deepEqual(result, { status: "failed", reason: "a liquid cannot be dug clear" }, name);
+    assert.equal(effects, 0, name);
+  }
+});
+
+test("an in-place break of a water plant, a liquid with a priced dig, is still dug", async () => {
+  for (const name of ["seagrass", "kelp"] as const) {
+    const world = flatWorld();
+    const target = { x: 1, y: 64, z: 0 };
+    const plant = observeMineflayerBlock(Block.fromStateId(registry.blocksByName[name]!.defaultState!, 0));
+    assert.equal(plant.traits.liquid, "water", name);
+    world.load(target, { stateId: plant.stateId, collisionShapes: plant.collisionShapes, traits: plant.traits });
+    const bot = new FakeNavigationBot();
+    bot.current = { ...bot.current, position: { x: 0.5, y: 64, z: 0.5 } };
+    let effects = 0;
+    bot.startEffect = () => {
+      effects += 1;
+      world.load(target, { stateId: 0 });
+      return { issued: true, cancel() {}, completion: Promise.resolve({ kind: "accepted" }) };
+    };
+    assert.deepEqual(await breakBlockInPlace({ world, bot }, { position: target, movements: createMovementPolicy() }), { status: "broken" }, name);
+    assert.equal(effects, 1, name);
+  }
+});
+
+test("an in-place break of an air target still answers broken", async () => {
+  const world = flatWorld();
+  const target = { x: 1, y: 64, z: 0 };
+  world.load(target, { stateId: 0 });
+  const bot = new FakeNavigationBot();
+  bot.current = { ...bot.current, position: { x: 0.5, y: 64, z: 0.5 } };
+  let effects = 0;
+  bot.startEffect = () => {
+    effects += 1;
+    throw new Error("air has no dig");
+  };
+  assert.deepEqual(await breakBlockInPlace({ world, bot }, { position: target, movements: createMovementPolicy() }), { status: "broken" });
+  assert.equal(effects, 0);
+});
 
 test("in-place support refusal keeps its cause and support flag on every column dig; the next bank break succeeds", async () => {
   const world = flatWorld();

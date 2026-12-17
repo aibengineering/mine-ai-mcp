@@ -4,7 +4,7 @@ import { describeDeathContext } from "../bot-data/death-context-text.js";
 import { isChatCommandLine, type ChatCommandRing } from "./chat-commands.js";
 import { damageSourceEntity } from "./damage-source.js";
 import { aliveReading, readDeathContext, type LastAliveReading } from "./death-context.js";
-import { recordWake } from "../actions/portal-entry/respawn-knowledge.js";
+import { recordWake, retainRespawnKnowledge } from "../actions/portal-entry/respawn-knowledge.js";
 
 type PlayerMessageListener = BotEvents["chat"];
 type DeathListener = BotEvents["death"];
@@ -53,6 +53,7 @@ export function observePlayerEvents(
   commands?: ChatCommands,
 ): () => void {
   const guarded = guardObservedWrite("player-events");
+  const releaseRespawn = retainRespawnKnowledge(bot);
   const stopObservingChat = observeChat(bot, data, guarded, commands);
   const stopObservingHurts = observeHurts(bot, data, guarded);
   const { onHealth, onCombatDeath, onDeath, onSpawn } = deathListeners(bot, data, cancelForegroundAction, guarded);
@@ -81,6 +82,7 @@ export function observePlayerEvents(
   bot._client?.on("death_combat_event", onCombatDeath);
 
   return () => {
+    releaseRespawn();
     bot._client?.removeListener("death_combat_event", onCombatDeath);
     bot.off("health", onHealth);
     bot.off("respawn", onRespawn);
@@ -174,6 +176,8 @@ function deathListeners(bot: Bot, data: SqlBotData, cancelForegroundAction: Canc
   let lastDeathMessage: string | null = null;
   let lastAlive: LastAliveReading | null = null;
   let contextAtCause: PlayerDeathContext | undefined;
+  let ageAtCause: number | undefined;
+  let hasCausePacket = false;
   let awaitingWake = false;
   const onSpawn = () => {
     if (!awaitingWake) return;
@@ -186,23 +190,36 @@ function deathListeners(bot: Bot, data: SqlBotData, cancelForegroundAction: Canc
     lastAlive = alive;
     // A cause packet that no `death` followed belonged to a life that is over: it must not describe the next death.
     contextAtCause = undefined;
+    ageAtCause = undefined;
+    hasCausePacket = false;
   };
   const onCombatDeath = (packet: { playerId?: number; message?: unknown }) => {
     if (packet.playerId !== undefined && packet.playerId !== bot.entity?.id) return;
     lastDeathMessage = deathMessage(bot, packet.message);
     contextAtCause = readDeathContextSafely(bot, lastAlive);
+    ageAtCause = deathWorldAge(bot);
+    hasCausePacket = true;
   };
   const onDeath: DeathListener = () => {
     awaitingWake = true;
     const cause = lastDeathMessage;
     // No cause packet came: the death handler reads what is left (the server may have cleared the gear).
     const context = contextAtCause ?? readDeathContextSafely(bot, lastAlive);
+    const worldAge = hasCausePacket ? ageAtCause : deathWorldAge(bot);
     lastDeathMessage = null;
     contextAtCause = undefined;
+    ageAtCause = undefined;
+    hasCausePacket = false;
     lastAlive = null;
-    recordPlayerDeath(bot, data, cause, context, cancelForegroundAction, guarded);
+    recordPlayerDeath(bot, data, cause, context, worldAge, cancelForegroundAction, guarded);
   };
   return { onHealth, onCombatDeath, onDeath, onSpawn };
+}
+
+/** A world age is unknown until a valid time packet has arrived. */
+function deathWorldAge(bot: Bot): number | undefined {
+  const age = bot.time?.age;
+  return typeof age === "number" && Number.isSafeInteger(age) && age >= 0 ? age : undefined;
 }
 
 /** A failing read of the death's state must not stop the death from cancelling the action and being recorded. */
@@ -221,6 +238,7 @@ function recordPlayerDeath(
   data: SqlBotData,
   cause: string | null,
   context: PlayerDeathContext | undefined,
+  worldAge: number | undefined,
   cancelForegroundAction: CancelForegroundAction,
   guarded: GuardedWrite,
 ): void {
@@ -232,7 +250,7 @@ function recordPlayerDeath(
   const dimension = bot.game.dimension;
   const observedAt = new Date().toISOString();
   const died = `${bot.username} died at ${position.x}, ${position.y}, ${position.z} in ${dimension}${cause ? `: ${cause}` : ""}.`;
-  const summary = context ? `${died}\nState at death: ${describeDeathContext(context)}` : died;
+  const summary = context ? `${died}\nState at death: ${describeDeathContext(context, position.y)}` : died;
 
   cancelForegroundAction(`${bot.username} died${cause ? `: ${cause}` : ""}.`);
   guarded(() =>
@@ -240,7 +258,7 @@ function recordPlayerDeath(
       type: "player_death",
       observedAt,
       summary,
-      payload: { dimension, position, cause, ...(context && { context }) },
+      payload: { dimension, position, cause, ...(context && { context }), ...(worldAge !== undefined && { worldAge }) },
     }),
   );
 }

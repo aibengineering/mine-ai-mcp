@@ -7,11 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunResult } from "mine-labs";
+import { createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
 import { ClientsAhead } from "./client-ahead.ts";
 import { loadScenarioServerConfig } from "./config.ts";
 import { daemonListens, exchange } from "./daemon-client.ts";
 import { createDaemonMirror, startDaemon, type Daemon, type DaemonMirror } from "./daemon.ts";
-import { FakeFactory } from "./fake-servers.ts";
+import { FakeFactory, freshGameruleReply } from "./fake-servers.ts";
 import { modulesHash } from "./mirror-modules.ts";
 import { rootSlug } from "./source-root.ts";
 import type { DaemonMessage } from "./protocol.ts";
@@ -31,12 +32,12 @@ const passing: TrialRunner = async input => {
 };
 
 const probeAnswers = (factory: FakeFactory): void => {
-  factory.onCreate = server => { server.defaultReply = command => (command.startsWith("gamerule ") ? `Gamerule ${command.slice(9)} is currently set to: true` : ""); };
+  factory.onCreate = server => { server.defaultReply = freshGameruleReply; };
 };
 
 async function withDaemon(
   run: (context: { daemon: Daemon; socketPath: string; factory: FakeFactory; dir: string; logs: string[] }) => Promise<void>,
-  overrides: { env?: Record<string, string>; runTrial?: TrialRunner; mirror?: DaemonMirror; templateBuilds?: TemplateBuilds } = {},
+  overrides: { env?: Record<string, string>; runTrial?: TrialRunner; mirror?: DaemonMirror; templateBuilds?: TemplateBuilds; onLog?: (line: string) => void } = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "daemon-"));
   const socketPath = join(dir, "d.sock");
@@ -45,7 +46,7 @@ async function withDaemon(
   probeAnswers(factory);
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20", MINE_AI_SCENARIO_SOCKET_PATH: socketPath, ...overrides.env });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => { logs.push(line); overrides.onLog?.(line); },
     factory, runTrial: overrides.runTrial ?? passing, mirror: overrides.mirror, templateBuilds: overrides.templateBuilds,
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
@@ -93,7 +94,7 @@ test("a featured socket submission runs a canary before its batch and sends no i
 test("a second daemon on a live socket refuses to start", async () => {
   await withDaemon(async ({ socketPath, dir }) => {
     const second = startDaemon({
-      socketPath, config: loadScenarioServerConfig({}), stateDir: join(dir, "never"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({}), stateDir: join(dir, "never"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
       factory: new FakeFactory(), runTrial: passing, machine: { read: async () => ({ cpuBusy: 0, memAvailableMb: 1, threads: 1 }) },
       residentMbOf: async () => 0,
     });
@@ -107,7 +108,7 @@ test("a stale socket file with nothing listening is replaced", async () => {
   try {
     await writeFile(socketPath, "");
     const daemon = await startDaemon({
-      socketPath, config: loadScenarioServerConfig({}), stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({}), stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
       factory: new FakeFactory(), runTrial: passing, machine: { read: async () => ({ cpuBusy: 0, memAvailableMb: 20_000, threads: 1 }) },
       residentMbOf: async () => 0,
     });
@@ -130,21 +131,20 @@ test("a message the daemon cannot read gets an error and the connection closes",
 });
 
 test("the submitter leaving mid-run cancels its trials and the daemon keeps serving", async () => {
-  let aborted = false;
-  let started = false;
+  const aborted = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   const waits: TrialRunner = async input => {
     await input.onPrepared();
     input.deferReset(async () => {});
-    started = true;
-    await new Promise<void>(resolve => input.signal.addEventListener("abort", () => { aborted = true; resolve(); }, { once: true }));
+    started.resolve();
+    await new Promise<void>(resolve => input.signal.addEventListener("abort", () => { aborted.resolve(); resolve(); }, { once: true }));
     return { scenario: "x", outcome: "cancelled", elapsedMs: 1, goal: { state: "pending", detail: "cancelled" }, goalText: "" };
   };
   await withDaemon(async ({ socketPath }) => {
     const session = await exchange(socketPath, { type: "submit", paths: [ONE_FILE], out: "/tmp/x", repeat: 1, lanes: null, lock: false, env: {} }, () => {});
-    while (!started) await new Promise(resolve => setTimeout(resolve, 10));
+    await started.promise;
     session.close();
-    while (!aborted) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(aborted, true);
+    await aborted.promise;
     assert.equal(await daemonListens(socketPath), true);
   }, { runTrial: waits });
 });
@@ -161,8 +161,11 @@ test("stop with nothing running stops the daemon and removes the socket", async 
 });
 
 test("the daemon exits by itself after DAEMON_IDLE with nothing queued", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
   await withDaemon(async ({ daemon }) => {
-    await Promise.race([daemon.stopped, new Promise((_, reject) => setTimeout(() => reject(new Error("did not exit when idle")), 3_000))]);
+    await clock.advance(160, 20);
+    await daemon.stopped;
   }, { env: { MINE_AI_SCENARIO_DAEMON_IDLE_MS: "150" } });
 });
 
@@ -184,20 +187,21 @@ test("a --lock submit over the socket runs on a server of its own that the daemo
     assert.equal(messages.find(message => message.type === "result")?.type, "result");
     const shared = factory.created.filter(server => server.kind === "shared");
     assert.equal(shared.length, 3, "the probe, the plain batch's server and a third for the locked batch");
-    for (let waited = 0; !shared[2]!.stopped && waited < 2_000; waited += 20) await new Promise(done => setTimeout(done, 20));
+    await shared[2]!.whenStopped();
     assert.deepEqual(shared.map(server => server.stopped), [false, false, true]);
   });
 });
 
 test("the daemon logs one sample line with the machine, the ledger, the target and the counts, and one trial line per settled trial", async () => {
+  const sampled = Promise.withResolvers<void>();
   await withDaemon(async ({ socketPath, logs }) => {
     await submitAndCollect(socketPath, [ONE_FILE]);
-    await new Promise(resolve => setTimeout(resolve, 60));
+    await sampled.promise;
     const sample = logs.find(line => /sample: .* \| cpu=10% own=- load1=- mem=\d+ ledger=-?\d+ target=28 running=\d+ queued=\d+ servers=\d+ starts=\d+ held=/u.test(line));
     assert.ok(sample, `no sample line in ${logs.join(" / ")}`);
     assert.ok(logs.some(line => /^trial air-supply-under-water lane 1 server s\d+ queue=\d+ serverWait=\d+ mutexWait=\d+ arrange=\d+ join=\d+ trial=\d+ restoreWait=\d+ restore=\d+ hold=\d+$/u.test(line)), "a trial line");
     assert.ok(logs.some(line => /^server s\d+ \(shared, key .*\) starting: new key$/u.test(line)), "a start with its reason");
-  });
+  }, { onLog: line => { if (line.startsWith("sample:")) sampled.resolve(); } });
 });
 
 test("a daemon given clients ahead boots one for the scenario it runs and kills it when the submission ends unused", async () => {
@@ -209,7 +213,7 @@ test("a daemon given clients ahead boots one for the scenario it runs and kills 
   probeAnswers(factory);
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20", MINE_AI_SCENARIO_SOCKET_PATH: socketPath });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
     factory, runTrial: passing, clientsAhead: new ClientsAhead({ config, log: line => logs.push(line), spawn: clients.spawn }),
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
@@ -238,12 +242,16 @@ function recordingMirror(calls: string[]): DaemonMirror {
 
 test("the daemon prunes the mirror at its start and, once the installs settled, again before it stops", async () => {
   const calls: string[] = [];
+  const pruned = Promise.withResolvers<void>();
+  const mirror = recordingMirror(calls);
+  const prune = mirror.prune.bind(mirror);
+  mirror.prune = async () => { await prune(); pruned.resolve(); };
   await withDaemon(async ({ daemon }) => {
-    for (let waited = 0; !calls.includes("prune") && waited < 2_000; waited += 20) await new Promise(done => setTimeout(done, 20));
+    await pruned.promise;
     assert.deepEqual(calls, ["prune"], "pruned once at the start");
     await daemon.stop();
     assert.deepEqual(calls, ["prune", "settled", "prune"], "the install settles, then the last prune");
-  }, { mirror: recordingMirror(calls) });
+  }, { mirror });
 });
 
 test("a submit goes through the daemon's mirror: its snapshot's line is sent and its hold is given back when the batch ends", async () => {
@@ -293,6 +301,8 @@ test("the daemon's own mirror runs on the real node_modules trees and their prun
 
 test("the daemon's mirror passes the submitter's notify on: a slow sync reaches it as a syncing line", async () => {
   const dir = await mkdtemp(join(tmpdir(), "daemon-mirror-slow-"));
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
   try {
     const root = join(dir, "root");
     mkdirSync(join(root, "tests", "minecraft"), { recursive: true });
@@ -300,12 +310,13 @@ test("the daemon's mirror passes the submitter's notify on: a slow sync reaches 
     writeFileSync(join(root, "package.json"), "{}");
     const mirrorDir = join(dir, "mirror");
     mkdirSync(join(mirrorDir, "modules", modulesHash(root), "node_modules", "mine-labs"), { recursive: true });
+    const sync = Promise.withResolvers<{ code: number; stderrTail: string }>();
     const mirror = createDaemonMirror({
       config: loadScenarioServerConfig({ MINE_AI_SCENARIO_MIRROR_DIR: mirrorDir }), socketPath: join(dir, "d.sock"), log: () => {}, slowSyncNoticeMs: 20,
-      ports: { mounts: () => `drvfs ${dir} 9p rw 0 0\n`, run: () => new Promise(resolve => setTimeout(() => resolve({ code: 0, stderrTail: "" }), 150)) },
+      ports: { mounts: () => `drvfs ${dir} 9p rw 0 0\n`, run: () => sync.promise },
     });
     const notices: string[] = [];
-    const snapshot = await mirror.acquire(join(root, "tests", "minecraft"), undefined, line => notices.push(line));
+    const snapshot = await clock.settle(mirror.acquire(join(root, "tests", "minecraft"), undefined, line => { notices.push(line); sync.resolve({ code: 0, stderrTail: "" }); }), 1_000, 1);
     assert.equal(snapshot.kind, "snapshot", snapshot.kind === "in-place" ? snapshot.reason : "");
     assert.deepEqual(notices, [`syncing ${root} to the client mirror ...`]);
     if (snapshot.kind === "snapshot") snapshot.release();
@@ -315,41 +326,43 @@ test("the daemon's mirror passes the submitter's notify on: a slow sync reaches 
   }
 });
 
-const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
-
-async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let waited = 0; !condition(); waited += 10) {
-    if (waited > 5_000) throw new Error(`timed out waiting for ${what}`);
-    await pause(10);
-  }
-}
-
 test("the daemon builds a missing template at the first idle sample, never beside a running trial, and holds a submission made during the build", async () => {
   const builds = new TemplateBuildRig();
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
   builds.status.length = 0; // no flat server has written its server.properties yet
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let started = 0;
+  const trialStarted = Promise.withResolvers<void>();
   const gated: TrialRunner = async input => {
     await input.onPrepared();
     input.deferReset(async () => {});
     started += 1;
+    trialStarted.resolve();
     await gate;
     return { scenario: "x", outcome: "pass", elapsedMs: 1, goal: { state: "passed", detail: "ok" }, goalText: "" } satisfies RunResult;
   };
   try {
     await withDaemon(async ({ socketPath }) => {
       const first = submitAndCollect(socketPath, [ONE_FILE]);
-      await until(() => started === 1, "the first trial");
+      await trialStarted.promise;
       builds.status.push({ version: "1.21.4", key: BUILD_KEY, boxes: [], present: false }); // the first server of the key wrote it
-      await pause(150);
+      await clock.advance(150, 20);
       assert.equal(builds.calls.length, 0, "a trial runs, so nothing is built");
       release();
       await first;
-      await until(() => builds.calls.length === 1, "the build");
-      let waitSeen = false;
-      const second = submitAndCollect(socketPath, [ONE_FILE], message => { if (message.type === "wait") waitSeen = true; });
-      await until(() => waitSeen, "the first wait message");
+      await clock.advance(20, 20);
+      await builds.buildStarted.promise;
+      const waitSeen = Promise.withResolvers<void>();
+      const placed = Promise.withResolvers<void>();
+      const second = submitAndCollect(socketPath, [ONE_FILE], message => {
+        if (message.type === "info" && message.text.includes("scenarios:")) placed.resolve();
+        if (message.type === "wait") waitSeen.resolve();
+      });
+      await placed.promise;
+      await clock.advance(100, 20);
+      await waitSeen.promise;
       assert.equal(started, 1, "the second submission's trial waits for the build");
       builds.calls[0]!.finish({ ok: true, dir: join(builds.storeDir, BUILD_KEY) });
       const messages = await second;
@@ -365,10 +378,12 @@ test("the daemon builds a missing template at the first idle sample, never besid
 
 test("the daemon does not stop for idleness while a build runs", async () => {
   const builds = new TemplateBuildRig();
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
   try {
     await withDaemon(async ({ socketPath }) => {
-      await until(() => builds.calls.length === 1, "the build");
-      await pause(500); // five times DAEMON_IDLE_MS
+      await builds.buildStarted.promise;
+      await clock.advance(500, 20); // five times DAEMON_IDLE_MS
       assert.equal(await daemonListens(socketPath), true);
       builds.calls[0]!.finish({ ok: true, dir: join(builds.storeDir, BUILD_KEY) });
     }, { templateBuilds: builds.builds, env: { MINE_AI_SCENARIO_DAEMON_IDLE_MS: "100" } });
@@ -381,7 +396,7 @@ test("the daemon's stop ends a running build before it closes the socket", async
   const builds = new TemplateBuildRig();
   try {
     await withDaemon(async ({ daemon }) => {
-      await until(() => builds.calls.length === 1, "the build");
+      await builds.buildStarted.promise;
       await builds.calls[0]!.startServer();
       const stopping = daemon.stop();
       await builds.servers[0]!.whenStopped();
@@ -399,7 +414,7 @@ test("a stop request during a build stops the build at once instead of waiting f
   const builds = new TemplateBuildRig();
   try {
     await withDaemon(async ({ daemon, socketPath }) => {
-      await until(() => builds.calls.length === 1, "the build");
+      await builds.buildStarted.promise;
       await builds.calls[0]!.startServer();
       const session = await exchange(socketPath, { type: "stop" }, () => {});
       await session.closed;
@@ -442,7 +457,7 @@ async function withRamDaemon(env: Record<string, string>, body: (daemon: RamDaem
   seed(ramDir); // what other daemons left, before this one starts
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SOCKET_PATH: socketPath, MINE_AI_SCENARIO_WORLD_RAM_DIR: ramDir, ...env });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line), runTrial: passing, templateBuilds: builds.builds,
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line), runTrial: passing, templateBuilds: builds.builds,
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
   });

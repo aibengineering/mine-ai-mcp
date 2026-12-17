@@ -1,12 +1,19 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
-import { nearestOwnHome, oneLine } from "../condition.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
+import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
-import { BOLDNESS, type Boldness } from "../persona.ts";
+import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/risk-score.ts";
+export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { distanceBetween } from "../skills/positions.ts";
+import { hasBed } from "./bed-availability.ts";
+import type { LastDeath } from "../last-death.ts";
+import { noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -17,14 +24,7 @@ export const HOME_WALK_BLOCKS_PER_SECOND = 3.08;
 export const HOME_CLOSE_MIN_SECONDS = 30;
 export const HOME_CLOSE_SECONDS_PER_SCORE = 10;
 export const HOME_CLOSE_MAX_SECONDS = 60;
-// Owner's high and somewhat-enough boldness, and high gear score (plan 2026-11-17-p4-18-night-options-a4).
-export const FAR_HOME_BOLDNESS: Boldness = "bold";
-export const NO_DIG_BOLDNESS: Boldness = "steady";
-export const NO_DIG_SCORE = 1.2;
-
-const round2 = (value: number): number => Math.round(value * 100) / 100;
-export const boldnessLevel = (boldness: Boldness): number => BOLDNESS.indexOf(boldness) + 1;
-export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => round2(boldnessLevel(boldness) * (1 - (snapshot.combat?.exposure ?? 1)));
+export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => riskScore(boldness, snapshot.combat?.exposure);
 const round1 = (value: number): number => Math.round(10 * value) / 10;
 /** The farthest straight distance (blocks) that still counts as a close home at this night score (plan Task 6). */
 export const homeCloseBlocks = (score: number): number =>
@@ -36,16 +36,33 @@ export interface SituationOption {
   readonly form: string;
 }
 
-export interface SituationView {
-  readonly facts: readonly string[];
-  /** Exactly three: boldness, gear, whose work. */
-  readonly weigh: readonly string[];
-  readonly options: readonly SituationOption[];
-  /** Explanations for the journal and monitor only, never the prompt. */
-  readonly hidden: readonly string[];
+/** A step the menu hid on purpose: its form, as it would have been offered, and the hidden text that says why. */
+export interface WithheldStep {
+  readonly form: string;
+  readonly text: string;
 }
 
+export interface SituationView {
+  readonly caution?: SituationCaution;
+  readonly home: { readonly distance: number; readonly closeLimit: number; readonly class: "close" | "far" } | null;
+  readonly facts: readonly string[];
+  /** Exactly five: boldness, gear, health, food, whose work. */
+  readonly weigh: readonly string[];
+  readonly options: readonly SituationOption[];
+  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), and any one whose step was picked all the same (`withheld`). */
+  readonly hidden: readonly string[];
+  /** The hidden steps (only when there are any): a decision that picks one is asked again, never run. */
+  readonly withheld?: readonly WithheldStep[];
+  /** The flow's own no-ground text when the dig was withheld for the ground (`withoutShelter`); the model reads it on the options line. */
+  readonly noGround?: string;
+  /** A dig runs now (only when true): the ground where it would stand is not readable. */
+  readonly sheltering?: boolean;
+}
+
+export type SituationCaution = CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
+
 export interface SituationViewInput {
+  readonly caution?: SituationCaution;
   readonly info: SituationInfo;
   readonly snapshot: BotSnapshot;
   readonly places: readonly KnownPlace[];
@@ -53,6 +70,8 @@ export interface SituationViewInput {
   readonly objective: Objective | null;
   /** A pushed situation's later call: option 1 leaves the event. */
   readonly pushed: boolean;
+  /** The fight reflex's current view; absent or malformed, the reflex option is not offered. */
+  readonly combatStance?: CombatStanceView;
   readonly skills: readonly SkillName[];
   readonly boldness: Boldness;
   /** The top ordinary work's objective (situations skipped): whose work. */
@@ -61,11 +80,45 @@ export interface SituationViewInput {
   /** Night holds in the overworld (`SituationWatch.nightActive()`). */
   readonly night: boolean;
   readonly timeOfDay: number | null;
+  readonly sheltering?: boolean;
+  /** The shelter is a `sleep` step's (not a dig's): the shelter phase of the sleep step. */
+  readonly bedShelter?: boolean;
+  /** The running step is `recover_items` (its trip to the pile is on its way): the menu says so when it offers go back. */
+  readonly recovering?: boolean;
+  /** The step an earlier event chose that has not started: option 1 lets it run. */
+  readonly chosen?: string;
+  /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
+  readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+}
+
+/** A bed in the inventory (family `bed`): a `sleep` places it at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2). */
+export function carriedBed(snapshot: BotSnapshot): boolean {
+  return snapshot.inventory.some((stack) => stack.families?.includes("bed") === true);
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
 function step(value: Record<string, string | number>): string {
   return JSON.stringify(value);
+}
+
+/** The dig option's form and its label (also the start of every reason it is withheld). */
+export const SHELTER_FORM = step({ skill: "dig_shelter" });
+export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
+const RECOVER_FORM = step({ skill: "recover_items" });
+/** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
+const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
+/** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
+const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
+/** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
+const RECOVER_RUNNING_FACT = "recover_items is running, on its way to your things; carry on keeps it.";
+/** The facts of a running dig. It names the dig as a choice only where the menu lists it: a hidden one is refused when picked. */
+const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+
+/** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
+export function withoutShelter(view: SituationView, noGround: string): SituationView {
+  if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
+  const text = `${SHELTER_OPTION_LABEL}: ${noGround}`;
+  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, text], withheld: [...(view.withheld ?? []), { form: SHELTER_FORM, text }], noGround };
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -109,7 +162,7 @@ function whoseWork(ordinary: Objective | null): string {
 
 /** Only an own house with a door record counts (spec D5); outside the overworld it is still in the overworld. */
 function homeFacts(places: readonly KnownPlace[], snapshot: BotSnapshot): string[] {
-  const home = nearestOwnHome(places, snapshot);
+  const home = homePlace(places, snapshot);
   if (home === null) return ["you know no home of yours"];
   if (!sameDimension(snapshot.dimension, "overworld")) return ["your home is in the overworld"];
   return [`your home ${JSON.stringify(cut(oneLine(home.name), 120))} is ${Math.round(home.distance)} blocks away (door at ${coordinates(home.door)})`];
@@ -119,31 +172,81 @@ function deathsFact(deaths: { readonly total: number; readonly atNight: number }
   return `you died ${deaths.total} times since you woke, ${deaths.atNight} of them at night`;
 }
 
-/** Hunger facts: only at low health, where a missed heal or a sprint matters (minecraft.wiki "Hunger", unverified here). */
-function hungerFacts(food: number): string[] {
-  const facts: string[] = [];
-  if (food < 18) facts.push(`food ${food}/20: you do not heal by yourself`);
-  if (food <= 6) facts.push(`food ${food}/20: you cannot sprint`);
+/** The health entry of the Weigh line: the condition line's one decimal (spec D1). */
+export function healthFact(snapshot: BotSnapshot): string {
+  return `health ${decimal(snapshot.health)}/20`;
+}
+
+/** The food entry of the Weigh line: the hunger glosses (minecraft.wiki "Hunger", unverified here) and the carried food (spec D2). */
+export function foodFact(snapshot: BotSnapshot): string {
+  const food = snapshot.food;
+  const heal = food < 18 ? ", you do not heal by yourself" : "";
+  const sprint = food <= 6 ? ", you cannot sprint" : "";
+  const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
+}
+
+/** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */
+export function respawnPile(snapshot: BotSnapshot): { readonly last: LastDeath; readonly pile: LastDeath | null } | null {
+  const last = snapshot.lastDeath;
+  if (last == null) return null;
+  return { last, pile: pileToRecover<LastDeath>(last, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile };
+}
+
+/** Where the respawn's things are, from the fresh snapshot (spec D3, D5): the last death's loss, then the reachable pile. */
+function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; readonly pile: LastDeath | null }): string[] {
+  const { last, pile } = found;
+  const facts: string[] = [nothingLostReason(last, snapshot.inventory) === "checked" ? "your things there were already looked for" : lostItemsFact(last.carried, snapshot.inventory)];
+  if (pile !== null) {
+    if (pile !== last) facts.push(earlierPileFact(pile, snapshot.inventory));
+    if (pile.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(pile.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
+    if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
+    else {
+      const distance = distanceBetween(snapshot.position, pile.position);
+      facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+      // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
+      // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
+      const place = pilePlaceFact(pile);
+      if (place !== null) facts.push(place);
+      const now = pileNowFact(pile);
+      if (now !== null) facts.push(now);
+      const weapon = noWeaponFact(snapshot);
+      if (weapon !== null) facts.push(weapon);
+    }
+  }
   return facts;
 }
 
-/** Where the last death's things are, from the fresh snapshot (spec D5 respawn facts). */
-function deathFacts(snapshot: BotSnapshot): string[] {
-  const died = snapshot.lastDeath;
-  if (died == null) return [];
-  const facts: string[] = [];
-  if (!sameDimension(died.dimension, snapshot.dimension)) facts.push(`your things are in ${died.dimension}`);
-  if (died.minutesAgo >= RECOVERY_MINUTES) facts.push(`your things at ${coordinates(died.position)}: pick_up no longer takes them (over ${RECOVERY_MINUTES} min)`);
-  return facts;
+/** The way home past a death place with mobs the game shows now (spec D4): only in the overworld, to the nearest own home's door. */
+function wayFacts(snapshot: BotSnapshot, places: readonly KnownPlace[]): string[] {
+  if (!sameDimension(snapshot.dimension, "overworld")) return [];
+  const home = nearestOwnHome(places, snapshot);
+  const way = home === null ? null : wayHomeFact(snapshot, home.door);
+  return way === null ? [] : [way];
+}
+
+/** An earlier death's pile the trip goes to: its place, its age when the game age is known, and what it lost. */
+function earlierPileFact(pile: LastDeath, inventory: BotSnapshot["inventory"]): string {
+  const where = coordinates(pile.position);
+  const when = pile.worldTicksAgo === null ? `at an earlier death at ${where} ` : `at your death ${Math.round(pile.worldTicksAgo / TICKS_PER_MINUTE)} game min ago at ${where} `;
+  return `${when}${lostItemsFact(pile.carried, inventory)}`;
+}
+
+/** Count what did not return in the respawned inventory, largest kinds first. */
+function lostItemsFact(carried: NonNullable<BotSnapshot["lastDeath"]>["carried"], inventory: BotSnapshot["inventory"]): string {
+  if (carried === null) return "what you carried was not recorded";
+  if (carried.length === 0) return "you carried nothing";
+  const lost = itemsLostAtDeath(carried, inventory) ?? [];
+  if (lost.length === 0) return "you lost nothing (your things came back with you)";
+  const total = lost.reduce((sum, [, count]) => sum + count, 0);
+  const names = lost.slice(0, 6).map(([name, count]) => count === 1 ? name : `${count} ${name}`);
+  if (lost.length > 6) names.push(`and ${lost.length - 6} more kinds`);
+  return `you lost ${total} items: ${names.join(", ")}`;
 }
 
 /** Beds work from the bedtime tick; before it, the fact says how long to wait. */
 function bedsFact(timeOfDay: number): string {
   return `beds work in ${((BEDTIME_START_TICK - timeOfDay) / TICKS_PER_MINUTE).toFixed(1)} min`;
-}
-
-function hasBed(snapshot: BotSnapshot): boolean {
-  return snapshot.inventory.some((stack) => stack.families?.includes("bed") === true) || snapshot.respawn?.kind === "bed";
 }
 
 /** The most filling carried food, or null when none is carried. */
@@ -155,52 +258,89 @@ function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
 
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
-  const label = input.pushed ? "leave this event" : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
+  const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[] } {
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"] } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
-  const hidden: string[] = [];
+  const withheld: WithheldStep[] = [];
+  const hide = (form: string, label: string, reason: string): void => { withheld.push({ form, text: `${label}: ${reason}` }); };
+  const hideDig = (reason: string): void => hide(SHELTER_FORM, SHELTER_OPTION_LABEL, reason);
   const home = nearestOwnHome(places, snapshot);
-  const nightEvent = night && info.kind !== "low_health";
+  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
+  const lowHealthNight = info.kind === "low_health" && night;
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
   const score = nightScore(input.boldness, snapshot);
   const limit = homeCloseBlocks(score);
   const close = distance !== null && distance <= limit;
+  // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
+  const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
+  const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
   if (availableHome !== null) {
-    if (nightEvent && !close && boldnessLevel(input.boldness) < boldnessLevel(FAR_HOME_BOLDNESS)) hidden.push(`go home: home ${distance} blocks away (over ${limit}) and boldness ${input.boldness} (${FAR_HOME_BOLDNESS} needed)`);
+    if (nightEvent && !close && !playSafe) hide(goTo(availableHome.door), "go home", drawReason);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
   }
-  if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
-  if (nightEvent && has("dig_shelter")) {
-    if (close) hidden.push(`dig an emergency shelter here: home ${distance} blocks away (close: ${limit} or less)`);
-    else if (boldnessLevel(input.boldness) >= boldnessLevel(NO_DIG_BOLDNESS) && score >= NO_DIG_SCORE) hidden.push(`dig an emergency shelter here: boldness ${input.boldness} x gear ${round2(1 - (snapshot.combat?.exposure ?? 1))} = ${score} (${NO_DIG_SCORE} or more)`);
-    else result.push({ label: "dig an emergency shelter here", form: step({ skill: "dig_shelter" }) });
+  // A carried bed is placed at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2 T6); a respawn bed waits for the bedtime tick.
+  const bedSleep = nightEvent && has("sleep") && carriedBed(snapshot);
+  if (bedSleep || (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep"))) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
+  if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
+    if (lowHealthNight && input.sheltering === true) hideDig(`${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
+    else if (bedSleep) hideDig(BED_DIG_REASON);
+    else if (close) hideDig(`home ${distance} blocks away (close: ${limit} or less)`);
+    else if (!playSafe) hideDig(drawReason);
+    else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
-  const died = snapshot.lastDeath;
-  if (info.kind === "respawn" && died != null && has("go_to") && sameDimension(died.dimension, snapshot.dimension) && died.minutesAgo < RECOVERY_MINUTES) {
-    result.push({ label: "go back for your things", form: goTo(died.position) });
+  const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
+  if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
+    if (input.pileTried?.(found.pile, snapshot) === true) {
+      const deaths = pileDeathsClause(found.pile, snapshot);
+      hide(RECOVER_FORM, "go back for your things", `already tried from here with the same things; it is offered again when where you stand or what you carry changes${deaths === null ? "" : `; ${deaths}`}`);
+    } else result.push({ label: "go back for your things", form: RECOVER_FORM });
+  } else if (found !== null && found.pile === null) {
+    hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, hidden };
+  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
 }
 
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
+  const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
+  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
+  const menu = options(input, hearing);
   const facts = [
+    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM))] : []),
+    ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
+    ...(input.recovering === true && menu.options.some(({ form }) => form === RECOVER_FORM) ? [RECOVER_RUNNING_FACT] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
-    ...(info.kind === "low_health" ? hungerFacts(snapshot.food) : []),
-    ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
+    ...(found === null ? [] : respawnFacts(snapshot, found)),
+    ...(found === null ? [] : wayFacts(snapshot, input.places)),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
-  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), whoseWork(input.ordinary)];
-  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  return { facts, weigh, ...options(input, hearing) };
+  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
+  const reflex = fightReflexOption(input);
+  const hidden = menu.withheld.map(({ text }) => text);
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+}
+
+/** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */
+function fightReflexOption(input: SituationViewInput): SituationOption | null {
+  const { info, combatStance: view, skills } = input;
+  if (info.kind !== "low_health" && info.kind !== "respawn") return null;
+  if (!skills.includes("combat_stance") || view == null || typeof view !== "object") return null;
+  const { name: rawName } = view;
+  if (typeof rawName !== "string" || typeof view.inForce !== "boolean") return null;
+  if ((view.refused !== null && typeof view.refused !== "string") || (view.fights !== null && typeof view.fights !== "string")) return null;
+  const name = oneLine(rawName);
+  if (name.length === 0) return null;
+  const state = view.inForce ? "in force" : view.refused !== null ? `refused: ${view.refused}` : "not in force";
+  const fights = view.fights === null ? "" : `, last fights: ${oneLine(view.fights)}`;
+  return { label: promptFact(`change how your fight reflex acts (now ${name}, ${state}${fights})`), form: step({ skill: "combat_stance", stance: "<name>" }) };
 }

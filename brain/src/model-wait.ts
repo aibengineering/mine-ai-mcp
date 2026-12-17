@@ -13,3 +13,18 @@ export const CHAT_RETRY_MS = 120_000;
 export function modelRetryDelay(failures: number, pollMs: number, random: () => number): number {
   return Math.min(pollMs * 2 ** (failures - 1), MAX_ERROR_WAIT_MS) * (0.5 + random() / 2);
 }
+
+/** Calls of any tier in a row that found the model server away (reset by any answer): sets how long the next wait is. */
+export class ModelFailures {
+  private count = 0;
+  constructor(private readonly log: (line: string) => void, private readonly pollMs: number, private readonly random: () => number) {}
+
+  /** Counts one more failure, logs it at the 1st, 10th, 100th, and returns how long to wait before asking again. */
+  failed(error: { readonly message: string }): number {
+    this.count += 1;
+    if (Number.isInteger(Math.log10(this.count))) this.log(`model unavailable (${this.count} times): ${error.message}`);
+    return modelRetryDelay(this.count, this.pollMs, this.random);
+  }
+
+  reset(): void { this.count = 0; }
+}

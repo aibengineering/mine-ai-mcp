@@ -39,8 +39,8 @@ for (const tool of ["collect_block", "navigate"] as const) test(`a death during 
     await clock.advance(19);
     assert.deepEqual(outcomes(), []);
     await clock.advance(1);
-    assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`]);
-    assert.match(action.requests[2]?.[1]?.content ?? "", /-> interrupted: you died during this step at 0 64 0 \(Zombie\)/u);
+    assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`]);
+    assert.match(action.requests[2]?.[1]?.content ?? "", /-> interrupted: you died during this step at 0 64 0 \("Zombie"\)/u);
   } finally {
     held.release();
   }
@@ -82,6 +82,32 @@ test("a death between two actions ends the step at the next sample", async (t) =
   assert.equal(runtime.cancelled.length, 1, "the brain cancelled the action that kept running");
 });
 
+test("a revision read only by the death watch after a cancelled step is recorded under the stance in force", async (t) => {
+  const { runtime, agent, action, collecting, outcomes } = collectingBot(t, {}, { settings: { ...testPersona().settings, combatStance: "balanced" } });
+  const defaults = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", engage_min_health: 12,
+    critical_health: 8, recover_to_health: 18, prefer_ranged: false, fight_margin: 1.5,
+    melee: true, bow: true, shield: true, terrain: { dig: true, place: true },
+  };
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: true, combatDefaults: defaults, combatSet: {}, responding: false } };
+  action.reply(COLLECT, { give_up: "I died" });
+  await agent.handle(say("Steve", "collect logs"));
+  await until(collecting);
+  // The first status read after the death is the death watch's read: it carries r2, every other read carries r1.
+  const real = runtime.status.bind(runtime);
+  let deathRead = true;
+  runtime.status = async () => {
+    const current = await real();
+    if (!deathRead) return current;
+    deathRead = false;
+    return { ...current, policy: { ...current.policy!, revision: "r2" } };
+  };
+  runtime.die("Zombie");
+  await until(() => outcomes().length > 0);
+  assert.equal(deathRead, false, "the death watch never read the status");
+  assert.equal(agent["stanceKeeper"].stanceAt("r2"), "balanced");
+});
+
 test("a death is not a failure, and the same step runs again to its end from the respawn point (smallest failure limits)", async (t) => {
   const { runtime, agent, action, collecting, outcomes } = collectingBot(t, {}, { settings: { ...testPersona().settings, maxSameStepInARow: 1, maxSkillFailuresInARow: 1 } });
   action.reply(COLLECT, { done: "carry on" }, COLLECT, { done: "got the logs" });
@@ -92,7 +118,7 @@ test("a death is not a failure, and the same step runs again to its end from the
   runtime.snapshot = { ...runtime.snapshot, position: { x: 100, y: 70, z: 100 } };
   await until(() => outcomes().length === 2, 5_000);
   assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 2, "the second try ran: it was not refused");
-  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`, "done: collected 16 oak_log"]);
+  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`, "done: collected 16 oak_log"]);
   assert.doesNotMatch(action.requests[2]?.[1]?.content ?? "", /failed lately/u, "an interrupted step is not remembered as a failed one");
 });
 
@@ -148,7 +174,7 @@ test("the first abort wins: a death is not relabelled nothing-gained while the c
   clocks.monotonic(6 * 60_000);
   release();
   await until(() => outcomes().length === 1, 5_000);
-  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`]);
+  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`]);
 });
 
 test("a follow is cancelled by a death too", async (t) => {
@@ -163,7 +189,7 @@ test("a follow is cancelled by a death too", async (t) => {
   runtime.die("Zombie");
   await until(() => events.some((event) => event.kind === "step"), 5_000);
   const step = events.find((event) => event.kind === "step");
-  assert.equal(step?.kind === "step" && `${step.outcome}: ${step.detail}`, `interrupted: ${DIED_AT_ORIGIN} (Zombie)`);
+  assert.equal(step?.kind === "step" && `${step.outcome}: ${step.detail}`, `interrupted: ${DIED_AT_ORIGIN} ("Zombie")`);
 });
 
 test("an order cancels as today: interrupted with the old detail, the death watch relabels nothing", async (t) => {

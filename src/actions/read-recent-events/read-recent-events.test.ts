@@ -15,7 +15,9 @@ import { botEventInputSchema } from "../../bot-data/event-log.js";
 import { formatReadRecentEventsResult, parseReadRecentEventsRequest, readRecentBotEvents } from "./index.js";
 
 /** Historical records stay readable; production only writes the new receipts. */
-function historicalEvent(data: SqlBotData, event: Omit<BotEvent, "eventId" | "botId">): void {
+function historicalEvent(data: SqlBotData, event: {
+  readonly type: BotEvent["type"]; readonly observedAt: string; readonly summary: string; readonly payload: unknown;
+}): void {
   data.transaction((database) =>
     database
       .prepare("INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json) VALUES (?, ?, ?, ?, ?)")
@@ -111,31 +113,77 @@ function messageEvent(message: string, direction: "incoming" | "outgoing" = "inc
   };
 }
 
-test("old policy snapshots in durable events do not block later messages", () => {
+test("cave transitions render their observation and advance mixed event pages", () => {
+  using data = temporaryBotData();
+  recordEvent(data, "MineAI", messageEvent("before"));
+  for (const type of ["cave_entered", "cave_left"] as const) {
+    recordEvent(data, "MineAI", { type, observedAt: "2026-11-27T10:00:00Z", summary: "Cave transition",
+      payload: { position: { x: 12, y: -4, z: 3 }, dimension: "overworld" } });
+  }
+  recordEvent(data, "MineAI", messageEvent("after"));
+  const first = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  assert.deepEqual(first.events.map((event) => event.type), ["player_message", "cave_entered"]);
+  assert.equal(first.readThroughEventId, 2);
+  assert.equal(first.remainingEventCount, 2);
+  const entered = formatReadRecentEventsResult(first);
+  assert.match(entered, /Event 2: cave entered/);
+  assert.match(entered, /Observed: 2026-11-27T10:00:00Z/);
+  assert.match(entered, /Dimension: `overworld`/);
+  assert.match(entered, /Position: `12, -4, 3`/);
+  const second = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  assert.deepEqual(second.events.map((event) => event.type), ["cave_left", "player_message"]);
+  assert.equal(second.readThroughEventId, 4);
+  assert.equal(second.remainingEventCount, 0);
+  const left = formatReadRecentEventsResult(second);
+  assert.match(left, /Event 3: cave left/);
+  assert.match(left, /Observed: 2026-11-27T10:00:00Z/);
+  assert.match(left, /Dimension: `overworld`/);
+  assert.match(left, /Position: `12, -4, 3`/);
+  assert.equal(readRecentBotEvents(data, "MineAI", { limit: 2 }).events.length, 0);
+});
+
+/** Flat combat policies, grouped policies and embedded status all held combat snapshots in old event rows. */
+function recordedPolicyRows(combat: Readonly<Record<string, unknown>>) {
   const policy = new SurvivalPolicyState(createFakeBot().bot).snapshot();
-  const legacyCombat = { ...DEFAULT_COMBAT_POLICY, evade_safe_range: 27 };
-  Reflect.deleteProperty(legacyCombat, "evade_clear_range");
-  Reflect.deleteProperty(legacyCombat, "evade_cover_range");
-  const snapshot = { ...policy, defaults: { ...policy.defaults, combat: legacyCombat },
-    effective: { ...policy.effective, combat: { ...legacyCombat, evade_clear_range: 12 } } };
+  const snapshot = { ...policy, defaults: { ...policy.defaults, combat },
+    effective: { ...policy.effective, combat: { ...combat, evade_clear_range: 12 } } };
   const status = { summary: "safe" as const, request: null, owner: { current: null, reserved: null, connected: true, transfer: null },
     dangers: [], response: null, decisions: [], budgets: [], answered: [], observations: { missing: [], stale: [] },
     policy: snapshot, vitals: { health: 20, food: 20, air: null, inWater: false },
     runtime: { liveness: "observed_in_process" as const, observedAt: 0, physicsObservedAt: null } };
-  const oldCombat = { ...policy, defaults: legacyCombat, effective: legacyCombat, override: null };
+  const oldCombat = { ...policy, defaults: combat, effective: combat, override: null };
   Reflect.deleteProperty(oldCombat, "overrides");
-  const rows = [
+  return [
     { type: "survival_policy" as const, payload: snapshot },
     { type: "survival_outcome" as const, payload: { kind: "outcome" as const, source: "test", evidence: null, status } },
     { type: "combat_policy" as const, payload: oldCombat },
   ];
-  for (const row of rows) {
+}
+
+test("historical policy fields keep their old defaults without blocking later messages", () => {
+  // A literal pre-preference payload must not silently inherit newly required fields (R2a B1, 2026-11-27).
+  const legacyCombat = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible",
+    retreat: true, melee: true, bow: true, shield: true, fight_margin: 1.5,
+    terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 5, recover_to_health: 18,
+    protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
+    recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 27,
+  };
+  const current = recordedPolicyRows(DEFAULT_COMBAT_POLICY).find(row => row.type === "survival_outcome")!;
+  const missing = recordedPolicyRows(legacyCombat).find(row => row.type === "survival_outcome")!;
+  assert.equal(botEventInputSchema.safeParse({ ...current, observedAt: "2026-09-11T00:00:00Z", summary: "new" }).success, true);
+  assert.equal(botEventInputSchema.safeParse({ ...missing, observedAt: "2026-09-11T00:00:00Z", summary: "new" }).success, false);
+  for (const guard_min_health of [undefined, null, 4]) for (const prefer_ranged of [false, true, undefined]) for (const row of recordedPolicyRows(
+    { ...legacyCombat, ...(prefer_ranged === undefined ? {} : { prefer_ranged }),
+      ...(guard_min_health === undefined ? {} : { guard_min_health }) },
+  )) {
     using data = temporaryBotData();
     historicalEvent(data, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "old" });
     recordEvent(data, "MineAI", messageEvent("next"));
     const result = readRecentBotEvents(data, "MineAI", { limit: 50 });
     assert.deepEqual(result.events.map((event) => event.type), [row.type, "player_message"]);
     assert.equal(result.readThroughEventId, 2);
+    assert.equal(result.remainingEventCount, 0);
     assert.equal(readRecentBotEvents(data, "MineAI", { limit: 50 }).events.length, 0);
     const event = result.events[0]!;
     const defaults = event.type === "combat_policy" ? event.payload.defaults : event.type === "survival_policy"
@@ -143,16 +191,28 @@ test("old policy snapshots in durable events do not block later messages", () =>
     assert.ok(defaults);
     assert.equal(defaults.evade_clear_range, 27);
     assert.equal(defaults.evade_cover_range, 27);
+    assert.equal(defaults.prefer_ranged, prefer_ranged ?? false);
+    assert.equal(defaults.guard_min_health, guard_min_health ?? null);
+    assert.equal(defaults.critical_health, 5);
     if (event.type === "survival_policy" || event.type === "survival_outcome") {
       const parsed = event.type === "survival_policy" ? event.payload : event.payload.status.policy;
       assert.equal(parsed.effective.combat.evade_clear_range, 12);
       assert.equal(parsed.effective.combat.evade_cover_range, 27);
+      assert.equal(parsed.effective.combat.prefer_ranged, prefer_ranged ?? false);
+      assert.equal(parsed.effective.combat.guard_min_health, guard_min_health ?? null);
+    } else if (event.type === "combat_policy") {
+      assert.equal(event.payload.effective.prefer_ranged, prefer_ranged ?? false);
+      assert.equal(event.payload.effective.guard_min_health, guard_min_health ?? null);
     }
   }
-  using invalid = temporaryBotData();
-  historicalEvent(invalid, { type: "survival_policy", observedAt: "2026-09-11T00:00:00Z", summary: "invalid",
-    payload: { ...snapshot, defaults: { ...snapshot.defaults, combat: { ...legacyCombat, evade_clear_range: 0 } } } });
-  assert.throws(() => readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
+  for (const combat of [
+    { ...legacyCombat, prefer_ranged: false, evade_clear_range: 0 },
+    ...[null, 0, "true"].map(prefer_ranged => ({ ...legacyCombat, prefer_ranged })),
+  ]) for (const row of recordedPolicyRows(combat)) {
+    using invalid = temporaryBotData();
+    historicalEvent(invalid, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "invalid" });
+    assert.throws(() => readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
+  }
 });
 
 test("returns incoming and outgoing events, advances the cursor, and formats their evidence", (t) => {
@@ -303,4 +363,21 @@ test("formats a dimension change row with where the bot came from, went to and a
 
   const markdown = formatReadRecentEventsResult(readRecentBotEvents(data, "MineAI", { limit: 50 }));
   assert.match(markdown, /### Event 1: dimension change\n- Observed: 2026-10-29T01:02:03.000Z\n- From: `overworld`\n- To: `the_nether`\n- Arrived at: `1.5, 70, -2`/);
+});
+
+test("a recovery visit is never unread news, whatever its outcome", (t) => {
+  const data = temporaryBotData({ botId: "A", closeAfter: t });
+  for (const outcome of ["empty", "collected"] as const) {
+    recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
+      payload: { deathObservedAt: "died", outcome } });
+  }
+  assert.equal(readNotificationSummary(data, "A").unreadCount, 0);
+});
+
+test("a recovery visit reads back and renders what the site held", (t) => {
+  const data = temporaryBotData({ botId: "A", closeAfter: t });
+  recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
+    payload: { deathObservedAt: "died", outcome: "collected" } });
+  const text = formatReadRecentEventsResult(readRecentBotEvents(data, "A", { limit: 10 }));
+  assert.match(text, /death site checked[\s\S]*Outcome: collected/);
 });

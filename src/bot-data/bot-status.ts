@@ -4,10 +4,9 @@ import { chunkPosition } from "../world/chunks.js";
 import type { SqlBotData } from "./sql-bot-data.js";
 import { snapshotTools, type ToolSnapshot } from "../world/tool-tiers.js";
 import { familyIndexOf, type FamilySource } from "../world/item-families.js";
+import { EQUIPMENT_SLOTS, type EquipmentSlot } from "../world/equipment-slots.js";
 
-/** Player inventory window slots that hold worn or off-hand equipment. */
-export const EQUIPMENT_SLOTS = Object.freeze({ head: 5, torso: 6, legs: 7, feet: 8, "off-hand": 45 });
-export type EquipmentSlot = keyof typeof EQUIPMENT_SLOTS;
+export { EQUIPMENT_SLOTS, type EquipmentSlot } from "../world/equipment-slots.js";
 export type InventoryLocation = "main" | "hotbar" | EquipmentSlot;
 
 /** Main inventory plus hotbar: the slots `bot.inventory.items()` reports. */

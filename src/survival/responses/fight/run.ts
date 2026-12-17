@@ -1,4 +1,4 @@
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, PhysicsStoppedError, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { ProtectedAttackProgress } from "../../control/combat/attack-progress.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import type { QuarryProgress } from "../../control/combat/quarry-progress.js";
@@ -27,6 +27,7 @@ function interruptedFightOutcome(scene: FightScene, cause: unknown): FightOutcom
     return { ...scene.result("defence_required"), observation: String(scene.dragonDefense.signal.reason) };
   if (scene.responseRequired.signal.aborted)
     return { ...scene.result("response_required"), observation: String(scene.responseRequired.signal.reason) };
+  if (scene.observed === "bot_died" || scene.bot.health <= 0) return scene.result("bot_died");
   return scene.signal.aborted ? scene.result("cancelled") : scene.failure(message(cause));
 }
 
@@ -115,7 +116,7 @@ export async function runMobFight(
       // get the thread, the scene can never change, and the server times
       // the bot out. Blazes behind fortress pillars held the host this way
       // for minutes on 9 September 2026. One tick lets the scene move.
-      if (scene.elapsedTicks === tickBefore) await waitForPhysicsTicks(scene.bot, 1, scene.signal);
+      if (scene.elapsedTicks === tickBefore) await waitForPhysicsTicks(scene.bot, 1, scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
     }
   } catch (cause) {
     outcome = interruptedFightOutcome(scene, cause);
@@ -136,9 +137,16 @@ async function releaseFight(scene: FightScene, weapons: FightWeapons, locomotion
       weapons.itemUse.neutralise(async () => {
         if (scene.footingRecovery.needed && !scene.signal.aborted) await locomotion.recoverFooting();
         if (scene.ownerSignal.aborted) locomotion.footing.release();
-        else await locomotion.footing.stop(scene.ownerSignal);
+        else {
+          try {
+            await locomotion.footing.stop(scene.ownerSignal);
+          } catch (cause) {
+            if (!(cause instanceof PhysicsStoppedError)) throw cause;
+          }
+        }
       }, scene.ownerSignal),
     );
+    if (scene.request.pursuit?.signal.aborted && scene.parentSignal.aborted) outcome = scene.result("cancelled");
     scene.reportProgress("ended", outcome.kind, "observation" in outcome ? outcome.observation : null);
     return outcome;
   } catch (cause) {

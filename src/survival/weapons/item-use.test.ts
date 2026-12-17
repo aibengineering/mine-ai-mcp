@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
@@ -73,6 +74,29 @@ test("a caller invalidating shield startup returns before another hold", async (
   assert.equal(use.shieldRaised, false);
   assert.equal(clock.now(), 0, "the caller's lifecycle exit is immediate");
 });
+
+/** Rounds of a hold loop whose every hold answers at once: far more than one turn budget. */
+const INSTANT_ROUNDS = 800;
+
+for (const loop of ["raise", "guard"] as const) {
+  test(`a shield ${loop} whose holds answer at once still takes event-loop turns`, async () => {
+    // The server never credits a tick here, so only the caller's exit ends the loop.
+    const { bot, clock } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), slots: { 45: { name: "shield" } } });
+    using _timers = clock.install();
+    using _pace = serverTickPace(bot);
+    const { options, turns } = countedTurnYield();
+    const use = new CombatItemUse(bot, async () => {}, undefined, options);
+    let looks = 0;
+    const ended = () => ++looks > INSTANT_ROUNDS;
+    if (loop === "raise") await use.raiseShield(ended);
+    else {
+      await use.raiseShield(() => true); // The shield is already up: only the guard's own loop runs.
+      assert.equal(await use.guardUntil(() => ended() ? "done" : null), "done");
+    }
+    assert.ok(turns() >= INSTANT_ROUNDS / 8, `${turns()} turns in ${INSTANT_ROUNDS} rounds with no wait`);
+    use.lowerShield();
+  });
+}
 
 /** The shared fake bot with its item release and control clearing written to `order`. */
 function recordedBot(order: string[]) {

@@ -138,6 +138,22 @@ test("a wounded defender keeps a failed fight excluded without resolving its thr
   assert.equal(decideCombatResponse({ ...blocked, contacts: [] }, { kind: "automatic" }).kind, "none");
 });
 
+test("a reach-held target is answered in every purpose", () => {
+  const base = weighedScene(2.1);
+  const facts = { ...base, health: 20, answeredFights: new Map([[7, 28]]), reachHeldFights: new Set([7]) };
+  for (const purpose of [
+    { kind: "automatic" },
+    { kind: "contact_defence", targetId: 7 },
+    { kind: "pursuit", targetId: 7, minimumHealth: 12 },
+  ] satisfies CombatPurpose[]) {
+    const held = decideCombatResponse(facts, purpose);
+    assert.equal(held.kind, "evade", purpose.kind);
+    assert.equal(held.kind === "evade" && held.reason, "unreachable", purpose.kind);
+    const { reachHeldFights: _held, ...withoutHeld } = facts;
+    assert.equal(decideCombatResponse(withoutHeld, purpose).kind, "fight", purpose.kind);
+  }
+});
+
 test("standing-down evidence separates a retained failure from a prohibited response", () => {
   const facts = { ...scene(), policy: { ...DEFAULT_COMBAT_POLICY, retreat: false, hide: "never" as const } };
   assert.deepEqual(combatResponseExclusions(facts, "no route", new Map([["fight", 17]])), [

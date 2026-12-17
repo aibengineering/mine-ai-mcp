@@ -1,0 +1,52 @@
+template: ../../templates/flat-single-action.yaml
+
+name: chest-far-take
+tags: [acceptance]
+description: >-
+  Plan 2026-12-12 l6-storage-stock-a1 Task 10 (contract check, the runtime is unchanged). A chest holding 74
+  cobblestone stands 250 blocks east of the actor, outside any container reach. One use_container withdraw of 20 at
+  its cell must walk the actor there and take the 20: the walk Task 9's get_items step relies on, measured at 20 and
+  10 tps. The route is generated and force loaded as the bot walks; a water crossing and an ungenerated or unloaded
+  route are not measured here.
+
+reset:
+  - "fill -4 -59 -6 260 -56 6 air"
+
+geometry:
+  # Route floor: stone from x -4 to 260 at y -61..-60, z -6..6 (the template's flat floor reaches only x 70).
+  - fill: { block: stone, from: [-4, -61, -6], to: [260, -60, 6] }
+  # Chest at x 250, y -59 on the floor: 74 cobblestone (64 + 10).
+  - setblock:
+      block: 'chest{Items:[{Slot:0b,id:"minecraft:cobblestone",count:64},{Slot:1b,id:"minecraft:cobblestone",count:10}]}'
+      at: [250, -59, 0]
+
+# The route and the chest's chunk stay loaded for the whole trial, as ground-survey does (Mine Labs releases the
+# arena pin after the join, which would unload them otherwise).
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+  - "forceload add -4 -6 260 6"
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+
+params:
+  action: use_container
+  input:
+    operation: withdraw
+    x: 250
+    y: -59
+    z: 0
+    items: [{ item_name: cobblestone, count: 20 }]
+  expect: { status: succeeded }
+
+goal:
+  kind: all
+  # The timeout is game seconds (mine-labs run.ts: timeout * 20 game ticks). Measured walk: 958-1028 server ticks at
+  # 20 tps (longest 1028; run folders l6-st-t10-chest/g20, final20), 548-681 at 10 tps (g10, final10). Timeout =
+  # 1.5 x 1028 ticks = 1542 ticks = 77.1 s, rounded up to 80 s (1600 ticks), which covers the 10-tps walks too.
+  timeout: 80
+  goals:
+    - { kind: blockAt, who: Actor, pos: [250, -59, 0], block: chest }
+    - { kind: hasItem, who: Actor, item: cobblestone, count: 20 }
+    - { kind: completion, who: Actor }

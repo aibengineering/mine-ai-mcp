@@ -10,6 +10,7 @@ import { startFreezeWatch } from "../../../src/diagnostics/freeze-watch.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { watch } from "../../../src/test-support/pending.ts";
 import { airSupplyTicks } from "../../../src/world/air-supply.ts";
+import { caveReader } from "../../../src/world/cave.ts";
 import { run, waitForFullAir } from "../../../scenarios/flat/water/underwater.ts";
 import { openRuntime, openRuntimeWith } from "../../../scenarios/src/runtime.ts";
 import type { MineAiScenarioContext } from "../../../scenarios/src/scenario-client.ts";
@@ -20,6 +21,7 @@ function fixture(rate: number) {
   const clock = createFakeClock({ mode: "mocked" });
   const h = createFakeBot({ clock, position: { x: 0, y: 64, z: 0 }, cells: { "0,64,0": "water", "0,65,0": "water" }, server: { startAge: 1000, ticksPerSecond: rate } });
   const controller = new AbortController();
+  caveReader(h.bot); // Bot-lifetime column revisions precede runtime accounting (P4-19 T8b, 2026-11-27).
   const added = listenersAddedSince(h.bot);
   h.breath.setAirSupply(300);
   return { ...h, controller, added, async clean() {

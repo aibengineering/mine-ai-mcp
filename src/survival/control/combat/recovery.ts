@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { NavigationRuntime } from "../../../navigation/index.js";
-import { combatDecisionEvidence, decideCombatResponse } from "../../policy/combat/decision.js";
+import { combatDecisionEvidence, decideCombatResponse, withShellRefusal } from "../../policy/combat/decision.js";
 import { recoveryHealth } from "../../policy/combat/health.js";
 import { contextPolicy } from "./context.js";
 import { evade } from "../../responses/evade.js";
@@ -76,8 +76,9 @@ export async function recoverCombatHealth(
       const result = await evade(bot, navigation, response, observed, bot.health, signal);
       signal.throwIfAborted();
       if (result.result.kind !== "separated" || cell.equals(bot.entity.position.floored())) {
-        const why =
-          "reason" in result.result ? result.result.reason : "Withdrawal did not establish a different recovery cell.";
+        // The recovery asked for a hide: when the shell estimate turned it into this withdrawal, the caller reads why.
+        const why = withShellRefusal(facts,
+          "reason" in result.result ? result.result.reason : "Withdrawal did not establish a different recovery cell.");
         survival.answered.remember(scope, { kind: "escape_failed", why });
         return { kind: "blocked", observation: [...failures, why].join(" ") };
       }

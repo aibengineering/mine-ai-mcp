@@ -14,7 +14,7 @@ import { EndCombat, type EndCombatResult } from "../../responses/end/execute.js"
 import { FootingRecovery } from "../../responses/footing.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { type SurvivalResources } from "../../state/resources.js";
-import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome } from "./contract.js";
+import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome, CombatPursuitControl } from "./contract.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { secureCombatHandoff, type CombatHandoff } from "./handoff.js";
 import { emptyCombatEvidence, runMobEngagement } from "./mob.js";
@@ -22,6 +22,29 @@ import { combatResourceRefusal } from "./preparation.js";
 
 function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** Keep the policy reconciliation callback within the controller's runtime lifetime. */
+function observeCombatPolicy(policy: SurvivalPolicyState, policyUse: () => string, stop: (reason: BodyAbort) => Promise<void>): () => void {
+  let previousPolicy = policy.combat;
+  let previousFood = policy.food;
+  return policy.onChange(async () => {
+    const changed =
+      !isDeepStrictEqual(previousFood, policy.food) ||
+      responsePolicyChanged(previousPolicy, policy.combat, "fight") ||
+      (policyUse() !== "fight" &&
+        (responsePolicyChanged(previousPolicy, policy.combat, "hide") ||
+          responsePolicyChanged(previousPolicy, policy.combat, "evade")));
+    previousPolicy = policy.combat;
+    previousFood = policy.food;
+    if (changed)
+      await stop(
+        new BodyAbort(
+          { kind: "policy_changed", revision: policy.snapshot().revision },
+          "Combat policy changed; reconcile physical effects.",
+        ),
+      );
+  });
 }
 
 /** One combat operation owns the body at a time; policy changes settle that operation before another begins. */
@@ -35,26 +58,8 @@ export function createCombatController(
 ): CombatController {
   const policy = new SurvivalPolicyState(bot);
   const perchPreparation = new PerchPreparation();
-  let previousPolicy = policy.combat;
-  let previousFood = policy.food;
   let policyUse: "fight" | "recovery" | "handoff" | "end" = "fight";
-  policy.onChange(async () => {
-    const changed =
-      !isDeepStrictEqual(previousFood, policy.food) ||
-      responsePolicyChanged(previousPolicy, policy.combat, "fight") ||
-      (policyUse !== "fight" &&
-        (responsePolicyChanged(previousPolicy, policy.combat, "hide") ||
-          responsePolicyChanged(previousPolicy, policy.combat, "evade")));
-    previousPolicy = policy.combat;
-    previousFood = policy.food;
-    if (changed)
-      await stop(
-        new BodyAbort(
-          { kind: "policy_changed", revision: policy.snapshot().revision },
-          "Combat policy changed; reconcile physical effects.",
-        ),
-      );
-  });
+  const releasePolicyObservation = observeCombatPolicy(policy, () => policyUse, stop);
   const decisionListeners = new Set<(event: CombatDecision) => void>();
   const reportDecision = (event: CombatDecision) => {
     for (const listener of decisionListeners) listener(event);
@@ -159,7 +164,7 @@ export function createCombatController(
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean },
+    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
   ): Promise<CombatOutcome> {
     if (active)
       return { ...emptyCombatEvidence(targetId, "failed"), observation: "Combat controller is already engaged." };
@@ -196,7 +201,7 @@ export function createCombatController(
           policyUse = value;
         },
       },
-      options?.satisfied,
+      options?.satisfied, options?.pursuit,
     );
     const engagement = { kind: "mob" as const, targetId, controller, outcome };
     active = engagement;
@@ -271,6 +276,7 @@ export function createCombatController(
 
   return {
     policy,
+    releasePolicyObservation,
     resourceRefusal: (target, admitted) =>
       combatResourceRefusal(bot, navigation, target, admitted, perception, survival.answered),
     runEnd,

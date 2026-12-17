@@ -99,6 +99,14 @@ test("setupCommands sets the day time, the day cycle, the weather and the tick r
   assert.deepEqual(setup.slice(bare.length), ["gamerule doDaylightCycle true", "time set 14000", "weather thunder", "tick rate 8"]);
 });
 
+test("setupCommands sets playersSleepingPercentage after the day cycle and before the day time when a fixture names one, and none when it does not (plan 2026-11-08-p4-10-upkeep-purpose-a7 T1)", () => {
+  const cells = { "0,-60,2": "dirt" };
+  const position: [number, number, number] = [0.5, -60, 0.5];
+  assert.equal(setupCommands({ cells, carried: {}, position }).setup.some((line) => line.startsWith("gamerule playersSleepingPercentage")), false);
+  const { setup } = setupCommands({ cells, carried: {}, position, daylightCycle: true, playersSleepingPercentage: 101, timeOfDay: 23_000 });
+  assert.deepEqual(setup.slice(-3), ["gamerule doDaylightCycle true", "gamerule playersSleepingPercentage 101", "time set 23000"]);
+});
+
 test("setupCommands fills a container's slots from 0 after its setblock, splitting at the stack size, and a fixture without containers writes none", () => {
   const cells = { "0,-60,0": "chest" };
   const { setup } = setupCommands({ cells, carried: {}, containers: { "0,-60,0": { cobblestone: 70, torch: 3 } }, position: [0.5, -60, 0.5] });

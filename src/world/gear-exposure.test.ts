@@ -85,10 +85,16 @@ test("a bow with 15 arrows does not count, 16 does", () => {
   const withArrows = (count: number) => createFakeBot({ carried: { bow: 1 }, slots: { 37: { name: "arrow", count } } }).bot;
   const fifteen = gearExposure(withArrows(15));
   assert.equal(fifteen.bowCounted, false, "15 arrows: not ready");
-  assert.equal(fifteen.dps, 4, "the bare hand's dps");
+  assert.equal(fifteen.dps, 2, "the bare hand's effective dps");
   const sixteen = gearExposure(withArrows(16));
   assert.equal(sixteen.bowCounted, true, "16 arrows: ready");
   assert.equal(sixteen.dps, 9.6);
+});
+
+test("exposure keeps its values for the hand, low tool, sword and sword with shield", () => {
+  for (const [carried, expected] of [[{}, 1], [{ stone_pickaxe: 1 }, 1], [{ iron_sword: 1 }, 0.92], [{ netherite_sword: 1, shield: 1 }, 0.75]] as const) {
+    assert.equal(gearExposure(createFakeBot({ carried }).bot).exposure, expected);
+  }
 });
 
 test("an armour piece worn with no armour attribute read yet counts as no armour", () => {

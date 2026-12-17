@@ -1,0 +1,44 @@
+template: ../../../templates/flat-single-action.yaml
+name: p426-shell-stone-cobble
+tags: [reliability]
+description: "P4-26 shell, stone floor, 16 cobblestone: the shell closes, so the hide starts (needs the trace patch and p426-preflight)."
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/hurt-no-food.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -60 -64 80 -40 64 air"
+  - "fill -64 -64 -64 80 -61 64 stone"
+setup: [difficulty normal]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    health: 6
+    op: true
+    inventory: [{ item: cobblestone, count: 16 }]
+params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
+  mode: shell
+  expect: hide
+  hide_policy: when_exposed
+  inventory: [{ item: cobblestone, count: 16 }]
+  mobs: [{ type: skeleton, at: [-6.5, -60, 0.5] }]
+  observe_ticks: 600
+  target: [48, -60, 0]
+  next_target: [8, -60, 8]
+  # successor_ticks bounds the next navigate: 220-240 ticks at 10 tps (n 10), 260-280 at 20 tps (n 10; top-level folders, no b2 or b3 run).
+  successor_ticks: 680
+  # foreground_ticks bounds the foreground cancel and the body's release after threat cleanup: 20 ticks after the horizon at both rates (trace, top-level folders).
+  foreground_ticks: 1100
+goal:
+  kind: completion
+  who: Actor
+  timeout: 360
+  # Still period bound: the longest measured still span is 635 ticks (client.log `goal still spans`, 20 tps, top-level folders, n 10); two times it is 1270, next 20 above is 1280, raised from 1140.
+  stillTicks: 1280

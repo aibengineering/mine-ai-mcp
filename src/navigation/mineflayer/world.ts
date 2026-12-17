@@ -9,7 +9,7 @@
  * `blockUpdate`, and dropped when its column loads or unloads.
  * `observeMineflayerBlock` reduces a state to its collision boxes and the
  * handful of traits planning cares about, once per state id, and is the only
- * place those traits are derived from block names.
+ * place those traits are derived. Climbability, contact damage, interaction and a few individual traits still use names.
  */
 import type { Bot } from "mineflayer";
 import prismarineBlock from "prismarine-block";
@@ -27,6 +27,18 @@ import {
 } from "../world/world.js";
 import { holdsWater } from "../world/deep-water.js";
 import { isWater } from "../world/block-geometry.js";
+import { inAnyVersionTag } from "../../world/block-tags.js";
+import { isFallingBlock } from "../../world/block-classes.js";
+
+/** Block tags the traits below read (the game's own groupings, spec D3 of 2026-11-28-block-classes-from-game-data). */
+const BEDS_TAG = "beds";
+const ALL_SIGNS_TAG = "all_signs";
+const BUTTONS_TAG = "buttons";
+const SHULKER_BOXES_TAG = "shulker_boxes";
+const MOB_INTERACTABLE_DOORS_TAG = "mob_interactable_doors";
+const FENCE_GATES_TAG = "fence_gates";
+const SLABS_TAG = "slabs";
+const STAIRS_TAG = "stairs";
 
 export type MineflayerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 
@@ -95,9 +107,9 @@ function traits(block: MineflayerBlock): BlockTraits {
   // and prismarine-physics both say: the planner swims it instead of reading it as air (run 16, Lena and Yuki).
   const heldWater = liquid === null && holdsWater(block.name, properties);
   const swimWater = heldWater && empty;
-  const bottomSlab = block.name.endsWith("_slab") && properties.type === "bottom";
+  const bottomSlab = inAnyVersionTag(block.name, SLABS_TAG) && properties.type === "bottom";
   const parkourTakeoff =
-    liquid !== null || CLIMBABLES.has(block.name) || block.name.endsWith("_stairs") || bottomSlab
+    liquid !== null || CLIMBABLES.has(block.name) || inAnyVersionTag(block.name, STAIRS_TAG) || bottomSlab
       ? "prohibited"
       : block.name === "soul_sand"
         ? "short"
@@ -105,9 +117,10 @@ function traits(block: MineflayerBlock): BlockTraits {
   // Iron doors and iron trapdoors have no hand interaction: only redstone
   // opens them. Matching them as openable offers an activate operation that
   // can never succeed, so execution burns the confirmation deadline and the
-  // route fails where it should simply have planned around the door.
+  // route fails where it should simply have planned around the door. The
+  // door tag leaves the iron door out, so it is not openable.
   const openable =
-    !block.name.startsWith("iron_") && (block.name.endsWith("_door") || block.name.endsWith("_fence_gate"));
+    inAnyVersionTag(block.name, MOB_INTERACTABLE_DOORS_TAG) || inAnyVersionTag(block.name, FENCE_GATES_TAG);
   return {
     empty,
     liquid: swimWater ? "water" : liquid,
@@ -125,7 +138,7 @@ function traits(block: MineflayerBlock): BlockTraits {
     open: openable && properties.open === true,
     activationGroup: openable ? block.name : null,
     upperHalf: properties.half === "upper",
-    falling: block.name === "sand" || block.name === "gravel" || block.name.endsWith("concrete_powder"),
+    falling: isFallingBlock(block.name),
     yielding: block.name === "big_dripleaf",
     damaging: DAMAGING.has(block.name) || liquid === "lava",
     entangling: block.name === "cobweb",
@@ -134,10 +147,7 @@ function traits(block: MineflayerBlock): BlockTraits {
     interactive:
       INTERACTIVE.has(block.name) ||
       openable ||
-      block.name.endsWith("_bed") ||
-      block.name.endsWith("_sign") ||
-      block.name.endsWith("_button") ||
-      block.name.endsWith("shulker_box"),
+      [BEDS_TAG, ALL_SIGNS_TAG, BUTTONS_TAG, SHULKER_BOXES_TAG].some((tag) => inAnyVersionTag(block.name, tag)),
     parkourTakeoff,
     safeToBreak: block.diggable && liquid === null,
   };
@@ -189,6 +199,17 @@ function observationsOf(registry: object): Map<number, LoadedBlock> {
   let known = liveObservations.get(registry);
   if (known === undefined) liveObservations.set(registry, (known = new Map()));
   return known;
+}
+
+/**
+ * The observation of one block state with no world position, as `liveBlockReader` gives it for a loaded cell: the frontier
+ * recorder reads a chunk's palette states through it, each state observed once per registry.
+ */
+export function stateObservation(bot: Pick<Bot, "registry">, stateId: number): LoadedBlock {
+  const known = observationsOf(bot.registry);
+  let observation = known.get(stateId);
+  if (observation === undefined) known.set(stateId, (observation = observeMineflayerBlock(blockClass(bot).fromStateId(stateId, 0))));
+  return observation;
 }
 
 /** Building the class walks the whole registry, so each registry builds it once. */

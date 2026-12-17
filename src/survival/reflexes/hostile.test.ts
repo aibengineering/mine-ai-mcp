@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { z } from "zod";
@@ -14,7 +15,7 @@ import { cellsWithin, createNavigationRuntime, obstaclesOf, worldViewRaycaster, 
 import { ActionRunner, type ActionRunnerOptions } from "../../session/action-runner.js";
 import { BodyAbort } from "../../session/abort.js";
 import { attackedIds, createTestCombatController, engagingCombat } from "../../test-support/combat.js";
-import { type FakeBot, type FakeBotOptions, type FakeCell, type FakeEntitySpec, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { type FakeBot, type FakeBotOptions, type FakeCell, type FakeEntitySpec, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince, NEW_LIFE_SETTLE_MS } from "../../test-support/fake-bot/index.js";
 import { watch } from "../../test-support/pending.js";
 import { observation } from "../../test-support/navigation.js";
 import { exactBlockGoal } from "../../navigation/goals/index.js";
@@ -362,6 +363,71 @@ test(`${quarry ? "a reachable quarry with no confirmed damage retains its time-o
   }
 });
 
+/** A refused stance on an exposed contact; the real reflex owns the remembered answer and its clock. */
+function refusedStanceFixture(ticksPerSecond: number) {
+  return reflexFixture(async id => ({ ...died(id), kind: "unreachable", premise: "no_melee_stance",
+    observation: "No supported melee stance: no path found." }),
+    async () => ({ status: "stopped", reason: "no path", elapsedMs: 0 }),
+    { clock: createFakeClock({ mode: "mocked" }), entities: { 7: hostile("zombie", 2) }, server: { ticksPerSecond } });
+}
+
+for (const ticksPerSecond of [20, 10])
+test(`a refused stance in reach is not fought again until the packet of age A + 620 (${ticksPerSecond} tps)`, async () => {
+  const fixture = refusedStanceFixture(ticksPerSecond);
+  using _clock = fixture.clock.install();
+  try {
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Observe the refused stance's retry." });
+    fixture.tick();
+    assert.ok(await until(() => fixture.recorded().length === 1));
+    const remembered = fixture.driver.answered.snapshot().find(entry => entry.response === "fight");
+    assert.ok(remembered);
+    const age = fixture.bot.time.age;
+    const fights = () => fixture.recorded().filter(outcome => outcome.startsWith("fight ->")).length;
+    await fixture.clock.advance(50);
+    assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+    assert.equal(remembered.failure.kind, "no_melee_stance");
+    assert.equal(remembered.temporal?.premise, "unreachable");
+    assert.notEqual(observeHostileResponse(fixture.bot, fixture.observer.threats).kind, "fight");
+    while (fixture.bot.time.age < age + 600) {
+      assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+      await fixture.clock.advance(50);
+    }
+    await fixture.clock.advance(50);
+    assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+    while (fixture.bot.time.age < age + 620) await fixture.clock.advance(50);
+    await fixture.clock.advance(50);
+    assert.equal(fixture.bot.time.age, age + 620);
+    assert.equal(fights(), 2, `age ${fixture.bot.time.age}: the answer expired`);
+  } finally {
+    await fixture.observer.close();
+    fixture.data.close();
+  }
+});
+
+test("a refused stance on a stopped server holds until its wall backstop", async () => {
+  const fixture = refusedStanceFixture(20);
+  using _clock = fixture.clock.install();
+  try {
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Observe the stopped-server retry." });
+    fixture.tick();
+    assert.ok(await until(() => fixture.recorded().length === 1));
+    const age = fixture.bot.time.age;
+    fixture.server.stop();
+    const fights = () => fixture.recorded().filter(outcome => outcome.startsWith("fight ->")).length;
+    await fixture.clock.advance(serverPacedWallMs(600) - 50, 50);
+    assert.equal(fixture.bot.time.age, age);
+    assert.equal(fights(), 1, `stopped at age ${age}, just before the wall backstop`);
+    await fixture.clock.advance(100, 50);
+    assert.equal(fixture.bot.time.age, age);
+    assert.equal(fights(), 2, "the wall backstop reopens the fight with world age unchanged");
+  } finally {
+    await fixture.observer.close();
+    fixture.data.close();
+  }
+});
+
 for (const { description, targetId, distance } of [
   { description: "a formerly unreachable attacker in reach is fought by a healthy defender with a sword above fight_margin", targetId: 7, distance: 2 },
   { description: "a remembered unreachable fight against target 7 does not prevent fighting target 8", targetId: 8, distance: 6 },
@@ -583,7 +649,8 @@ function reflexFixture(engage: CombatController["engage"], navigate: NavigationR
     // A diamond sword keeps lifecycle tests above fight_margin; explicit equipment replaces it.
     groundY: options.stand?.groundY ?? null,
     entities: options.entities,
-    carried: options.carried ?? { diamond_sword: 1 },
+    // A cap block, so a hide the decision picks is one whose shell can close (P4-26 part 3); a test with its own `carried` says its own.
+    carried: options.carried ?? { diamond_sword: 1, cobblestone: 32 },
     health: options.health,
     food: options.food,
     slots: options.slots,
@@ -1334,6 +1401,8 @@ for (const ticksPerSecond of [20, 10]) {
     using _clock = fixture.clock.install();
     const assertListeners = watchJourneyListeners(fixture);
     const timers = fixture.clock.pendingGlobalTimers();
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { bow: false } }, lifetime: { kind: "standing" }, reason: "Keep the held journey's stance" });
     const { pending, state } = await fixture.start();
     fixture.finishEvade();
     await flush();
@@ -1350,6 +1419,7 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(output.result.status, "succeeded");
       assert.equal(fixture.attempts(), 2);
       assert.equal(fixture.runner.request(), null);
+      assert.equal(fixture.controller.policy.combat.bow, false, "a held journey keeps its standing stance across dimensions");
       assert.equal(fixture.clock.pendingGlobalTimers(), timers);
       fixture.entities.remove(7);
       const next = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 1_000);
@@ -1681,6 +1751,9 @@ test("an admitted low-health escape is not stopped for a stationary guard it can
     },
     { entities: { 7: hostile("blaze", 3) } },
   );
+  // Combat a2 v3: a hurt bot with a recovery source takes the healing hide past a shooter in reach; this test is about the evade.
+  await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Exercise the admitted escape" });
   fixture.bot.health = 11;
   const directive = observeHostileResponse(fixture.bot, fixture.observer.threats);
   assert.equal(directive.kind, "evade");
@@ -2053,6 +2126,63 @@ test("without withdrawal open the same shooter keeps the shield fight past 30 ti
   }
 });
 
+// New end state `handed_over` (plan 2026-12-13-l6fix-fight-health Task 2): the fight leaves its walk held and the
+// reflex's next decision (an evade here: no hide allowed) runs for the same threat.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a fight handed over under critical_health settles disengaged, holds the walk, and the next tick claims the evade (${ticksPerSecond} tps)`, async () => {
+    let engaged = false;
+    let handOver: () => void = () => assert.fail("the fight is not claimed");
+    let routes = 0;
+    let finishRoute: () => void = () => assert.fail("no route is running");
+    const fixture = reflexFixture(
+      (targetId) => new Promise((resolve) => {
+        engaged = true;
+        handOver = () => resolve({ ...died(targetId), kind: "handed_over",
+          observation: "Health 7.0 is under critical_health 8: the reflex's evade takes over." });
+      }),
+      async () => {
+        routes++;
+        await new Promise<void>((resolve) => { finishRoute = resolve; });
+        return { status: "completed", elapsedMs: 0 };
+      },
+      { entities: { 7: hostile("zombie", 2) }, server: { ticksPerSecond } },
+    );
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "No hide in this scene" });
+    const navigations = { count: 0 };
+    const walking = fixture.runner.run(walkRequest(fixture.navigation, navigations, "walk_test", () => fixture.tick()), {});
+    const state = watch(walking);
+    try {
+      assert.ok(await until(() => engaged), "the contact fight is claimed");
+      fixture.combat.setHealth(7);
+      handOver();
+      assert.ok(await until(() => fixture.recorded().length === 1));
+      assert.deepEqual(fixture.recorded(), ["fight -> disengaged"]);
+      assert.equal(fixture.driver.answered.snapshot().some((entry) => entry.response === "fight"), false, "no answered fight");
+      assert.equal(state.over, false, "the interrupted walk is held, not failed or resumed");
+      assert.equal(routes, 0, "nothing navigated yet");
+      fixture.tick();
+      await fixture.clock.advance(50);
+      assert.ok(await until(() => routes === 1), "the reflex's next decision claimed the evade");
+      assert.equal(fixture.observer.activeResponse(), "evade");
+      assert.equal(navigations.count, 0, "the walk waits while the evade runs");
+      assert.equal(state.over, false);
+      fixture.bot.entities[7]!.position.x = 100;
+      finishRoute();
+      assert.ok(await until(() => fixture.recorded().length === 2));
+      assert.equal(fixture.recorded()[1], "evade -> safe_separation");
+      assert.ok(await until(() => routes === 2), "the held walk resumed once the evade ended");
+      finishRoute();
+      assert.equal((await walking).result.status, "succeeded");
+    } finally {
+      finishRoute = () => {};
+      fixture.runner.cancelActive("Test completed");
+      await fixture.observer.close();
+      fixture.data.close();
+    }
+  });
+}
+
 /** A walk the fight suspends, then one of three exits during the out-of-reach count: each settles the fight once with its own outcome. */
 for (const exit of ["cancel", "death", "preemption"] as const) {
   test(`a ${exit} during the shooter fight's out-of-reach count settles it once, never resumes a cancelled walk, and leaves the body free`, async () => {
@@ -2284,11 +2414,13 @@ test("a hide that could not be built is recorded once and then the reflex stands
 
 test("a changed shelter permission retries a failed hide while an unrelated bow edit does not", async () => {
   const fixture = reflexFixture(async (targetId) => died(targetId), undefined, { entities: { 7: hostile("zombie", 3) } });
-  const edit = (bow: boolean, place: boolean) =>
+  // The shelter permission that changes is `dig`: a refused `place` is a hide the shell estimate no longer starts (P4-26 part 3),
+  // so the failed hide this test retries is one the construction itself could not finish.
+  const edit = (bow: boolean, dig: boolean) =>
     fixture.controller.policy.edit({
       operation: "set",
       expected_revision: fixture.controller.policy.snapshot().revision,
-      changes: { combat: { retreat: false, melee: false, shield: false, bow, terrain: { dig: false, place } } },
+      changes: { combat: { retreat: false, melee: false, shield: false, bow, terrain: { dig, place: true } } },
       lifetime: { kind: "session" },
       reason: "test",
     });
@@ -2408,6 +2540,54 @@ test("a cancelled escape preserves its attack and kill evidence when navigation 
     fixture.data.close();
   }
 });
+
+for (const ticksPerSecond of [20, 10]) for (const reset of ["death", "dimension"] as const) {
+  for (const sessionChange of [false, true]) test(`a ${reset} ${sessionChange ? "reconciles changed session combat" : "adds no cancellation for unchanged standing combat"} during a response (${ticksPerSecond} tps)`, async () => {
+    let started = false, cleanups = 0;
+    const cancellations: unknown[] = [];
+    const fixture = reflexFixture(async (id, signal) => {
+      started = true;
+      const listeners = getEventListeners(signal, "abort").length;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      signal.addEventListener("abort", release, { once: true });
+      try { await pending; return { ...died(id), kind: "cancelled" as const }; }
+      finally { signal.removeEventListener("abort", release); cleanups++; assert.equal(getEventListeners(signal, "abort").length, listeners); }
+    }, undefined, { clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond, startAge: 1_000 }, entities: { 7: hostile("zombie", 2) } });
+    using _clock = fixture.clock.install();
+    const assertClean = watchStalledCleanup(fixture);
+    const policy = fixture.controller.policy;
+    const cancel = fixture.driver.cancel.bind(fixture.driver);
+    fixture.driver.cancel = (name, reason) => { if (reason instanceof BodyAbort && reason.detail.kind === "policy_changed") cancellations.push(reason.detail); return cancel(name, reason); };
+    try {
+      await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+        changes: { combat: { critical_health: 12 } }, lifetime: { kind: "standing" }, reason: "Keep my stance" });
+      if (sessionChange) await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+        changes: { combat: { shield: false, hide: "never" } }, lifetime: { kind: "session" }, reason: "No shield or hiding this life" });
+      fixture.tick();
+      await fixture.clock.settle((async () => { while (!started) await fixture.clock.sleep(25); })(), 1_000);
+      const revision = policy.snapshot().revision;
+      fixture.bot.emit("game");
+      assert.equal(policy.snapshot().revision, revision, "the same dimension is not a new life");
+      fixture.entities.remove(7);
+      const respawnReady = reset === "death" ? new Promise<void>(resolve => fixture.bot.once("forcedMove", () => resolve())) : Promise.resolve();
+      if (reset === "death") fixture.combat.setHealth(0);
+      else { fixture.bot.game.dimension = "the_nether"; fixture.bot.emit("game"); }
+      await fixture.clock.settle((async () => { while (policy.settling || fixture.runner.status().busy || fixture.bot.health === 0) await fixture.clock.sleep(25); })(), 1_000);
+      await fixture.clock.settle(respawnReady, NEW_LIFE_SETTLE_MS);
+      assert.equal(cancellations.length, sessionChange ? 1 : 0, "only changed response permissions add a policy_changed cancellation");
+      assert.equal(policy.combat.critical_health, 12);
+      assert.equal(policy.combat.hide, policy.snapshot().defaults.combat.hide);
+      assert.deepEqual(policy.snapshot().overrides.map(({ path, lifetime }) => [path, lifetime.kind]), [["combat.critical_health", "standing"]]);
+      if (sessionChange) assert.notEqual(policy.snapshot().revision, revision);
+      assert.equal(cleanups, 1);
+      assert.equal(fixture.recorded().length, 1);
+      assert.equal((await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, { count: 0 }, "navigate"), {}), 1_000)).result.status, "succeeded");
+      await assertClean();
+      assert.equal(cleanups, 1);
+    } finally { await fixture.clock.settle(fixture.observer.close(), 1_000); fixture.data.close(); }
+  });
+}
 
 for (const reset of ["death", "dimension"] as const) {
   test(reset === "death" ? "a death during a response records no chain into the next life"
@@ -2961,6 +3141,11 @@ test("a creeper that exploded and is no longer observed ends the fight by the st
 // side goes around its end.
 const COVER_SHOOTER = 7;
 const COVER_SAFE_RANGE = 20;
+// The mocked compute clock never ends a search (`computeMs: 0`), so the cover walks cap their searches here. 16 is the smallest
+// of the radii tried (8, 10, 12, 16, 20) at which every cover walk commits as many complete routes as unbounded (at 12 the
+// 10 tps Enderman walk commits an incomplete one). Planted faults F1-F4 of plan 2026-12-06-survival-test-speed were run only
+// at 16 and unbounded: the same tests red in both.
+const COVER_SEARCH_RADIUS = 16;
 
 /**
  * The stimulus is scripted: the shared fake has no skeleton AI, so the test aims the skeleton at the bot and sets its bow-draw
@@ -2989,7 +3174,9 @@ function coverWalk(ticksPerSecond: number, shooter: "skeleton" | "enderman" = "s
         navigateCalls.push({ activeResponse: fixture.observer.activeResponse(),
           admitted: fixture.observer.coverAdmission(() => false) === null,
           engagedAdmitted: fixture.observer.coverAdmission(() => true) === null });
-        return navigation.navigate(options);
+        // A search that sets its own radius keeps it (the evade's 48); the cover tests cap the rest at COVER_SEARCH_RADIUS.
+        const radius = options.searchLimits?.maximumRadius ?? COVER_SEARCH_RADIUS;
+        return navigation.navigate({ ...options, searchLimits: { ...options.searchLimits, maximumRadius: radius } });
       } };
     },
   });
@@ -3254,15 +3441,14 @@ for (const ticksPerSecond of [20, 10]) {
     assert.deepEqual(scenario.held().map((owed) => [owed.threatId, owed.requestId, owed.safeRange]), [[7, scenario.request.id, 36]]);
   });
 
-  for (const ending of ["death", "dimension change"])
-    test(`a late finalize after a ${ending} creates no obligation (${ticksPerSecond} tps)`, async () => {
-      await using scenario = await coverFinalize(ticksPerSecond);
-      using _clock = scenario.fixture.clock.install();
-      // Both end the life the response began in: the reflex's reset moves the chains' generation (`watchHostilePolicy`).
-      scenario.scene.chains.clear();
-      recordCoverObligations(scenario.scene, scenario.capture, scenario.settlement);
-      assert.deepEqual(scenario.held(), [], "the old life's settlement, otherwise eligible, left nothing for its own life or request");
-    });
+  test(`a late finalize from a retired life creates no obligation (${ticksPerSecond} tps)`, async () => {
+    await using scenario = await coverFinalize(ticksPerSecond);
+    using _clock = scenario.fixture.clock.install();
+    // Death and dimension changes both retire this generation (`watchHostilePolicy`).
+    scenario.scene.chains.clear();
+    recordCoverObligations(scenario.scene, scenario.capture, scenario.settlement);
+    assert.deepEqual(scenario.held(), [], "the old life's settlement, otherwise eligible, left nothing for its own life or request");
+  });
 
   test(`a finalize captured for another request creates no obligation (${ticksPerSecond} tps)`, async () => {
     await using scenario = await coverFinalize(ticksPerSecond);
@@ -3317,7 +3503,8 @@ function goalReflex(rate: number, entities: Record<number, FakeEntitySpec>, metA
   }, undefined, { clock: createFakeClock({ mode: "mocked" }), simulatePhysics: true, server: { ticksPerSecond: rate, startAge: 1_000 },
     stand: { position: new Vec3(0, 64, 0), groundY: 63 }, entities,
     // The shield a hostile-mob hunt's admission asks for (plan 2026-11-18-scenario-reds-part2-a6 T13q).
-    carried: { diamond_sword: 1, shield: 1 } });
+    // And a cap block: the hide's shell closes on this stone, so the reflex's answers are the ones this suite measured (P4-26 part 3).
+    carried: { diamond_sword: 1, shield: 1, cobblestone: 1 } });
   const input = z.object({});
   let attempts = 0;
   const action = defineAction({ name: "navigate", description: "A journey that publishes whether its goal is met", inputSchema: input,
@@ -3524,5 +3711,51 @@ test(`a navigate returned stalled inside its second reflex fight leaves the refl
   const next = await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, navigations, "navigate"), {}), 2 * GOAL_FIGHT_TICKS * 1_000 / rate);
   assert.deepEqual([next.result.status, navigations.count], ["succeeded", 1], JSON.stringify(next.result));
   for (const event of ["physicsTick", "time", "entityGone", "death"]) assert.equal(added(event), 0, event);
+});
+
+// The durable receipt names the revision its response was admitted under, read back from the survival_outcome stream (plan 2026-11-08-p4-06d 2d0).
+for (const ticksPerSecond of [20, 10]) test(`the encounter receipt on the stream names the policy revision its response was admitted under (${ticksPerSecond} tps)`, async () => {
+  await using fixture = occupiedHideJourney(ticksPerSecond, "fight");
+  using _clock = fixture.clock.install();
+  await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { navigation: { hostile_avoidance_multiplier: 2 } }, lifetime: { kind: "session" }, reason: "Move the revision before the response" });
+  const admitted = fixture.controller.policy.snapshot().revision;
+  const output = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 15_000);
+  const receipts = encounterReceipts(fixture.data);
+  assert.equal(receipts.length, 1, JSON.stringify(output.result));
+  assert.equal(receipts[0]!.policyRevision, admitted);
+});
+
+// A stance change cancels the live fight through the policy watcher: its receipt keeps the revision it was admitted under, and the next fight records the new one (plan 2026-11-08-p4-06d 2d0).
+for (const ticksPerSecond of [20, 10]) test(`a stance change cancels a live fight; its receipt keeps the admitted revision and the next fight names the new one (${ticksPerSecond} tps)`, async () => {
+  const stance: { first: boolean; edit: (() => Promise<unknown>) | null } = { first: true, edit: null };
+  await using fixture = occupiedHideJourney(ticksPerSecond, "fight", { engage: async (id, signal) => {
+    if (!stance.first) return died(id);
+    stance.first = false;
+    // The edit's watcher cancels this fight, and the cancel waits for it to return: both are awaited together.
+    const aborted = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    // The edit is fired, not awaited: its watcher cancels this fight and waits for it to return (a wait here deadlocks).
+    stance.edit!().catch(() => undefined);
+    await aborted;
+    return died(id);
+  } });
+  using _clock = fixture.clock.install();
+  const added = listenersAddedSince(fixture.bot);
+  stance.edit = () => fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { combat: { melee: false } }, lifetime: { kind: "session" }, reason: "Stance change during the fight" });
+  const admitted = fixture.controller.policy.snapshot().revision;
+  const first = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 15_000);
+  const changed = fixture.controller.policy.snapshot().revision;
+  assert.notEqual(changed, admitted, "the stance edit moved the revision");
+  const cancelled = encounterReceipts(fixture.data);
+  assert.equal(cancelled.length, 1, JSON.stringify(first.result));
+  assert.equal(cancelled[0]!.policyRevision, admitted, "the cancelled fight keeps the revision it was admitted under");
+  // T6: past the old deadline the cancelled fight writes nothing more: the live reflex may answer the blaze again, but
+  // only under the revision current after the edit, never under the admitted one.
+  await fixture.clock.advance(2 * GOAL_FIGHT_TICKS * 1_000 / ticksPerSecond, 1_000);
+  const after = encounterReceipts(fixture.data);
+  assert.equal(after.filter((receipt) => receipt.policyRevision === admitted).length, 1, "no second receipt under the admitted revision");
+  for (const receipt of after.slice(1)) assert.equal(receipt.policyRevision, changed, "a later response names the revision then current");
+  for (const event of ["physicsTick", "time", "entityGone"]) assert.equal(added(event), 0, event);
 });
 

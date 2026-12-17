@@ -17,6 +17,21 @@ import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { trackArrowFlights } from "../../perception/combat/arrow-flight.js";
 import { confirmShieldBlock, observeProjectileDefence } from "../../weapons/shield-facing.js";
 import { listenersAddedSince } from "../../../test-support/fake-bot/index.js";
+import { guardHealthRefusal } from "../../policy/combat/health.js";
+import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
+
+test("the guard follows guard_min_health when set", () => {
+  const policy = { ...DEFAULT_COMBAT_POLICY, critical_health: 8, guard_min_health: 4 };
+  assert.equal(guardHealthRefusal(5, policy), null);
+  assert.notEqual(guardHealthRefusal(3.9, policy), null);
+  assert.equal(guardHealthRefusal(4, policy), null);
+  assert.equal(guardHealthRefusal(1, { ...policy, guard_min_health: 0 }), null);
+  for (const critical_health of [8, 4]) {
+    const policy = { ...DEFAULT_COMBAT_POLICY, critical_health, guard_min_health: null };
+    assert.notEqual(guardHealthRefusal(critical_health - 0.1, policy), null);
+    assert.equal(guardHealthRefusal(critical_health, policy), null);
+  }
+});
 
 for (const rate of [20, 10]) for (const exit of ["clear", "abort", "death", "gone"])
 for (const stage of exit === "clear" ? ["guard"] : ["guard", "draw"])

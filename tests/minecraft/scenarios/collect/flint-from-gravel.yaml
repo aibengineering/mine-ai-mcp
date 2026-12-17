@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: flint-from-gravel
+tags: [regression]
+description: Gravel byproducts cannot satisfy a named flint request; an exhausted lottery must report its actual zero gain and full budget.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+
+geometry:
+  - fill: { block: stone, from: [-4, -61, -6], to: [14, -60, 7] }
+  - fill: { block: gravel, from: [2, -60, -4], to: [11, -59, 5] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: iron_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/flint-from-gravel.ts]
+
+params:
+  input: { block_name: gravel, drop: flint, count: 1, scaffold: false, max_distance: 16 }
+
+goal:
+  kind: all
+  # 6 trials per rate: longest still span 61 ticks (20 tps), 40 (10); twice 61 rounded to 20.
+  stillTicks: 140
+  # Longest whole trial 28.589 s across both rates; twice that span rounded to 60 s.
+  timeout: 60
+  goals:
+    - { kind: completion }

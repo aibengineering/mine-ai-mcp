@@ -30,6 +30,7 @@ client:
   command: bun
   args: ["../../src/client-host.ts", "./enderman-reconsideration.ts"]
 params:
+  allow_below_margin: true
   mode: teleport_away
   primary: [120.5, 100, 0.5]
   alternative: [126.5, 100, 6.5]

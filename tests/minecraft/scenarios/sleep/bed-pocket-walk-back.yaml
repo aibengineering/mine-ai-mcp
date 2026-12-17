@@ -1,0 +1,42 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-pocket-walk-back
+tags: [regression, exclusive]
+description: >-
+  An own pocket bed 6 blocks off at night, with no bed carried: the sleep walks back to it and either fails as
+  unreachable, or sleeps to the morning and takes the bed back. The real server takes the bed use through the pocket
+  wall and wakes the sleeper inside the pocket, so the take-back succeeds.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sleep-walk-back.ts]
+reset: []
+setup:
+  - fill -6 -62 -6 6 -62 6 stone
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -7 -61 -7 7 -60 -7 stone
+  - fill -7 -61 7 7 -60 7 stone
+  - fill -7 -61 -7 -7 -60 7 stone
+  - fill 7 -61 -7 7 -60 7 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - fill 0 -61 -1 4 -58 1 stone
+  - fill 1 -60 0 3 -59 0 air
+  - difficulty peaceful
+  - gamerule playersSleepingPercentage 101
+  - gamerule doDaylightCycle true
+  - time set 6000
+players:
+  - name: Actor
+    pos: [1.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+params:
+  moveBy: [-5, 0, 0]
+goal:
+  kind: all
+  # goal.timeout counts game seconds (20 server ticks each, trial/run.ts), not wall time: a hang bound of 2400 ticks, about 2 x a measured run (still span's end at tick 1135-1181; 55 s at 20 tps, 110 s at 10).
+  timeout: 120
+  # The night in bed is one still span: longest 1028, 1028, 1027 ticks over 3 runs at 20 tps and 1045, 1047, 1028 at 10 tps (the tick10 copy with `tick rate 10` in setup). 2 x 1047 = 2094, rounded up to 2100 (covers both rates).
+  stillTicks: 2100
+  goals:
+    - { kind: completion, who: Actor }

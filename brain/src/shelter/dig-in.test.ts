@@ -281,20 +281,114 @@ test("a bot already in the middle of its cell that is not seen landing: no look,
   assert.match(detailOf(result), /could not drop into the hole at 0 63 0 \(feet at 0 64 0\)/u);
 });
 
-test("the fall of the third dig is not seen (lag): no roof, the bot waits for the day in the open hole, done", async () => {
-  const { runtime, context, moveTo, dayIn, calls } = rig();
-  runtime.succeedEffects.raw_action = (input) => {
-    if (input.operation !== "dig") return;
-    // Only the third dig's fall is late: the feet stay one cell up (the client shows the fall late, `LANDING_MS`).
-    moveTo(0.5, Number(input.y) === 61 ? 62 : Number(input.y), 0.5);
-    if (Number(input.y) === 61) dayIn(150);
-  };
-  const result = await digShelterFlow(context);
-  assert.equal(result.status, "done", detailOf(result));
-  assert.deepEqual(calls("place"), []);
-  assert.deepEqual([calls("look").length, calls("control").length], [0, 0], "no step-in below the first cell");
-  assert.match(detailOf(result), /in an open hole \(the roof was not placed\)/u);
-});
+/** The live wait slice (`waitSliceMs`, 15 s) and the night's end on the mocked clock of the cases below. */
+const SLICE_MS = 15_000;
+const DAY_AT_MS = 150_000;
+const STILL_AIR = "[RAW_ACTION_FAILED] Server processed placement, but block at 0 63 0 is still air";
+const FLOOR_WALK = { x: 0, y: 61, z: 0, range: 0 };
+const CLIMB_WALK = { x: 0, y: 64, z: 0, range: 1 };
+
+interface RetryRow {
+  readonly name: string;
+  /** How the first roof try is lost: a late fall (the feet stay one cell up) or none (the place is refused, see `refusesFirst`). */
+  readonly fault?: (r: ReturnType<typeof rig>) => void;
+  readonly refusesFirst: boolean;
+  /** Roof tries made before the slice's last millisecond (the first try of a refused place is one of them). */
+  readonly placesBeforeSlice: number;
+  /** The retry walks to the shaft floor first. */
+  readonly floorWalk: boolean;
+}
+
+// One wait slice after the dig, the roof is tried once more, from the floor: the pins read the tries on both sides of the slice's end.
+const retryRows: readonly RetryRow[] = [
+  {
+    name: "the third dig's fall is not seen (lag): the roof is tried once, a slice later, after the walk to the floor",
+    fault: (r) => {
+      // Only the third dig's fall is late: the feet stay one cell up. The late client fall is assumed, not measured (unverified).
+      r.runtime.succeedEffects.raw_action = (input) => {
+        if (input.operation === "dig") r.moveTo(0.5, Number(input.y) === 61 ? 62 : Number(input.y), 0.5);
+      };
+    },
+    refusesFirst: false,
+    placesBeforeSlice: 0,
+    floorWalk: true,
+  },
+  {
+    name: "a roof place answered still air: tried once more a slice later, from the floor, with no walk",
+    refusesFirst: true,
+    placesBeforeSlice: 1,
+    floorWalk: false,
+  },
+];
+
+for (const row of retryRows) {
+  test(row.name, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const r = rig({ timings: { landingMs: 0, waitSliceMs: SLICE_MS }, dayCame: async () => clock.now() >= DAY_AT_MS });
+    row.fault?.(r);
+    let places = 0;
+    intercept(r, (tool, input) => {
+      if (tool !== "raw_action" || input.operation !== "place") return null;
+      places += 1;
+      return row.refusesFirst && places === 1 ? failed(STILL_AIR) : null;
+    });
+    let hole: ShelterHole | null = null;
+    const flow = digShelterFlow({ ...r.context, onHole: (made) => { hole = made; } });
+    await clock.advance(SLICE_MS - 1);
+    assert.equal(places, row.placesBeforeSlice, "no roof try before the slice ends");
+    await clock.advance(1);
+    assert.equal(places, row.placesBeforeSlice + 1, "the roof is tried at the slice's end");
+    const result = await clock.settle(flow, DAY_AT_MS + 60_000, 1_000);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.equal(places, row.placesBeforeSlice + 1, "one retry, then the night ends");
+    if (row.floorWalk) assert.deepEqual(r.walks()[0], FLOOR_WALK, "the walk to the floor comes with the retry");
+    else assert.deepEqual(r.walks(), [CLIMB_WALK], "from the floor: only the climb");
+    assert.match(detailOf(result), /in a hole roofed with dirt at 0 61 0 for 3 min/u, "the minutes are the slice and the rest of the wait");
+    assert.deepEqual(hole, { x: 0, y: 64, z: 0, depth: 3, roofed: true });
+  });
+}
+
+/** What comes during the wait slice after a refused roof: the day, a stop or a push out of the hole. */
+const exitRows = [
+  { name: "the day comes during the wait slice: no second roof try, climbs out open", dayAt: 10_000, during: "none" },
+  { name: "a stop during the wait slice ends the shelter, and the next order walks on", dayAt: DAY_AT_MS, during: "stop" },
+  { name: "a push out of the hole during the wait slice is one resume, not a roof try where she was pushed", dayAt: DAY_AT_MS, during: "push" },
+] as const;
+
+for (const exit of exitRows) {
+  test(exit.name, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const r = rig({ timings: { landingMs: 0, waitSliceMs: SLICE_MS }, dayCame: async () => clock.now() >= exit.dayAt });
+    let places = 0;
+    intercept(r, (tool, input) => {
+      if (tool !== "raw_action" || input.operation !== "place") return null;
+      places += 1;
+      return failed(STILL_AIR);
+    });
+    const flow = digShelterFlow(r.context);
+    if (exit.during !== "none") await clock.advance(5_000);
+    if (exit.during === "stop") r.controller.abort();
+    if (exit.during === "push") r.moveTo(1.5, 61, 0.5);
+    const result = await clock.settle(flow, DAY_AT_MS + 60_000, 1_000);
+    if (exit.during === "stop") {
+      assert.equal(result.status, "stopped");
+      assert.equal(places, 1, "no roof try after the stop");
+      const next = await r.context.body.act("navigate", { x: 0, y: 64, z: 0, range: 1 }, "the next order leaves the hole");
+      assert.equal(next.status, "succeeded");
+      return;
+    }
+    assert.equal(result.status, "done", detailOf(result));
+    if (exit.during === "none") {
+      assert.equal(places, 1, "no second roof try after the day");
+      assert.deepEqual(r.walks(), [CLIMB_WALK], "only the climb");
+      assert.match(detailOf(result), /in an open hole \(the roof was not placed\)/u);
+      return;
+    }
+    assert.match(detailOf(result), /resumes: 1 \(left the hole at 1 61 0\)/u, "the push is counted as one resume");
+  });
+}
 
 /** A region of another owner over the bot's own column, so every spot is a walk away. */
 const OWN_COLUMN_PROTECTED: ProtectedArea = { regionId: 1, label: "house", owner: "Ayla", min: { x: 0, y: 55, z: 0 }, max: { x: 0, y: 70, z: 0 } };
@@ -424,10 +518,18 @@ test("a busy walk to the first spot until the deadline ends without another cand
   assert.equal(r.calls("dig").length, 0);
 });
 
-test("minutes expire at night even if dawn never comes", async () => {
+test("night shelter ignores nine scaled minutes and stays inside until dawn", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
   const r = rig({ timings: { minuteMs: 10 } });
-  const result = await digShelterFlow(r.context, { minutes: 2 });
+  let finished = false;
+  const running = digShelterFlow(r.context, { minutes: 9 }).then((result) => { finished = true; return result; });
+  await clock.advance(90);
+  assert.equal(finished, false, "nine minutes cannot end a night shelter");
+  assert.equal(r.runtime.snapshot.position.y, 61);
+  r.dayIn(0);
+  const result = await clock.settle(running, 10);
   assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /minutes ignored.*waits for day/u);
   assert.equal(r.runtime.snapshot.position.y, 64);
 });
 
@@ -661,15 +763,20 @@ test("death during the wait: search and dig at the distant respawn", async () =>
 });
 
 test("a roof the server refuses leaves the hole open and says so", async () => {
-  const { runtime, context, dayIn } = rig();
-  const dug = runtime.succeedEffects.raw_action!;
-  runtime.succeedEffects.raw_action = (input) => {
-    dug(input);
-    if (input.operation === "dig" && Number(input.y) === 61) { runtime.failNext.raw_action = { error: "[PLACE_FAILED] no face" }; dayIn(20); }
-  };
-  const result = await digShelterFlow(context);
-  assert.equal(result.status, "done");
-  assert.match(detailOf(result), /open hole \(the roof was not placed\)/u);
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const r = rig({ timings: { waitSliceMs: SLICE_MS }, dayCame: async () => clock.now() >= DAY_AT_MS });
+  // Every place is refused: the retry a slice later (`waitThenRoof`) is refused too, so the hole stays open and says so.
+  let places = 0;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "place") return null;
+    places += 1;
+    return failed(STILL_AIR);
+  });
+  const result = await clock.settle(digShelterFlow(r.context), DAY_AT_MS + 60_000, 1_000);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(places, 2, "one try, one retry a slice later, then no more");
+  assert.match(detailOf(result), /open hole \(the roof was not placed\) at 0 61 0 for 3 min/u);
 });
 
 test("a stop ends the long shelter wait and permits the next order", async () => {

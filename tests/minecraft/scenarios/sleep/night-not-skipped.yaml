@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-night-not-skipped
+tags: [regression, exclusive]
+description: A night the server does not skip, as with too few sleepers. Sleep answers only after dawn, with the player out of bed.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sleep-until-morning.ts]
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 1 -60 0 red_bed[facing=east,occupied=false,part=foot]
+  - setblock 2 -60 0 red_bed[facing=east,occupied=false,part=head]
+  - difficulty peaceful
+  - gamerule playersSleepingPercentage 101
+  - gamerule doDaylightCycle true
+  - time set 22400
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # wall: a hang bound for the whole run only. The night is paced by server ticks (about 1060 ticks: 53 s at 20 tps, 106 s at 10).
+  timeout: 180
+  # The night in bed is one still span: longest 985 ticks at 20 tps (3 runs: 985, 985, 983) and 1024 at 10 tps (1001, 1024, 1005); 2 x 1024 = 2048, rounded up to 2060.
+  stillTicks: 2060
+  goals:
+    - { kind: completion, who: Actor }

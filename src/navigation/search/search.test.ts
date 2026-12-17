@@ -121,6 +121,94 @@ function searchOver(
   });
 }
 
+test("an unspent arrival survives a cheaper spent arrival and reconstructs its drop", () => {
+  const catalogue = stubCatalogue((state) => {
+    if (state.node.feet.x === 0) {
+      const base = graphMovement(state, 1, 0, 1);
+      return [
+        { ...base, state: { ...base.state, node: { ...base.state.node, hurtDrops: 1 } },
+          step: { ...base.step, id: "spent", hurtingDrop: { blocks: 6, damage: 3 } } },
+        { ...base, cost: 2, step: { ...base.step, id: "unspent", cost: { ...base.step.cost, total: 2 } } },
+      ];
+    }
+    if (state.node.feet.x !== 1 || state.node.hurtDrops === 1) return [];
+    const base = graphMovement(state, 2, 0, 1);
+    return [{ ...base, state: { ...base.state, node: { ...base.state.node, hurtDrops: 1 } },
+      step: { ...base.step, id: "landing", hurtingDrop: { blocks: 6, damage: 3 } } }];
+  });
+  const result = expect(searchOver(goalOf("unspent", () => 0, (node) => node.feet.x === 2), catalogue).advance(), "complete");
+  assert.deepEqual(result.plan.steps.map((step) => step.id), ["unspent", "landing"]);
+  assert.equal(result.plan.endNode.hurtDrops, 1);
+  assert.deepEqual(result.plan.steps[1]?.hurtingDrop, { blocks: 6, damage: 3 });
+});
+
+test("a route ends at its first hurting landing even when search continues", () => {
+  const catalogue = stubCatalogue((state) => {
+    const x = state.node.feet.x;
+    if (x >= 2) return [];
+    const base = graphMovement(state, x + 1, 0, 1);
+    return [{ ...base, state: { ...base.state, node: { ...base.state.node, hurtDrops: 1 } },
+      step: { ...base.step, hurtingDrop: { blocks: 6, damage: 3 } } }];
+  });
+  const { plan } = expect(searchOver(goalOf("two-drops", () => 0, (node) => node.feet.x === 2), catalogue).advance(), "segment_ready");
+  assert.equal(plan.steps.length, 1);
+  assert.equal(plan.end.x, 1);
+  assert.equal(plan.totalCost, 1);
+  assert.equal(plan.complete, false);
+});
+
+test("real stacked perches return the first landing and replan the second", () => {
+  const world = new MemoryWorld();
+  for (let x = -1; x <= 3; x++) for (let z = -1; z <= 1; z++) {
+    for (let y = 0; y <= 16; y++) world.load({ x, y, z }, { stateId: 0 });
+    world.load({ x, y: x <= 0 ? 12 : x === 1 ? 6 : 0, z }, { stateId: 1 });
+  }
+  const search = (start: { x: number; y: number; z: number }, budget: number) => new IncrementalSearch({
+    id: "stacked-real", start: planningStart(start), now: () => 0,
+    goal: goalOf("bottom", (n) => Math.abs(n.feet.x - 2) + Math.abs(n.feet.y - 1),
+      (n) => n.feet.x === 2 && n.feet.y === 1 && n.feet.z === 0),
+    context: { world, player: WELL_FED, catalogue: createMovementCatalogue(), policy: createMovementPolicy({
+      allowDigging: false, allowPlacing: false, allowParkour: false,
+      hurtingDrop: { budget, rule: { safe: 3, multiplier: 1 } },
+    }) },
+  }).advance({ maximumExpansions: 10000, maximumMilliseconds: Infinity });
+  const first = expect(search({ x: 0, y: 13, z: 0 }, 12), "segment_ready").plan;
+  assert.deepEqual(first.end, { x: 1, y: 7, z: 0 });
+  assert.equal(first.endNode.hurtDrops, 1);
+  assert.deepEqual(first.steps.map((step) => step.hurtingDrop), [{ blocks: 6, damage: 3 }]);
+  assert.equal(first.totalCost, first.steps[0]!.cost.total);
+  assert.ok(first.dependencies.has(blockKey({ x: 1, y: 6, z: 0 })));
+  assert.equal(first.complete, false);
+  const second = expect(search(first.end, 9), "complete").plan;
+  assert.deepEqual(second.end, { x: 2, y: 1, z: 0 });
+  assert.deepEqual(second.steps.map((step) => step.hurtingDrop), [{ blocks: 6, damage: 3 }]);
+});
+
+test("search retains the least damaging refusal and the first equal tie", () => {
+  const drop = (blocks: number, x: number) => ({ blocks, damage: blocks - 3, landing: { x, y: 1, z: 0 }, into: "ground" as const });
+  let generation = 0;
+  const catalogue: MovementCatalogue = { generate: (state, context) => {
+    generation += 1;
+    context.refusedDrop?.(drop(generation > 1 ? 4 : 37, 1));
+    context.refusedDrop?.(drop(6, 2));
+    context.refusedDrop?.(drop(6, 3));
+    return movementList(state.node.feet.x === 0 ? [graphMovement(state, 1, 0, 1)] : []);
+  } };
+  const result = searchOver(goalOf("refusals", () => 0, (node) => node.feet.x === 1), catalogue).advance();
+  assert.equal(result.kind, "complete");
+  assert.deepEqual(result.evidence.refusedDrop, drop(6, 2));
+});
+
+test("search preserves hurt state when its node store grows", () => {
+  const catalogue = stubCatalogue((state) => state.node.feet.x === 0
+    ? Array.from({ length: 1_100 }, (_, index) => {
+      const base = graphMovement(state, index + 1, 0, index + 1);
+      return { ...base, state: { ...base.state, node: { ...base.state.node, hurtDrops: 1 as const } } };
+    }) : []);
+  const { plan } = expect(searchOver(goalOf("grow", () => 0, (node) => node.feet.x === 1_100), catalogue).advance(), "complete");
+  assert.equal(plan.endNode.hurtDrops, 1);
+});
+
 test("finish receives an observed pose only for its actual root ancestry, including an edited root", () => {
   for (const observed of [true, false]) for (const edited of [true, false]) {
     const pose = { ...observation(), position: { x: 0.85, y: 63, z: 0.5 } };

@@ -3,6 +3,8 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 import { toolSnapshotSchema } from "../../world/tool-tiers.js";
+import { sightingPlaceSchema } from "../../world/mob-sightings.js";
+import { deathPlaceSchema, hostileGroupSchema } from "../../bot-data/event-log.js";
 
 export const VIEW_STATUS = "view_status" as const;
 
@@ -11,6 +13,7 @@ export const VIEW_STATUS_DESCRIPTION =
   "the ticks until that changes, and whether the bot is asleep or it is raining; exact position, dimension, footing, " +
   "and compass heading; every carried stack with its slot, the free slot count, the held item, and worn equipment; " +
   "each carried food with the hunger points and saturation one restores; " +
+  "the next carried block tool upgrade and its ingredients; " +
   "the armour points, the armour worn per slot and carried unworn, the light at the feet with the open sky above, the fight reflex's gear, and the respawn point; " +
   "remaining item durability, best carried tool and armour (item, rank in its family, durability), bucket kinds, observed air supply in ticks, burning and lava contact, and current physical ownership/action; " +
   "which movements the inventory unlocks: no carried water bucket caps every route at a three-block fall and disarms the emergency fall save, and pillaring and bridging need a carried scaffold block; " +
@@ -148,13 +151,28 @@ export const liveSituationSchema = z.strictObject({
   observedAt: z.string(),
   dimension: z.string(),
   gameMode: z.string(),
+  inCave: z.boolean().nullable().describe("Current cave classification at the floored feet; null when unloaded cells or the 512-read budget prevent an answer."),
   difficulty: z.string().describe("Server difficulty: peaceful (hostile mobs never spawn), easy, normal or hard; unknown before the server said."),
   lastDeath: z.strictObject({
     dimension: z.string(),
     position: positionSchema,
     observedAt: z.string(),
     cause: z.string().nullable(),
+    worldTicksAgo: z.number().int().nonnegative().nullable().optional(),
+    carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
+    pileChecked: z.boolean().optional(),
+    place: deathPlaceSchema.optional().describe("Where the bot died: cave or open sky, the surface's y and the hostile mobs within 16 blocks then."),
+    hostilesNow: z.array(hostileGroupSchema).nullable().optional()
+      .describe("The hostile mobs the game shows within 16 blocks of this death's place now; null when the place is not loaded."),
   }).nullable(),
+  recentDeaths: z.array(z.strictObject({
+    dimension: z.string(), position: positionSchema, observedAt: z.string(), cause: z.string().nullable(),
+    worldTicksAgo: z.number().int().nonnegative().nullable(),
+    carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
+    pileChecked: z.boolean().optional(),
+    place: deathPlaceSchema.optional(),
+    hostilesNow: z.array(hostileGroupSchema).nullable().optional(),
+  })).optional(),
   vitals: z.strictObject({
     health: z.number(),
     food: z.number(),
@@ -172,9 +190,34 @@ export const liveSituationSchema = z.strictObject({
   armourWorn: z
     .array(z.strictObject({ slot: z.enum(["head", "torso", "legs", "feet"]), item: z.string().nullable() }))
     .describe("The four armour slots as worn, an empty one with item null."),
+  gearBetter: z
+    .array(
+      z.strictObject({
+        slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]),
+        item: z.string(),
+        sourceSlot: z.number().int().nullable().describe("The window slot the item sits in; null when the source reports none."),
+      }),
+    )
+    .describe("Carried gear better than what the slot holds now (gear-rank: melee by damage per second, armour by armour then toughness, the rest by family rank); [] when the bot wears and holds its best."),
+  gearCraftable: z.array(z.strictObject({ slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean() }))
+    .describe("The best improvement per slot craftable from what is carried; table is true when a crafting table is needed and none is carried. Each slot is planned independently."),
+  toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int(), ready: z.boolean(), table: z.boolean(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })) }).nullable().optional()
+    .describe("A carried block tool's next recipe tier and its ingredients, prioritised by lag and harvest gain; null when none has a next tier."),
   armourCarried: z
     .array(z.strictObject({ item: z.string(), count: z.number().int().positive(), slot: z.enum(["head", "torso", "legs", "feet"]) }))
     .describe("Armour pieces in the main inventory and hotbar (not worn), summed per item, each with the slot it is for."),
+  armourNext: z
+    .array(
+      z.strictObject({
+        slot: z.enum(["head", "torso", "legs", "feet"]),
+        item: z.string(),
+        table: z.boolean(),
+        missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })),
+        smelt: z.array(z.strictObject({ item: z.string(), count: z.number().int() })),
+      }),
+    )
+    .optional()
+    .describe("Only when no armour is worn at all: the first armour piece an empty slot could make, offered also when a piece is ready; missing is what its own recipe step's ingredients still lack after the carried furnace inputs in smelt (empty when the piece is ready, or ready once smelt is smelted); fewest units short, among pieces with none short the best, a tie among short ones to the lower tier; whether a table is needed."),
   light: z
     .strictObject({
       sky: z.number().int().nullable().describe("Sky light at the feet cell (15 under open sky by day); null where the client holds no light data."),
@@ -189,12 +232,19 @@ export const liveSituationSchema = z.strictObject({
       arrows: z.number().int().nonnegative().describe("Arrows carried, the off-hand included."),
       shield: z.string().nullable(),
       exposure: z.number().min(0.15).max(1).describe("Gear exposure 0.15..1 (1 = no gear): the share of a fight's risk the gear leaves, src/world/gear-exposure.ts."),
+      rangedItems: z.strictObject({ bow: z.string().nullable(), arrow: z.string().nullable() }).describe("First registry items craftable without consuming their own family; null when none exists."),
     })
     .describe("What the fight reflex has to work with."),
   respawn: z
     .strictObject({ kind: z.enum(["bed", "last_wake", "world_spawn"]), position: positionSchema, distance: z.number().nonnegative().nullable() })
     .nullable()
     .describe("A bed slept in this session, else where it last woke after a death, else the world spawn; distance null in another dimension."),
+  bedItem: z.string().nullable().describe("First registry bed craftable without consuming a bed; null when none exists."),
+  chestItem: z.string().nullable().describe("First registry chest craftable without consuming a chest; null when none exists."),
+  sightings: z
+    .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
+    .optional()
+    .describe("Mob species with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
   mobility: z
     .strictObject({
       maximumDrop: z
@@ -270,6 +320,10 @@ export const liveSituationSchema = z.strictObject({
       .describe("Minutes until the Overworld phase changes; null outside the Overworld."),
     sleeping: z.boolean(),
     raining: z.boolean(),
+    takingBackBed: z
+      .boolean()
+      .optional()
+      .describe("True only while the bot's own bed take-back runs (walking back to its bed, breaking it and picking it up); absent otherwise."),
   }),
   vehicle: z
     .strictObject({ name: z.string().min(1), id: z.number().int() })
@@ -297,8 +351,26 @@ export const liveSituationSchema = z.strictObject({
         count: z.number().int().positive(),
         points: z.number().nonnegative().describe("Hunger points one restores."),
         saturation: z.number().nonnegative().describe("Saturation one restores."),
+        cooksInto: z
+          .strictObject({
+            name: z.string(),
+            points: z.number().nonnegative().describe("Hunger points one cooked item restores."),
+          })
+          .nullable()
+          .describe("The cooked form smelting gives, with its hunger points; null for food that is not worth cooking."),
       }),
     ),
+    rawFood: z.strictObject({
+      allow: z
+        .enum(["emergency_only", "always", "never"])
+        .describe("When automatic eating may spend uncooked food: emergency_only keeps it for cooking until a floor below is crossed."),
+      hungerAtMost: z.number().nonnegative().describe("Under emergency_only, uncooked food may be eaten at or below this hunger."),
+      healthBelow: z
+        .number()
+        .nonnegative()
+        .describe("Under emergency_only, uncooked food may also be eaten below this health while hunger is under the regeneration bar."),
+      regenerationHunger: z.number().nonnegative().describe("The hunger at which natural regeneration starts (game rule)."),
+    }).describe("The raw-food rule of the survival policy in force."),
   }),
   tools: toolSnapshotSchema,
   item_families: itemFamiliesSourceSchema.describe("Where the stacks' families come from; a stack's families are those of this source."),

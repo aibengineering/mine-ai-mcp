@@ -2,14 +2,13 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
+import { BOLDNESS } from "../../src/world/risk-score.ts";
+import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
+export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 
 /** How an agent relates to players by default (ADR-005: later a per-relation value, one global stance for now). */
 export const STANCES = ["companion", "neutral", "rival"] as const;
 export type Stance = (typeof STANCES)[number];
-
-/** how much risk the character takes, low to high; shown to the model as a fact in a situation event (spec 2026-11-15-p4-18 D7), never turned into a sentence. */
-export const BOLDNESS = ["cautious", "steady", "bold"] as const;
-export type Boldness = (typeof BOLDNESS)[number];
 
 /** How a character feels about activities, strongest liking first (ADR-015). */
 export const FEELINGS = ["loves", "likes", "dislikes", "hates"] as const;
@@ -26,7 +25,7 @@ export const preferencesSchema = z.strictObject({
   dislikes: z.enum(ACTIVITIES),
   hates: z.enum(ACTIVITIES),
 }).refine((preferences) => new Set(FEELINGS.map((feeling) => preferences[feeling])).size === FEELINGS.length, "loves, likes, dislikes and hates name four different activities")
-  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling is nobody's love or hate: name another activity");
+  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling and sheltering are nobody's love or hate: name another activity");
 
 export type Preferences = z.infer<typeof preferencesSchema>;
 
@@ -41,6 +40,29 @@ export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
 
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
+
+/** A combat stance's field value, as the runtime's combat policy writes it (spec 2026-11-08-p4-06d-combat-stance, D1). */
+const stanceValue = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.strictObject({ dig: z.boolean().optional(), place: z.boolean().optional() }),
+]);
+
+/** A persona's own stance: at most 20 fields, and engage_min_health must not exceed recover_to_health when both are named. */
+const ownCombatStance = z.record(z.string(), stanceValue)
+  .refine((combat) => Object.keys(combat).length <= 20, "a stance sets at most 20 fields")
+  .refine((combat) => {
+    const engage = combat.engage_min_health;
+    const recover = combat.recover_to_health;
+    return typeof engage !== "number" || typeof recover !== "number" || recover >= engage;
+  }, "recover_to_health must not be below engage_min_health");
+
+/** The persona's own stances by name: 6 at most, and no two equal after normalisation (`defend_run`, `defendrun`). */
+const ownCombatStances = z.record(z.string().regex(/^[a-z][a-z0-9_]{1,23}$/u, "a stance name: lower case, 2-24 characters, starts with a letter"), ownCombatStance)
+  .refine((stances) => Object.keys(stances).length <= 6, "a persona has at most 6 own stances")
+  .refine((stances) => new Set(Object.keys(stances).map(normaliseStanceName)).size === Object.keys(stances).length, "two own stances are equal after normalisation");
+
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
 const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
 
@@ -49,6 +71,7 @@ const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).defaul
  * that is the account the character speaks and acts through.
  */
 export const personaSchema = z.strictObject({
+  foodReserve: z.number().int().min(0).max(64).optional(),
   id: z.string().regex(/^[a-z0-9-]+$/u, "kebab-case id"),
   username: z.string().regex(/^[A-Za-z0-9_]{3,16}$/u, "a valid Minecraft username"),
   displayName: z.string().trim().min(1).max(32),
@@ -60,6 +83,8 @@ export const personaSchema = z.strictObject({
   /** What it prefers and avoids doing; none: it feels the same about everything. */
   preferences: preferencesSchema.optional(),
   style: z.string().trim().min(1).max(40).optional(),
+  /** Its own combat stances (spec D1); the built-ins are always there. A stance of a built-in name replaces it. */
+  combatStances: ownCombatStances.optional(),
   /** Players this character takes orders and questions from; empty = everyone (mindcraft's `only_chat_with`). */
   listensTo: z.array(z.string().min(1).max(16)).default([]),
   /**
@@ -73,6 +98,8 @@ export const personaSchema = z.strictObject({
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
+    /** The combat stance it starts with: a built-in or one of its own, by name (normalised names match too). */
+    combatStance: z.string().default("balanced"),
     signLineChars: z.number().int().min(5).max(45).default(15),
     /** Model calls per minute for its own goal; orders and chat are never held back. */
     goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
@@ -220,10 +247,19 @@ export const personaSchema = z.strictObject({
         hurtDebounceSeconds: z.number().min(1).max(600).default(60),
       }).prefault({}),
     }).prefault({}),
+    /**
+     * Lighting its home (plan 2026-12-11-l6-light-at-home). The owner asked for torches; `block` is the one choice the
+     * plan needs: the block `light_zone` places when the step names none, and the block the caring hint offers to craft.
+     * No spacing key: the owner will parameterise the spacing later (O2, 2026-12-11), so the strict object refuses one.
+     */
+    light: z.strictObject({ block: z.string().min(1).default("torch") }).prefault({}),
   }).prefault({}),
   /** Per-tier model ids for this character; missing tiers use the `MINE_AI_LLM_<TIER>_MODEL` defaults. */
   models: z.strictObject({ chat: modelId.optional(), action: modelId.optional(), planner: modelId.optional() }).default({}),
-});
+}).refine(
+  (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
+  "settings.combatStance names no built-in or own stance",
+);
 
 export type Persona = z.infer<typeof personaSchema>;
 

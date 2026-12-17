@@ -112,6 +112,16 @@ test("the trimmed minecraft-data also gives the newest registry the brain reads 
   assert.ok(entities > 50 && items > 1000 && recipes > 500, run.stdout + run.stderr);
 });
 
+// Stuck a3 Task 9: the shipped 1.21.4 protocol file carries the patched attribute mapper (32 ids, the server's registry), not the 22 of 1.21.1.
+test("the trimmed minecraft-data's 1.21.4 attribute mapper has the server's 32 attributes (the shipped app carries the fix)", () => {
+  const protocol = JSON.parse(readFileSync(join(appDir, "node_modules/minecraft-data/minecraft-data/data/pc/1.21.4/protocol.json"), "utf8")) as {
+    play: { toClient: { types: { packet_entity_update_attributes: [string, Array<{ name: string; type: [string, { type: [string, Array<{ name: string; type: [string, { mappings: Record<string, string> }] }>] }] }>] } } };
+  };
+  const properties = protocol.play.toClient.types.packet_entity_update_attributes[1].find((field) => field.name === "properties");
+  const key = properties?.type[1].type[1].find((field) => field.name === "key");
+  assert.equal(Object.keys(key?.type[1].mappings ?? {}).length, 32, "the 1.21.4 attribute key mapper has 32 entries");
+});
+
 test("the trimmed minecraft-data holds only the touched files: no old Minecraft version's folder", () => {
   const data = appFiles().filter((file) => file.startsWith("node_modules/minecraft-data/"));
   assert.ok(data.includes(`node_modules/minecraft-data/minecraft-data/data/pc/${MINECRAFT_VERSION}/blocks.json`));

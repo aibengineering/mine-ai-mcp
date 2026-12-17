@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 import { monotonicNow } from "../../utils/index.js";
 import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
+import { createTurnYield } from "../../utils/turn-yield.js";
 import { fireContactCells } from "../perception/body.js";
 import { extinguishFireAt } from "../positioning/fire-clearance.js";
 import { CombatItemUse } from "../weapons/item-use.js";
@@ -9,6 +10,8 @@ import {
   blockedCellsText,
   holdShelterGuard,
   type HideOptions,
+  type HideProgress,
+  type PlacementRefusal,
   repelShelterIntruder,
   type ShelterBuild,
   shelterBlocks,
@@ -20,7 +23,7 @@ import { constructShelterPass, type MarginPass, sealMarginCells } from "./shelte
 import { describeShelterRefusal, type ShelterRefusal } from "./shelter-refusal.js";
 
 export { enclosedInPlace } from "./shelter-cells.js";
-export type { HideOptions } from "./shelter-build.js";
+export { noHideProgress, type HideOptions, type HideProgress } from "./shelter-build.js";
 export { HIDE_DEPTH, WALL_IN_BLOCKS } from "./shelter-construction.js";
 
 interface HideEvidence {
@@ -39,6 +42,10 @@ interface HideEvidence {
   readonly ate: string | null;
   /** Swings at authorized threats occupying the body or shelter shell. */
   readonly swings: number;
+  /** Footing recoveries inside this hide; absent in legacy receipts. */
+  readonly knocks?: number;
+  /** The first placement the server refused, even when a retry closed the shell; absent when no placement failed. Not the terminal `refusal`. */
+  readonly firstPlacementRefusal?: PlacementRefusal;
   readonly healthAfter: number;
   readonly hungerAfter: number;
 }
@@ -68,8 +75,14 @@ function startShelterBuild(bot: Bot, options: HideOptions): ShelterBuild {
     refusal: null,
     pass: 0,
     blockedCells: new Map(),
+    knocks: 0,
   };
   return build;
+}
+
+/** The counts of the build as it stands, the part of the result a fatal hide still has (`HideOptions.progress`). */
+function buildProgress(build: ShelterBuild): HideProgress {
+  return { started: true, dug: build.dug, walled: build.walled, capped: build.capped, swings: build.swings, knocks: build.knocks ?? 0 };
 }
 
 /** The margin pass of a hide that ended before the shell stood: nothing was sealed. */
@@ -90,10 +103,22 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
     margin,
     ate: build.ate,
     swings: build.swings,
+    knocks: build.knocks ?? 0,
+    ...(build.firstPlacementRefusal && { firstPlacementRefusal: build.firstPlacementRefusal }),
     healthAfter: bot.health,
     hungerAfter: bot.food,
     ...conclusion,
   };
+}
+
+/**
+ * The result of a hide the bot died in, written by the caller that never got one: the build's counts from `progress`, no
+ * recovery (a death is not one), no margin. `health` and `hunger` are the body's at the death.
+ */
+export function diedHideResult(progress: HideProgress, health: number, hunger: number): HideResult {
+  const { dug, walled, capped, swings, knocks } = progress;
+  return { kind: "failed", error: "The bot died during the hide", recovery: null, dug, walled, capped, swings, knocks,
+    enclosed: false, margin: noMargin(), ate: null, healthAfter: health, hungerAfter: hunger };
 }
 
 /**
@@ -120,6 +145,7 @@ async function recoverInShelter(build: ShelterBuild): Promise<HideConclusion> {
     policy: () => ({ combat: threatContext.policy, food: threatContext.food }),
     isProtected: () => enclosedInPlace(bot, options.blockNames) && shelterHazard(build) === null,
     holdWhile: options.holdWhile,
+    protective: options.protective,
     // The shelter is closed around the bot, so a fire in its cell is dug out here (the sealed-refuge rule of `fire.ts`).
     extinguish: (cell) => extinguishFireAt(bot, cell, options.signal, true),
     defendIntruder: async () => {
@@ -168,11 +194,14 @@ async function recoverInShelter(build: ShelterBuild): Promise<HideConclusion> {
 export async function hideInPlace(bot: Bot, options: HideOptions): Promise<HideResult> {
   const build = startShelterBuild(bot, options);
   using _releaseGuard = { [Symbol.dispose]: () => build.itemUse.lowerShield() };
+  using _progress = { [Symbol.dispose]: () => { if (options.progress) Object.assign(options.progress, buildProgress(build)); } };
   bot.clearControlStates();
   bot.deactivateItem();
   const inLiquid = shelterLiquidFailure(bot);
   if (inLiquid) return concludeHide(build, { ...inLiquid, refusal: describeShelterRefusal(build, "liquid") });
+  const turn = createTurnYield("hide hideInPlace", options.threatContext.turnYield);
   while (!build.enclosed) {
+    await turn();
     const pass = await constructShelterPass(build);
     if (pass === "again") continue;
     if (pass === "built") break;

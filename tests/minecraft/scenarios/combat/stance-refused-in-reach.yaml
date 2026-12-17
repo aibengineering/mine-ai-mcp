@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: stance-refused-in-reach
+tags: [regression, reliability]
+description: A target in reach must not reopen a fight whose melee stance was refused over lava.
+world:
+  type: flat
+  time: midnight
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/stance-refused-in-reach.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -5 -61 -5 5 -55 5 air"
+setup:
+  - "difficulty normal"
+  - "fill -2 -61 -2 2 -61 2 lava"
+  - "setblock 0 -61 0 stone"
+  - "setblock 1 -62 0 stone"
+  - "setblock 1 -61 0 air"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: iron_sword, count: 1 }
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+  - "execute as @e[type=skeleton] run attribute @s minecraft:movement_speed base set 0"
+  - "effect give Actor minecraft:resistance 2 4 true"
+  - "effect give Actor minecraft:fire_resistance 2 0 true"
+params:
+  shooter: [1.5, -61, 0.5]
+goal:
+  kind: completion
+  who: Actor
+  # Final goal observation: at most 857 ticks after settlement; 90 game seconds exceeds the 1.5x conservative 1102-tick bound.
+  timeout: 90
+  # Passing maximum: 843 ticks at 10 tps (833 at 20 tps); 2 x 843 rounded up to 20.
+  stillTicks: 1700

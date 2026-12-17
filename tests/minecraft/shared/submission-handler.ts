@@ -1,5 +1,6 @@
 // One `submit` message: load its files, place each scenario, queue them, and stream the results back until the batch is done.
 import type { Scenario } from "mine-labs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BenchState, CanaryRun } from "./bench-canary.ts";
 import type { ScenarioServerConfig } from "./config.ts";
@@ -14,6 +15,16 @@ import type { SubmissionEntry, SubmissionEvent } from "./scheduler-types.ts";
 import { SUBMIT_CANARY, SUBMIT_FEATURES } from "./submit-args.ts";
 import { sourceRootOf } from "./source-root.ts";
 import { withTickRate } from "./tick-rate-variant.ts";
+
+/** Mine Labs exports no key; derive its trial-scoped opt-in at its entry check (T25ay-r, 2026-11-28). */
+function terminalEvidenceOptInKey(): string {
+  const source = readFileSync(new URL("./trial/terminal-evidence.ts", import.meta.resolve("mine-labs")), "utf8");
+  const key = /\.client\.env\.(MINE_AI_\w+)\s*!==\s*"1"/u.exec(source)?.[1];
+  if (!key) throw new Error("could not identify Mine Labs' terminal evidence opt-in key");
+  return key;
+}
+
+const terminalOptInKey = terminalEvidenceOptInKey();
 
 export interface SubmissionHandlerDeps {
   readonly bench?: BenchState;
@@ -129,6 +140,7 @@ export async function canaryEntry(deps: SubmissionHandlerDeps, path: string, env
   if (scenarios.length !== 1 || errors.length) return { error: errors.join("; ") || "expected one canary scenario" };
   await readDefaults(deps, scenarios);
   const scenario = withSubmitterEnv(scenarios[0]!.scenario, env);
+  delete scenario.client.env[terminalOptInKey];
   const entry = { name: scenarios[0]!.id, scenario, placement: placeScenario(scenario, deps.defaults.forVersion(scenario.minecraft.version)) };
   return deps.mirror ? (await startFromSnapshots({ ...deps, mirror: deps.mirror }, [entry], signal, holds))[0]! : entry;
 }

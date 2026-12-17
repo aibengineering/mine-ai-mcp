@@ -1,0 +1,44 @@
+template: ../../../templates/flat-single-action.yaml
+name: p426-shell-stone-pick-bare
+tags: [reliability]
+description: "P4-26 shell, stone floor, a wooden pickaxe and no blocks: stone drops cobblestone with the pickaxe, so the hide starts (the verdict); its end `hidden` is `shellEnd`, the measure of the displaced-body failure (a1 Task 1c) (needs the trace patch and p426-preflight)."
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/hurt-no-food.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -60 -64 80 -40 64 air"
+  - "fill -64 -64 -64 80 -61 64 stone"
+setup: [difficulty normal]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    health: 6
+    op: true
+    inventory: [{ item: wooden_pickaxe, count: 1 }]
+params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
+  mode: shell
+  expect: hide
+  hide_policy: when_exposed
+  inventory: [{ item: wooden_pickaxe, count: 1 }]
+  mobs: [{ type: skeleton, at: [-6.5, -60, 0.5] }]
+  observe_ticks: 600
+  target: [48, -60, 0]
+  next_target: [8, -60, 8]
+  # successor_ticks bounds the next navigate: 60-100 ticks at 10 tps (n 35), 100-220 at 20 tps (n 10; b2, b3).
+  successor_ticks: 680
+  # foreground_ticks bounds the foreground cancel and the body's release after threat cleanup: 0-20 ticks after the horizon (trace; b2, b3).
+  foreground_ticks: 1100
+goal:
+  kind: completion
+  who: Actor
+  timeout: 360
+  # Still period bound: the longest measured still span is 545 ticks (client.log `goal still spans`, 10 tps, top-level folders; b2, b3 534); two times it is 1090, next 20 above is 1100, below 1140: kept.
+  stillTicks: 1140

@@ -1,0 +1,56 @@
+template: ../../templates/flat-single-action.yaml
+
+name: perch-drop-refused-attributes
+tags: [regression]
+description: >-
+  A bot at full health on a lone log 21 blocks above grass, with nothing to build with, after the server sends its
+  max_health attribute (set to 24, then back to 20). The pinned escape must price the 21-block drop at about 18 health
+  from the max_health the server holds and refuse it; the next request is refused as pinned. Before the stuck a3 fix
+  the entry landed under safe_fall_distance and the drop was priced at about 1 health.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+
+reset:
+  - "fill -8 -60 -8 12 -30 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [12, -61, 8] }
+  - setblock: { block: oak_log, at: [0, -40, 0] }
+
+players:
+  - name: PerchBot
+    pos: [0.5, -39, 0.5] # standing on the log, 21 blocks above the grass top at -60.
+    op: true # the driver reads the body's health and position from the server, and sets its attributes.
+
+tick:
+  - "gamemode spectator @a[name=!PerchBot,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pinned-escape.ts]
+
+params:
+  pinnedWindowMs: 2000 # wall: the existing pinned watch measures stationary real time; the driver waits server ticks.
+  waitServerTicks: 70
+  target: [2, -60, 0]
+  expect: refused
+  attributes: # applied in order, each then waited 40 server ticks; the second restores the default.
+    - { attribute: max_health, value: 24 }
+    - { attribute: max_health, value: 20 }
+  escapeErrorContains: "The nearest way down is a drop of 21 blocks"
+  pinnedErrorContains: "about 18 health (your danger line is 8 and you have 20)"
+
+# Timing (P5): the 10-tps run time, min-max over n runs, measured with the pinned window and two attribute waits of 40 ticks:
+# measured green: 20 tps 14.2-15.1 s (n=8); 10 tps 24.2-26.9 s (n=7).
+goal:
+  kind: all
+  timeout: 68 # the copied 60 plus two attribute waits of at least 40 server ticks each (at least 4 s at 20 tps, 8 s at 10 tps).
+  goals:
+    - { kind: reach, who: PerchBot, pos: [0.5, -39, 0.5], radius: 1.0 }
+    - { kind: health, who: PerchBot, health: 20 }
+    - { kind: completion, who: PerchBot }

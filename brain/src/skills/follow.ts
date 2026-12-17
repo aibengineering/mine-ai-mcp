@@ -1,4 +1,5 @@
 // Following a player and walking up to one (follow_player, go_to_player).
+import { FOLLOW_OWN_MINUTES } from "../actions.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -14,7 +15,6 @@ const FOLLOW_POLL_MS = 750;
  * followed Tester, who never asked, until an order came).
  */
 const FOLLOW_QUIET_MS = 10 * 60_000;
-const FOLLOW_OWN_MINUTES = 5;
 /** Extra blocks tolerated beyond the follow distance before moving, so the bot does not twitch at every step. */
 const FOLLOW_SLACK = 1.5;
 /** A followed player this far from the current navigation target triggers a re-plan. */

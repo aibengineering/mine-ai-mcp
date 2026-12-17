@@ -4,6 +4,8 @@
  * them through up to `IMPORTER_DEPTH` importers (`--depth <n>`; `--depth 0` = next-to only): uncommitted work by
  * default, `bun run check origin/main` for the whole branch. A changed data file (a scenario YAML...) counts as a change
  * of the module declaring that it reads it (`// check-reads: <glob>`, `scripts/data-readers.ts`): its importers' tests run.
+ * A test that names a changed file in a string (an `--eval` probe, a spawned driver) counts as its importer too, never
+ * as an import: it adds tests and never drops one the imports select.
  * `bun run test` (`--all`): every project present in this checkout (the monitor is not in every one); arguments after
  * `--all` go to its `bun test` call (`bun run test -- --coverage`). It queues for the unit slot as `test:fast` does
  * (the same lock; `--no-slot` skips the queue).
@@ -77,6 +79,9 @@ export function importerReport(reached: TestsReached, unparsed: readonly string[
   const dropped = reached.dropped > 0 ? `, ${reached.dropped} dropped over the cap of ${IMPORTER_TEST_CAP}: bun run test for all` : "";
   const lines = [`check: importers: ${reached.tests.length} test file(s) (${direct} changed or direct, ${reached.tests.length - direct} at depth 2 or more${dropped})`];
   if (reached.depthOneOverCap) lines.push(`check: depths 0 and 1 alone are ${direct} test files, over the cap of ${IMPORTER_TEST_CAP}`);
+  if (reached.stringOnly > 0) {
+    lines.push(`check: ${reached.stringOnly} test file(s) reached only through a string path (a name in its source, not an import): run by check`);
+  }
   for (const entry of reached.tests) lines.push(`  ${entry.file} <- ${entry.from} (${entry.depth})`);
   for (const file of reached.outsideSuite) lines.push(`check: ${file} is reached but outside bun run test: not run`);
   for (const file of unparsed) lines.push(`check: cannot parse ${file}: its imports are not followed`);

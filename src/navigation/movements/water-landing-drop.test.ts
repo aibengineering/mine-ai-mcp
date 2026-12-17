@@ -49,8 +49,34 @@ function dropsEast(
     .map((m) => ({ y: m.to.y, kind: m.step.kind }));
 }
 
+test("unarmed landing steps match the serialized pre-change fixtures", () => {
+  // Captured at a15eacd1: ordinary dry, bucket, and deep source-water landings.
+  const fixtures = [
+    [4, 0, 0, '{"id":"0,4,0>1,1,0:drop:overlay:0","kind":"drop","from":{"x":0,"y":4,"z":0},"to":{"x":1,"y":1,"z":0},"validArrivals":[{"x":1,"y":1,"z":0},{"x":2,"y":1,"z":0}],"preconditions":[{"position":{"x":1,"y":4,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":5,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":1,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":2,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":0,"z":0},"expected":{"description":"state 1"}}],"operations":[{"kind":"move","movement":"drop","target":{"x":1.5,"y":1,"z":0.5}}],"effects":[],"cost":{"expectedTicks":6,"breakPenalty":0,"placementPenalty":0,"hazardPenalty":3,"total":9}}'],
+    [7, 0, 80, '{"id":"0,7,0>1,1,0:bucket_drop:overlay:0","kind":"bucket_drop","from":{"x":0,"y":7,"z":0},"to":{"x":1,"y":1,"z":0},"validArrivals":[{"x":1,"y":1,"z":0},{"x":2,"y":1,"z":0}],"preconditions":[{"position":{"x":1,"y":7,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":8,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":1,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":2,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":0,"z":0},"expected":{"description":"state 1"}}],"operations":[{"kind":"move","movement":"bucket_drop","target":{"x":1.5,"y":1,"z":0.5}}],"effects":[],"cost":{"expectedTicks":46,"breakPenalty":0,"placementPenalty":0,"hazardPenalty":46,"total":92}}'],
+    [30, 3, 0, '{"id":"0,30,0>1,3,0:drop:overlay:0","kind":"drop","from":{"x":0,"y":30,"z":0},"to":{"x":1,"y":3,"z":0},"validArrivals":[{"x":1,"y":3,"z":0}],"preconditions":[{"position":{"x":1,"y":30,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":31,"z":0},"expected":{"description":"state 0"}},{"position":{"x":1,"y":3,"z":0},"expected":{"description":"state 10"}},{"position":{"x":1,"y":4,"z":0},"expected":{"description":"state 0"}}],"operations":[{"kind":"move","movement":"drop","target":{"x":1.5,"y":3,"z":0.5}}],"effects":[],"cost":{"expectedTicks":6,"breakPenalty":0,"placementPenalty":0,"hazardPenalty":54,"total":60}}'],
+  ] as const;
+  for (const [top, depth, maximumBucketDrop, expected] of fixtures) {
+    const world = pillarOverPool(top, depth);
+    const rows = createMovementCatalogue().generate(planningStart({ x: 0, y: top, z: 0 }), {
+      world, player: WELL_FED, policy: createMovementPolicy({ allowDigging: false, allowPlacing: false, maximumBucketDrop }),
+    }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+    assert.equal(JSON.stringify(rows.find((m) => m.to.x === 1 && m.to.z === 0)?.step), expected);
+  }
+});
+
 test("a 25-block fall into three-deep water is planned, landing in the water", () => {
   assert.deepEqual(dropsEast(pillarOverPool(30, 3), 30), [{ y: 3, kind: "drop" }]);
+  const refusals: Array<{ landing: { x: number; z: number } }> = [];
+  const movements = createMovementCatalogue().generate(planningStart({ x: 0, y: 30, z: 0 }), {
+    world: pillarOverPool(30, 3), player: WELL_FED,
+    policy: createMovementPolicy({ allowDigging: false, allowPlacing: false, hurtingDrop: { budget: 2, rule: { safe: 3, multiplier: 1 } } }),
+    refusedDrop: (drop) => refusals.push(drop),
+  }, { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} }).toArray();
+  const water = movements.find((movement) => movement.to.x === 1 && movement.to.y === 3 && movement.to.z === 0);
+  assert.equal(water?.step.hurtingDrop, undefined);
+  assert.equal(water?.step.cost.hazardPenalty, 54);
+  assert.equal(refusals.some((drop) => drop.landing.x === 1 && drop.landing.z === 0), false);
 });
 
 test("a fall into one-deep water is refused", () => {

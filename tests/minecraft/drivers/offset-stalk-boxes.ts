@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { offsetBlocks, placeShapes, type OffsetRegistry } from "../../../src/world/block-offset.ts";
+import { offsetBlocks, shiftedShapes, type OffsetRegistry } from "../../../src/world/block-offset.ts";
 
 /** Body half-width of a player, as the server collides it. */
 export const BODY_HALF_WIDTH = 0.3;
@@ -18,6 +18,6 @@ export function serverBoxes(stalk: readonly [number, number, number], stateId: n
   const collision = gameData.blockCollisionShapes!;
   const ids = collision.blocks[block.name]!;
   const shapeId = Array.isArray(ids) ? ids[stateId - block.minStateId]! : ids;
-  const placed = placeShapes(collision.shapes[shapeId]!, max, stalk[0], stalk[2]);
+  const placed = shiftedShapes(collision.shapes[shapeId]!, stalk[0], stalk[2], max);
   return placed.map((box) => [stalk[0] + box[0]!, box[1]!, stalk[2] + box[2]!, stalk[0] + box[3]!, box[4]!, stalk[2] + box[5]!]);
 }

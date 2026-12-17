@@ -49,9 +49,12 @@ function watchHostilePolicy(scene: HostileScene): () => void {
   let previousPolicy = policy.combat;
   let previousFood = policy.food;
   const unsubscribePolicy = policy.onChange(async (snapshot) => {
-    const changed = scene.activeResponse && (
-      responsePolicyChanged(previousPolicy, policy.combat, scene.activeResponse) ||
-      (scene.activeResponse === "hide" && !isDeepStrictEqual(previousFood, policy.food))
+    const pending = driver.snapshot().find(reflex => reflex.name === HOSTILE_REFLEX)?.response?.name;
+    const response = scene.activeResponse ??
+      (pending === "fight" || pending === "hide" || pending === "evade" || pending === "deflect" ? pending : null);
+    const changed = response && (
+      responsePolicyChanged(previousPolicy, policy.combat, response) ||
+      (response === "hide" && !isDeepStrictEqual(previousFood, policy.food))
     );
     previousPolicy = policy.combat;
     previousFood = policy.food;
@@ -66,7 +69,7 @@ function watchHostilePolicy(scene: HostileScene): () => void {
     scene.chains.clear();
     scene.stalls.clear();
     scene.covers.clear();
-    transition(policy.reset("Death or dimension change; defaults restored."));
+    transition(policy.resetForNewLife("Death or dimension change; standing overrides kept, the rest restored."));
   };
   bot.on("death", resetPolicy);
   let dimension = bot.game.dimension;
@@ -92,9 +95,10 @@ function hostileFailureTemporal(outcome: HostileSettlement | ShieldPrepared) {
 
 /** Keep response permissions live while sharing perception and the driver's retained answers. */
 function hostileResponseContext(bot: Bot, driver: ReflexDriver, controller: CombatController,
-  perception: CombatPerception): ResponseContext {
+  perception: CombatPerception, footing?: Pick<ResponseContext, "footingRecovery" | "footingClaim">): ResponseContext {
   const policy = controller.policy;
   return {
+    ...footing,
     perception,
     resolvedIds: perception.resolvedIds,
     attackerIds: perception.attackerIds,
@@ -122,12 +126,13 @@ export function attachHostileReflex(
   navigation: NavigationRuntime,
   controller: CombatController,
   perception: CombatPerception,
+  footing?: Required<Pick<ResponseContext, "footingRecovery" | "footingClaim">>,
 ): HostileReflex {
   const policy = controller.policy;
   const encounterThreats = new Set<number>();
   let closing: Promise<void> | null = null;
 
-  const context = hostileResponseContext(bot, driver, controller, perception);
+  const context = hostileResponseContext(bot, driver, controller, perception, footing);
 
   const transition = (pending: Promise<void>) => {
     void pending.catch((cause) => policy.constrain(messageOf(cause)));

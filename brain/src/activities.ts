@@ -4,12 +4,13 @@ import type { ForegroundTool } from "./runtime-client.ts";
 /**
  * The kinds of work a character spends its time on (spec 2026-10-03-specialisations-preferences): our vocabulary, like
  * the skill names, not game knowledge. Preferences name them, the time per activity is counted in them, and the
- * opportunities a character sees are tagged with them. Some have no skill yet (pvp, guarding, storing): a
- * persona may still love or hate them, the feeling is in the prompt until the skill exists.
+ * opportunities a character sees are tagged with them. Some have no skill yet (pvp, guarding): a persona may
+ * still love or hate them, the feeling is in the prompt until the skill exists. Storing has `store_items`, but that is an
+ * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet.
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
-  "exploring", "following", "socialising", "travelling", "crafting", "cooking", "storing", "trading", "guarding",
+  "exploring", "following", "socialising", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
@@ -17,7 +18,10 @@ export type Activity = (typeof ACTIVITIES)[number];
  * Getting to where the work is (spec 2026-10-04-activity-time-travel-terraforming): counted and shown like the others,
  * but nobody loves or hates it, so no preference names it.
  */
-export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling"]);
+export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling", "sheltering"]);
+
+/** A span of one of these is for itself whatever its objective: spec P4-10 a2. */
+export const OWN_PURPOSE: ReadonlySet<Activity> = new Set(["caring", "sheltering"]);
 
 const WORDS: Readonly<Partial<Record<Activity, string>>> = {
   mob_combat: "fighting monsters",
@@ -109,7 +113,7 @@ function actionActivity(action: ActionTime, facts: ActivityFacts): Activity | nu
 /**
  * The activity of one finished step: by its skill, and for `get_items` by the work it spent most time on (the runtime
  * actions its body ran, `actions`), since fetching a house's materials is mostly chopping or mining. Errands (giving,
- * dropping, eating, protecting an area) are none.
+ * dropping, protecting an area) are none.
  */
 export function activityOf(step: Step, actions: readonly ActionTime[], facts: ActivityFacts): Activity | null {
   switch (step.skill) {
@@ -136,14 +140,19 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
       if (longest !== undefined) return longest[0];
       return step.items.some(({ item }) => facts.foods.has(item)) ? "cooking" : "crafting";
     }
-    case "give_item":
-    case "drop_item":
     case "eat":
     case "equip":
+    case "light_zone": return "caring";
     case "sleep":
-    case "dig_shelter":
+    case "dig_shelter": return "sheltering";
+    case "give_item":
+    case "combat_stance":
+    case "recover_items":
+    case "drop_item":
+    case "store_items":
     case "protect_area":
     case "release_area":
+    case "set_home":
     case "wait": return null;
   }
 }
@@ -168,14 +177,19 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   craft_item: ["crafting", "cooking"],
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
   give_item: ["trading"],
+  recover_items: [],
   drop_item: [],
-  eat: [],
-  equip: [],
-  sleep: [],
-  dig_shelter: [],
+  store_items: [],
+  eat: ["caring"],
+  equip: ["caring"],
+  light_zone: ["caring"],
+  sleep: ["sheltering"],
+  dig_shelter: ["sheltering"],
+  combat_stance: [],
   protect_area: [],
   release_area: [],
   wait: [],
+  set_home: [],
 };
 
 /** A part of a step's time spent on one activity. */

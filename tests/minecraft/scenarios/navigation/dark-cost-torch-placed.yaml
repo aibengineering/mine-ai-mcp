@@ -1,0 +1,74 @@
+template: ../../templates/flat-single-action.yaml
+name: dark-cost-torch-placed
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 2b: a torch placed after the chunk was sent counts as light), night.
+  The ridge of dark-cost-night with no torch in the world at the start: the driver, an op Actor, has the server set the
+  seven torches (/setblock, x 2..38, z -15) during the trial, after the chunk was sent. The server sends no light packet
+  for them (contract check light-in-cells: 0 packets in 300 ticks), so the chunk's light still reads 0 beside them: the
+  driver asserts that premise (a torch block there, the chunk's own block light 0 on the north way's cell) before the
+  walk, so a client that was told about the light shows as a failed scene, not a pass. Red before Task 2 (the walk
+  ignores light) and after Task 2 alone (the chunk says dark); green with Tasks 2 and 2b: the lit north way. The torch
+  row stands 15 cells north of the start and the south way, because the client counts a placed torch by steps
+  (dx + dy + dz, walls ignored: placed-lights.ts), which a row 10 cells away carries through the 7-thick ridge to the
+  start and the south way (first run on Task 2b: block 2 at the start, the whole way lit, 13 of 13 red). An eighth
+  torch (x 0, z -13) lights the start cell alone (block 1; the cell beside it reads 0), as the torches of dark-cost-night
+  do: a search that starts in a dark cell scales its estimate by 2 and goes straight (12 of 12 runs without it took the
+  unlit way, 40 nodes), which is the start coefficient of Task 2 and not the placed list this scene is for.
+reset:
+  - "fill -16 -60 -16 50 -40 16 air"
+setup:
+  - "difficulty peaceful"
+  - "time set midnight"
+geometry:
+  - fill: { block: stone, from: [5, -60, -8], to: [35, -51, -2] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/dark-cost-torch-placed.ts]
+params:
+  hour: night
+  start: [0, -60, 0]
+  air: [[0, -60, 0], [20, -60, 0], [20, -60, -9], [40, -60, 0]]
+  solid: [[20, -60, -5], [20, -51, -5], [5, -60, -8], [35, -60, -2], [40, -61, 0]]
+  light:
+    - { at: [20, -60, 0], block: 0 }
+    - { at: [20, -60, -9], block: 0 }
+  darkRun: { from: [0, -60, 0], to: [40, -60, 0], atLeast: 30, rule: night }
+  ways:
+    unlit:
+      - { from: [10, -60, -1], to: [30, -59, 200] }
+    lit:
+      - { from: [10, -60, -200], to: [30, -59, -9] }
+  # The server's light once the torches stand, as the model gives it (the same walk and costs as dark-cost-night: 160 and 271 for the south way, 213 for the north way);
+  # a client that holds only the chunk's light sees the whole field dark and prices both ways alike.
+  costs:
+    lit-by-placed-torches:
+      before: { unlit: 160, lit: 213 }
+      after: { unlit: 318, lit: 221 }
+  settleTicks: 200
+  legs:
+    - name: lit-by-placed-torches
+      place:
+        - { at: [0, -60, -13], block: torch }
+        - { at: [2, -60, -15], block: torch }
+        - { at: [8, -60, -15], block: torch }
+        - { at: [14, -60, -15], block: torch }
+        - { at: [20, -60, -15], block: torch }
+        - { at: [26, -60, -15], block: torch }
+        - { at: [32, -60, -15], block: torch }
+        - { at: [38, -60, -15], block: torch }
+      staleLight:
+        - { at: [20, -60, -9], block: 0 }
+        - { at: [12, -60, -9], block: 0 }
+      call: { action: navigate, input: { x: 40, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
+      expect: { way: lit, wayBefore: unlit, endWithin: { at: [40, -60, 0], radius: 2 } }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

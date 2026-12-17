@@ -1,0 +1,28 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-block-offset
+tags: [contract]
+description: "Qualifies server item contacts, measures four faces of every default-state off-centre single box at three absolute seeds, and compares continuous inferred maxima with shipped data."
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: block-offset
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+goal:
+  kind: all
+  # Full-census maxima after review:38196 ticks at20tps,38120 at10tps.
+  # Initial and corrected-source counted proof:3/3 at each rate.
+  # ceil20(2*38196)=76400 ticks; the observer is stationary for the whole check.
+  timeout: 3820
+  stillTicks: 76400
+  goals:
+    - kind: completion
+      who: Actor

@@ -1,10 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm } from "./memory.ts";
+import type { HomeRecord } from "./mind.ts";
 import { newRelation } from "./relations/record.ts";
 import type { Relation } from "./relations/types.ts";
+import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
 const LIMITS = { places: 8, lately: 5, farms: 4, times: 3 };
+
+const HOME: HomeRecord = {
+  name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld",
+  min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 },
+  house: { size: "small", style: "medieval", door: { x: 0, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt" } },
+};
+
+test("a home is remembered as a sentence and as data the brain reads back", () => {
+  const { note, context } = memoryNote({ kind: "home", home: HOME });
+  assert.equal(note, "My home is the small medieval house you built, door 0 64 2 facing north in overworld.");
+  assert.deepEqual(recall([context], LIMITS).home, HOME);
+  assert.equal(recall([], LIMITS).home, null);
+});
+
+test("the home note comes back through recallQuery, past nine newer place notes", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const older = { ...HOME, name: "the old house" };
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  const contexts = [memoryNote({ kind: "home", home: older }).context, memoryNote({ kind: "home", home: HOME }).context, ...places];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-11T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: home /u);
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).home, HOME, "the second home is the latest one");
+});
 
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {
   for (const field of ["owner", "dimension"]) for (const value of [undefined, "A", ""]) for (const kind of ["place", "unfinished_house"] as const) {
@@ -193,6 +222,15 @@ test("recall reads an old relation note", () => {
   assert.equal(recalled.relations[0]?.ledger[0]?.kind, "earlier");
 });
 
+test("the plain roles of a house from a list of blocks survive a restart in both envelopes", () => {
+  const plainRoles = ["foundation", "floor", "wall", "pillar", "trim", "roof"] as const;
+  const house = { size: "small" as const, style: "rustic", door: { x: 0, y: 64, z: 2 }, facing: "north" as const, materials: { window: "air" }, plainRoles: [...plainRoles] };
+  const place = { name: "my house", detail: "", own: true, house };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place }).context], LIMITS).places, [place]);
+  const unfinished = { kind: "small rustic house", site: { door: house.door, facing: house.facing }, part: 1, materials: house.materials, plainRoles: [...plainRoles] };
+  assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house: unfinished }).context], LIMITS).unfinished, unfinished);
+});
+
 test("persisted house shapes round-trip in both envelopes, accepting one-character names and rejecting empty ones", () => {
   for (const value of ["", "a", "oak_stairs"]) for (const kind of ["place", "unfinished_house"] as const) {
     const shapes = { roof: { stairs: value, slab: "oak_slab" } };
@@ -221,4 +259,36 @@ test("all but the newest shelter note are found to forget, whatever other notes 
   assert.deepEqual(staleShelterNotes(rows), [7, 4]);
   assert.deepEqual(staleShelterNotes([row(1, 0)]), []);
   assert.match(shelterNotesQuery("Ayla"), /bot_id = 'Ayla' AND substr\(context, 1, \d+\) = 'brain memory: shelter ' ORDER BY note_id DESC/u);
+});
+
+test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {
+  const { note, context } = memoryNote({ kind: "combat_stance", name: "defend_and_run" });
+  assert.equal(note, "I chose combat stance defend_and_run.");
+  assert.equal(context, `brain memory: combat_stance ${JSON.stringify({ kind: "combat_stance", name: "defend_and_run" })}`);
+  assert.equal(recall([context], LIMITS).combatStance, "defend_and_run");
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: combat_stance ' ORDER BY note_id DESC LIMIT 1\)/u);
+  // The latest wins: the query returns newest first.
+  const older = memoryNote({ kind: "combat_stance", name: "balanced" }).context;
+  const newer = memoryNote({ kind: "combat_stance", name: "defend_and_run" }).context;
+  assert.equal(recall([newer, older], LIMITS).combatStance, "defend_and_run");
+  assert.equal(recall([], LIMITS).combatStance, null);
+});
+
+test("a corrupt combat stance note is skipped and leaves the other memories intact", () => {
+  const corrupt = [
+    'brain memory: combat_stance {"kind":"combat_stance","name":""}',
+    "brain memory: combat_stance {not json",
+  ];
+  const farmContext = memoryNote({ kind: "farm", farm: farm() }).context;
+  const placeContext = memoryNote({ kind: "place", place: { name: "the lake", detail: "north of spawn" } }).context;
+  const house = { kind: "small medieval house", site: { door: { x: 1, y: 64, z: 2 }, facing: "north" as const }, part: 2 };
+  const houseContext = memoryNote({ kind: "unfinished_house", house }).context;
+  const time = { activity: "farming" as const, ended: "2026-10-03T12:00:00.000Z", minutes: 2.5 };
+  const timeContext = memoryNote({ kind: "activity_time", time }).context;
+  const recalled = recall([...corrupt, farmContext, placeContext, houseContext, timeContext], LIMITS);
+  assert.equal(recalled.combatStance, null);
+  assert.deepEqual(recalled.farms, [farm()]);
+  assert.deepEqual(recalled.places, [{ name: "the lake", detail: "north of spawn" }]);
+  assert.deepEqual(recalled.unfinished, house);
+  assert.deepEqual(recalled.times, [time]);
 });

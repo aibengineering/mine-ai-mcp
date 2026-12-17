@@ -1,10 +1,11 @@
 import type { Bot } from "mineflayer";
 import { guardObservedWrite, recordEvent, type SqlBotData } from "../bot-data/index.js";
+import { EQUIPMENT_SLOTS, OFF_HAND_SLOT } from "../world/equipment-slots.js";
 
 type Stack = { slot: number; name: string; used: number; maximum: number; warned: boolean };
-const worn = { 5: "head", 6: "chest", 7: "legs", 8: "feet", 45: "off_hand" } as const;
+const worn = { [EQUIPMENT_SLOTS.head]: "head", [EQUIPMENT_SLOTS.torso]: "chest", [EQUIPMENT_SLOTS.legs]: "legs", [EQUIPMENT_SLOTS.feet]: "feet", [OFF_HAND_SLOT]: "off_hand" } as const;
 // Vanilla LivingEntity.handleEntityEvent: status 47..52 names the broken slot.
-const breakSlots: Record<number, number> = { 48: 45, 49: 5, 50: 6, 51: 7, 52: 8 };
+const breakSlots: Record<number, number> = { 48: OFF_HAND_SLOT, 49: EQUIPMENT_SLOTS.head, 50: EQUIPMENT_SLOTS.torso, 51: EQUIPMENT_SLOTS.legs, 52: EQUIPMENT_SLOTS.feet };
 
 /** Low-volume inventory notices, independent of which action owns the bot. */
 export function observeEquipmentEvents(bot: Bot, data: SqlBotData): () => void {

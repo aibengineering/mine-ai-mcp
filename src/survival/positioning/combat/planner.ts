@@ -96,9 +96,9 @@ export function requiredEndermanRoof(cell: Vec3, full: (cell: Vec3) => boolean):
   );
 }
 
-/** A short, reversible walk toward the quarry, including ground beyond the eave.
+/** A short, reversible walk to an opening, including ground beyond the eave.
  * Only observed level footing is admitted; no digging, jumps or blind steps. */
-export function roofLurePath(world: WorldView, cell: Vec3, target: Vec3, placements: readonly Vec3[] = []): Vec3[] {
+export function roofLurePath(world: WorldView, cell: Vec3, target: Vec3, placements: readonly Vec3[] = [], opening?: (at: Vec3) => boolean): Vec3[] {
   const visited = new Set([cell.toString()]);
   let frontier: Vec3[][] = [[cell]];
   let best: Vec3[] = [];
@@ -111,6 +111,7 @@ export function roofLurePath(world: WorldView, cell: Vec3, target: Vec3, placeme
         placements.some((placed) => placed.equals(at) || placed.equals(at.offset(0, 1, 0)))) continue;
       visited.add(at.toString());
       const extended = [...path, at];
+      if (opening?.(at)) return extended;
       next.push(extended);
       const distance = at.offset(0.5, 0, 0.5).distanceTo(target) + depth * 0.1;
       if (distance < cost) { best = extended; cost = distance; }
@@ -120,16 +121,19 @@ export function roofLurePath(world: WorldView, cell: Vec3, target: Vec3, placeme
   return best;
 }
 
+/** The exposed body must be inside the same melee reach used by home admission. */
+export function roofMeleeOpening(world: WorldView, cell: Vec3, target: PositionThreat, eyeHeight: number, placements: readonly Vec3[] = []): boolean {
+  const eye = cell.offset(0.5, eyeHeight, 0.5);
+  return nearestBodyPoint(eye, target).distanceTo(eye) <= MELEE_RANGE && exposedBodyFrom(positionWorld(world, placements), eye, target);
+}
+
 /** A fighting shelter needs either a swing or a reversible bait path to a swing.
  * A roof above the quarry or a sealed recovery box protects without providing either. */
 export function roofEngagementAvailable(world: WorldView, cell: Vec3, target: PositionThreat, eyeHeight: number, placements: readonly Vec3[] = []): boolean {
-  const canStrikeFrom = (at: Vec3) => {
-    const eye = at.offset(0.5, eyeHeight, 0.5);
-    return nearestBodyPoint(eye, target).distanceTo(eye) <= MELEE_RANGE && exposedBodyFrom(positionWorld(world, placements), eye, target);
-  };
+  const canStrikeFrom = (at: Vec3) => roofMeleeOpening(world, at, target, eyeHeight, placements);
   if (canStrikeFrom(cell)) return true;
   if (Math.abs(cell.y - target.position.y) > 1) return false;
-  return roofLurePath(world, cell, target.position, placements).some(canStrikeFrom);
+  return roofLurePath(world, cell, target.position, placements, canStrikeFrom).some(canStrikeFrom);
 }
 
 /** A two-high backstop catches a jumping hitbox; its floor extension provides a real placement face. */
@@ -200,7 +204,8 @@ export function findRoofPosition(
         // this ray afterward; an already-hostile target no longer needs it.
         opening.kind === "provoke" &&
         !clearPlannedRay(world, [], cell.offset(0.5, opening.eyeHeight, 0.5), opening.targetEye) &&
-        !(placements.length === 0 && roofLurePath(world, cell, target).some((at) =>
+        !(placements.length === 0 && roofLurePath(world, cell, target, [], (at) =>
+          clearPlannedRay(world, [], at.offset(0.5, opening.eyeHeight, 0.5), opening.targetEye)).some((at) =>
           clearPlannedRay(world, [], at.offset(0.5, opening.eyeHeight, 0.5), opening.targetEye)))
       ) {
         rejected.gaze++;

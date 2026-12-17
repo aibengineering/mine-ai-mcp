@@ -1,0 +1,37 @@
+template: ../../templates/flat-single-action.yaml
+name: refused-shaft-cap-a3
+tags: [regression, reliability]
+description: "A hurt actor's shaft cap refused by the server is placed again from the same shaft once placement is allowed."
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/refused-shaft-cap-a3.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -61 -16 20 -61 16 dirt"
+  - "fill -16 -63 -16 20 -62 16 dirt"
+  - "fill -16 -64 -16 20 -64 16 stone"
+  - "fill -16 -60 -16 20 -50 16 air"
+setup:
+  - "difficulty normal"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], health: 4, op: true, inventory: [{ item: cobblestone, count: 4 }] }
+params:
+  shooter: [9.5, -60, 0.5]
+  cap: { x: 0, y: -61, z: 0 }
+  final: { x: 0, y: -63, z: 0 }
+  bottom: { x: 0, y: -64, z: 0 }
+  next: [6.5, -60, 6.5]
+  observeTicks: 2000
+  restoreAfterTicks: 40
+goal:
+  kind: all
+  timeout: 400
+  # 2 x 1898 (10 tps max of 21 counted runs at 20 and 10 tps, after/recheck batches of combat-a3 T4s), rounded up to 20.
+  stillTicks: 3800
+  goals:
+    - { kind: completion, who: Actor }

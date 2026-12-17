@@ -5,7 +5,7 @@ tags: [regression]
 description: >-
   Run 15, Sana drowned: a navigate committed a swim segment into a roofed water tunnel, a later search failed and the
   dive was released five blocks inside, out of reach of air. Here a bot in a two-deep pool navigates through a roofed
-  tunnel to its far end; once it is inside, the tunnel is sealed ahead of it (a tick command), so the
+  tunnel to a reachable cell; once it is inside, the tunnel is sealed ahead of it (a tick command), so the
   navigate fails mid-tunnel and the bot must swim back to the pool's air, alive.
 
 world:
@@ -38,20 +38,26 @@ players:
 client:
   command: bun
   cwd: ../..
-  args: [client-host.ts, drivers/action-sequence.ts]
+  args: [client-host.ts, drivers/roofed-dive-witness.ts]
 
 tick:
-  # Once the bot is one block into the tunnel, seal it ahead (x 4): the planned route can no longer be walked.
-  - "execute if entity @a[name=Diver,x=1,y=-62,z=-1,dx=1,dy=3,dz=2] run fill 4 -61 0 4 -60 0 stone"
+  # The selector overlaps the tunnel entrance; the two cells ahead form the seal.
+  - "execute if entity @a[name=Diver,x=1,y=-62,z=-1,dx=1,dy=3,dz=2] run fill 2 -61 0 2 -60 0 stone"
+  # A radius strictly inside each goal cell confirms server feet there even while the client is swimming.
+  - 'execute as @a[name=Diver,x=-3.5,y=-59.5,z=0.5,distance=..0.49] run tellraw @s "roofed_dive_primary_arrival"'
+  - 'execute as @a[name=Diver,x=-0.5,y=-59.5,z=0.5,distance=..0.49] run tellraw @s "roofed_dive_alternate_arrival"'
   - "gamemode spectator @a[name=!Diver,gamemode=!spectator]"
 
 params:
+  seal: [[2, -61, 0], [2, -60, 0]]
+  alternateFollowTarget: [-1, -60, 0]
   actions:
     # Eight server ticks (and the driver's packet of margin) on the pool floor first: the server reports the falling air,
     # as it had for Sana. Up to the surface, where the head is in air...
     - { action: navigate, waitServerTicks: 8, input: { x: -3, y: -60, z: 0, range: 1, dig: false, scaffold: false } }
-    # ...then the route dives into the roofed tunnel toward its end and is cut off.
-    - { action: navigate, input: { x: 5, y: -61, z: 0, range: 1, dig: false, scaffold: false }, expect: failed }
+    # ...then the route dives into the roofed tunnel and is cut off.
+    - { action: navigate, input: { x: 2, y: -61, z: 0, range: 0, dig: false, scaffold: false }, expect: failed }
+    - { action: navigate, input: { x: -4, y: -60, z: 0, range: 0, dig: false, scaffold: false } }
 
 goal:
   kind: all

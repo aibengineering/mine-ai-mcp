@@ -9,8 +9,6 @@ import {
   isWater,
   liveBlockReader,
   createMovements,
-  nearGoal,
-  nearXzGoal,
   type Goal,
   type Navigate,
   type NavigationResult,
@@ -23,16 +21,19 @@ import type { ObserveRequest } from "../../session/request.js";
 import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/index.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
+import { hasItemFamily } from "../../world/item-families.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
 import { regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
-import { describeEscape } from "./describe-escape.js";
+import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
+import { destinationGoal } from "./destination-goal.js";
+import { scaffoldFallbackFor } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
-import { groundBelow, highestFloor, SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt, targetSupported } from "./target-ground.js";
-
+import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
+import { groundBelow, highestFloor, targetSupported } from "./target-ground.js";
 /** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
 const MAX_CROSSINGS = 2;
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
@@ -105,7 +106,7 @@ function navigationEvidence(
     bucketDrops: { count: bucketDropTotals(bot).count - bucketBefore.count, waterRecovered: bucketDropTotals(bot).waterRecovered - bucketBefore.waterRecovered },
     missingDigTools: request.dig
       ? (["shovel", "pickaxe", "axe"] as const).filter(
-          (tool) => !bot.inventory.items().some((item) => item.name.endsWith(`_${tool}`)),
+          (tool) => !bot.inventory.items().some((item) => hasItemFamily(bot, item.name, tool)),
         )
       : [],
     digs,
@@ -121,7 +122,7 @@ export async function navigate(
 ): Promise<NavigateResult> {
   const lifetime = new AbortController();
   try {
-    return await beginNavigate(bot, request, dependencies, lifetime.signal)(context);
+    return settleToolsLost(bot, await beginNavigate(bot, request, dependencies, lifetime.signal)(context), toolLossObservers.get(lifetime.signal) ?? null);
   } finally {
     lifetime.abort("Navigation request settled.");
   }
@@ -136,7 +137,7 @@ const toolLossObservers = new WeakMap<AbortSignal, ReturnType<typeof observeTool
 export function toolLossObserverOf(bot: Bot, lifetime: AbortSignal): ReturnType<typeof observeToolTierLoss> {
   const known = toolLossObservers.get(lifetime);
   if (known !== undefined) return known;
-  const observer = observeToolTierLoss(bot);
+  const observer = observeToolTierLoss(bot, { continuing: true });
   toolLossObservers.set(lifetime, observer);
   lifetime.addEventListener("abort", observer.close, { once: true });
   return observer;
@@ -152,7 +153,7 @@ interface LegOptions {
 }
 
 /** One navigate leg: what it started from, and what its route has done so far (the mutable fields, the retries' too). */
-interface NavigateLeg extends NoPathLeg {
+export interface NavigateLeg extends NoPathLeg {
   readonly dependencies: NavigateDependencies;
   readonly crossings: number;
   readonly climbed: boolean;
@@ -166,6 +167,8 @@ interface NavigateLeg extends NoPathLeg {
   destination: { x: number; y: number; z: number } | null;
   /** The route is not held to the swim budget (see {@link LegOptions.unbudgeted}). */
   swimFree: boolean;
+  /** The destination was moved from a column's top to the floor beside a filled cell of a house (`besideFilledCell`): a doorway is no arrival. */
+  besideFilled?: boolean;
 }
 
 function beginNavigate(
@@ -322,6 +325,7 @@ async function swimToLandFirst(leg: NavigateLeg, context: ActionContext): Promis
     movements: dependencies.createMovements(bot, requestMovementOptions(request)),
     goal: dryLandGoal(Math.floor(bot.entity.position.y)),
     signal: context.signal,
+    ...(leg.toolLoss && { onToolSelected: leg.toolLoss.select }),
   });
   if (swim.status === "completed") return { kind: "reached", spot: bot.entity.position.floored(), elapsedMs: swim.elapsedMs };
   if (swim.calculationFailed) {
@@ -366,54 +370,6 @@ function refusalBeforeRoute(leg: NavigateLeg): NavigateResult | null {
 }
 
 /**
- * The goal of the asked route. Keep an unloaded surface unresolved while approaching its column. Once observed, freeze
- * the actual destination, including height, for both search and the final receipt. Horizontal proximity alone never
- * completes it.
- */
-function destinationGoal(leg: NavigateLeg): Goal {
-  const { request } = leg;
-  return {
-    resolve(observation) {
-      if (leg.destination === null) {
-        const surface = surfaceAt(leg.bot, request.x, request.z);
-        if (surface === null) {
-          const approach = nearXzGoal(request, request.range).resolve(observation);
-          return approach.kind === "active" ? { ...approach, isSatisfied: () => false } : approach;
-        }
-        const resolved = resolveSurfaceDestination(leg, surface);
-        if (resolved !== null) return resolved;
-      }
-      const problem = portalProblem(leg);
-      if (problem) return { kind: "invalid", observation: problem };
-      return nearGoal(leg.destination!, request.range).resolve(observation);
-    },
-  };
-}
-
-/** Sets the destination from the observed surface of the target's column; the refusal when it cannot. */
-function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<ReturnType<typeof surfaceAt>>): ReturnType<Goal["resolve"]> | null {
-  const { bot, request } = leg;
-  if (surface.kind === "ambiguous") {
-    // The caller named the height it means (its own feet): the floor nearest it, neither the canopy nor a cave.
-    const nearY = request.nearY ?? null;
-    if (nearY === null || surface.floors.length === 0) return { kind: "invalid", observation: surface.observation };
-    const floor = [...surface.floors].sort((a, b) => Math.abs(a - nearY) - Math.abs(b - nearY))[0]!;
-    leg.destination = { x: request.x, y: floor, z: request.z };
-    walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
-    return null;
-  }
-  const shore = shoreNear(bot, request);
-  if (!shore) return { kind: "invalid", observation: navigateOutcomes.targetOnWater(request, SHORE_SEARCH_RADIUS) };
-  const ground = surfaceAt(bot, shore.x, shore.z);
-  if (!ground || ground.kind === "ambiguous" || !standable(bot, new Vec3(shore.x, ground.y + 1, shore.z))) {
-    return { kind: "invalid", observation: "No standable surface was observed in the destination column." };
-  }
-  leg.destination = { x: shore.x, y: ground.y + 1, z: shore.z };
-  walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
-  return null;
-}
-
-/**
  * With a boat carried, a long stretch of deep open water on the straight way is crossed by boat at once, as a player
  * does, rather than walked round (live 2026-10-04: two and a half minutes round a bay 380 blocks across).
  */
@@ -432,26 +388,21 @@ async function crossByBoatFirst(leg: NavigateLeg, context: ActionContext): Promi
   }, undefined, context);
 }
 
-/** A planned and walked route, or the result that ended the leg before one (a lost tool, a failed execution). */
+/** A planned and walked route, or a failed execution that ended the leg before one. */
 type PlannedRoute =
   | { readonly kind: "routed"; readonly route: NavigationResult; readonly swim: ReturnType<typeof watchSwim> | null }
   | { readonly kind: "ended"; readonly result: NavigateResult };
 
 /** Plans and walks the route (`startedAt`: a `monotonicNow()` reading) under the swim watch; a no-path is retried by `retryAfterNoPath`. */
 async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: number): Promise<PlannedRoute> {
-  const { bot, toolLoss } = leg;
-  const goal = destinationGoal(leg);
+  const { bot } = leg;
+  const goal = destinationGoal(leg, portalProblem);
   const swim = leg.swimFree || carriesBoat(bot) ? null : watchSwim(bot);
   try {
-    const stopSignals = [toolLoss?.signal, swim?.signal, walkWindowOf(leg).signal].filter((signal) => signal !== undefined);
-    const stopSignal = stopSignals.length > 0 ? AbortSignal.any(stopSignals) : undefined;
+    // A lost tool no longer stops the route (main's `settleToolsLost` reports it once the leg settles).
+    const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);
     const attempt: RouteAttempt = (to, options) => attemptRoute(leg, to, context, stopSignal, options);
     const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false }), attempt, goal);
-    const lost = toolLoss?.loss();
-    if (lost) {
-      leg.elapsedMs += elapsedSince(startedAt);
-      return { kind: "ended", result: { status: "partial", error: lost.reason, navigation: legEvidence(leg) } };
-    }
     return { kind: "routed", route, swim };
   } catch (cause) {
     leg.elapsedMs += elapsedSince(startedAt);
@@ -478,6 +429,8 @@ function attemptRoute(
     goal,
     signal: context.signal,
     ...(stopSignal && { stopSignal }),
+    ...(!scaffoldFallback && request.scaffold
+      && { hurtingDropRetry: () => scaffoldFallbackFor(bot, request) === null }),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }
@@ -496,6 +449,7 @@ async function judgeRoute(
     return { status: "failed", error: navigateOutcomes.dimensionChanged(evidence.startDimension, evidence.endDimension), navigation: evidence };
   }
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
+  if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   const swum = swim?.exceeded();
   if (swum && route.status === "stopped") {
     return { status: "failed", error: navigateOutcomes.deepWater(request, swum.start, swum.blocks), navigation: evidence };
@@ -503,7 +457,7 @@ async function judgeRoute(
   if (route.status === "stopped") {
     const slow = walkWindowOf(leg).reason();
     if (slow !== null) return { status: "failed", error: slow, navigation: evidence };
-    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason), navigation: evidence };
+    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route), navigation: evidence };
     // The caller refused this route and said why: a climb, swim or boat leg would answer a question nobody asked.
     if (route.routeRefused) return stopped;
     return (await climbOutFirst(leg, stopped, context)) ?? crossDeepWater(leg, stopped, route, context);
@@ -646,7 +600,8 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
     ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
-    ...(navigation.escapeRelaxed?.length ? [describeEscape(navigation.escapeRelaxed)] : []),
+    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops)] : []),
+    ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     ...(navigation.regionsOpened ?? []).map((region) => `- Shut in: ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`),
     `- Pathfinder elapsed: ${navigation.elapsedMs} ms`,
@@ -682,6 +637,9 @@ export function createNavigateAction(
       openWorldHint: true,
     },
     parse: parseNavigateRequest,
-    begin: (request, lifetime, observe) => beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe }),
+    begin: (request, lifetime, observe) => {
+      const run = beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe });
+      return async (context) => settleToolsLost(bot, await run(context), toolLossObservers.get(lifetime) ?? null);
+    },
   });
 }

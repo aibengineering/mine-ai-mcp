@@ -1,7 +1,10 @@
 // The burn a body's feet cell gives it: lava and fire blocks light it, water puts it out (`fake-bot-burn.ts` counts it).
+import { tagsOf } from "../../world/block-tags.js";
 import type { FakeBurn } from "./fake-bot-burn.js";
 import type { FakeBot } from "./fake-bot.js";
 import type { FakeServer } from "./fake-server.js";
+
+const FIRE_TAG = "fire";
 
 /**
  * Burning ticks owed after the last tick in a contact: lava's 300 and a fire or soul fire block's 175. `fire-block-burn` reads the clear
@@ -23,7 +26,7 @@ export function attachFakeFire(bot: FakeBot, server: FakeServer, burn: FakeBurn)
   server.onTick(() => {
     const block = bot.blockAt(bot.entity.position);
     if (!block) return;
-    const inFireBlock = block.name === "fire" || block.name === "soul_fire";
+    const inFireBlock = tagsOf(block.name, bot.version).includes(FIRE_TAG);
     ticksInFireBlock = inFireBlock ? ticksInFireBlock + 1 : 0;
     if (inFireBlock) {
       if (ticksInFireBlock >= FIRE_BLOCK_LIGHTS_AFTER_TICKS) burn.igniteFor(BURN_AFTER_FIRE_BLOCK_TICKS);

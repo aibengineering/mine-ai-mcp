@@ -1,0 +1,8 @@
+template: footing-launch-bucket.yaml
+name: end-footing-launch-bucket-replay
+description: >-
+  Replay run 6's raw velocity packet through the native decoder with a full bucket
+  and synthetic engagement. Observe water recovery and a fresh End call; this
+  does not reproduce a native dragon impulse or an interrupted End phase.
+  Independent full-bucket control without the directed failed-settlement prelude.
+params: { launch: replay }

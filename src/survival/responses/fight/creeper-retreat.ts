@@ -1,7 +1,7 @@
 /** Physical escape consumes connection-owned observations and reports its actual limit. */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { CreeperClearance, CREEPER_CLEARANCE } from "../../perception/combat/creepers.js";
 import { creeperRetreatHeading } from "../../positioning/combat/creeper-retreat.js";
 export type CreeperRetreatOutcome = "finished" | "blocked" | "expired" | "interrupted";
@@ -31,7 +31,7 @@ export async function retreatFromCreepers(
     if (!heading) return "blocked";
     committed = heading;
     await bot.lookAt(bot.entity.position.offset(0, bot.entity.height, 0).plus(heading.scaled(4)), true);
-    await waitForPhysicsTicks(bot, 1, signal);
+    await waitForPhysicsTicks(bot, 1, signal, { wallMs: PHYSICS_TICK_WALL_MS });
   }
   return "expired";
 }

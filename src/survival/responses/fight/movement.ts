@@ -10,11 +10,11 @@ import { isRangedAttacker } from "../../perception/combat/observations.js";
 import { isThreat } from "../../perception/combat/threats.js";
 import { bowApproachGoal } from "../../positioning/combat/bow-approach.js";
 import { COMBAT_APPROACH_RADIUS, CombatPosition } from "../../positioning/combat/position.js";
+import { supportedBowStepGoal } from "../../positioning/combat/supported-bow-step.js";
 import { aimPoint, facing } from "../../weapons/aim.js";
 import { MELEE_RANGE, permittedRangedLoadout } from "../../weapons/equipment.js";
 import {
   canMeleeTarget,
-  combatItemsForTarget,
   meleeStanceSafe,
   meleeApproachGoal,
   meleeDistance,
@@ -22,6 +22,7 @@ import {
   waitingForDescendingCube,
 } from "../../weapons/melee.js";
 import { retreatFromCreepers } from "./creeper-retreat.js";
+import { fightItems } from "./items.js";
 
 import type { FightScene } from "./scene.js";
 import { meleeAttackers } from "./melee-stance.js";
@@ -112,15 +113,18 @@ export class FightMovement {
         if ((await this.scene.footingRecovery.recover(this.scene.signal, this.protectFooting)) === "failed")
           throw new Error("Footing recovery could not establish a safe landing.");
         const loadout = this.weapons.currentLoadout();
+        // A weapon put back restarts the swing cooldown through the held-item observer; a recovery that changed
+        // nothing on the weapon leaves it running. An unconditional restart here, after every knockback, locked a bot
+        // on a narrow support at 0 blows when the mob's hits came faster than recovery + cooldown (plan
+        // 2026-12-13-l6fix-fight-health Task 7b).
         await this.weapons.equip(loadout);
-        if (loadout.kind === "melee") this.weapons.readiness.restart();
       } finally {
         this.weapons.itemUse.invalidateShield();
         this.footing.start();
       }
-      // Recovery can interrupt an awaited shield or weapon cooldown. Resume
-      // that wait with a ready guard, rather than leaving it down until the
-      // caller eventually returns to the outer combat loop.
+      // Recovery can interrupt an awaited shield (the weapon cooldown keeps running). Resume the guard
+      // with the shield up, rather than leaving it down until the caller
+      // eventually returns to the outer combat loop.
       const loadout = this.weapons.currentLoadout();
       if (loadout.kind === "melee" && loadout.shield) await this.weapons.itemUse.raiseShield();
     });
@@ -132,23 +136,22 @@ export class FightMovement {
   readonly approachGoal = (beganOutsideContact: boolean): Goal => {
     const permittedBow = permittedRangedLoadout(
       this.scene.bot,
-      combatItemsForTarget(this.scene.bot, this.scene.target),
+      fightItems(this.scene.bot, this.scene.target, this.scene.policy.combat),
       this.scene.policy.combat,
     );
     // No permitted bow: a body hovering over open cells is waited for, not climbed to (the bow answers it otherwise).
     const melee = meleeApproachGoal(this.scene.bot, this.scene.target.id, this.scene.navigation.world, () => meleeAttackers(this.scene), {
       hovering: !permittedBow,
     });
-    if (!beganOutsideContact || !isRangedAttacker(this.scene.bot, this.scene.target) || !permittedBow) return melee;
-    return anyGoal([
-      melee,
-      bowApproachGoal(
-        this.scene.bot,
-        this.scene.target.id,
-        () => aimPoint(this.scene.bot, this.scene.target),
-        () => this.weapons.hasClearShot(),
-      ),
-    ]);
+    const preferRanged = this.scene.policy.combat.prefer_ranged && permittedBow;
+    if (!preferRanged && (!beganOutsideContact || !isRangedAttacker(this.scene.bot, this.scene.target) || !permittedBow)) return melee;
+    const bow = bowApproachGoal(
+      this.scene.bot,
+      this.scene.target.id,
+      () => aimPoint(this.scene.bot, this.scene.target),
+      () => this.weapons.hasClearShot(),
+    );
+    return preferRanged && beganOutsideContact ? bow : anyGoal([melee, bow]);
   };
   readonly approach = async (
     guarded: boolean,
@@ -209,6 +212,7 @@ export class FightMovement {
           // that cost here would make the approach detour around its own target
           // or refuse it outright; combat is exempt by construction.
           stepField: null,
+          darkCost: false,
           searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
         });
         if (stop.signal.aborted) return null;
@@ -218,6 +222,47 @@ export class FightMovement {
         stopObserving();
         if (handsUsed || !this.scene.bot.usingHeldItem) this.weapons.itemUse.invalidateShield();
         this.footing.start();
+      }
+    });
+  /** Give a protected route the body only while its proposed heading still covers the defence. */
+  readonly approachObstructedBow = (): Promise<string | null> =>
+    this.scene.execution.run("approach", async () => {
+      const { scene, weapons, footing } = this;
+      const signal = scene.signal;
+      const stop = new AbortController();
+      const guard = (yaw: number): string | null =>
+        stop.signal.aborted ? String(stop.signal.reason) : weapons.obstructedBowWalkRefusal(yaw);
+      const watch = () => {
+        const reason = guard(scene.bot.entity.yaw);
+        if (reason !== null) stop.abort(reason);
+      };
+      const died = () => stop.abort("the bot died");
+      scene.bot.on("death", died);
+      try {
+        signal.throwIfAborted();
+        await footing.stop(AbortSignal.any([signal, stop.signal]));
+        signal.throwIfAborted();
+        scene.bot.on("physicsTick", watch);
+        watch();
+        if (stop.signal.aborted) return null;
+        const route = await scene.navigation.navigate({
+          movements: createMovements(scene.bot, { allowSprinting: false, allowDigging: false, scaffolding: false, allowDoors: false }),
+          goal: supportedBowStepGoal(scene.bot, scene.target.id, (yaw) => weapons.obstructedBowWalkRefusal(yaw) === null),
+          signal,
+          stopSignal: stop.signal,
+          supportedWalkGuard: guard,
+          stepField: null,
+          darkCost: false,
+          searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
+        });
+        signal.throwIfAborted();
+        return route.status === "stopped" && !route.routeFailed && !route.routeRefused && !stop.signal.aborted
+          ? route.reason : null;
+      } finally {
+        scene.bot.off("physicsTick", watch);
+        scene.bot.off("death", died);
+        stop.abort("the guarded approach ended");
+        if (!signal.aborted && !scene.ownerSignal.aborted && scene.bot.health > 0) footing.start();
       }
     });
   readonly approachRoof = async (opening: Parameters<CombatPosition["approachRoof"]>[0]) =>

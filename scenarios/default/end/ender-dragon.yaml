@@ -26,7 +26,7 @@ players:
 client:
   command: bun
   args: ["../../src/client-host.ts", "../../src/ender-dragon.ts"]
-params: { phase: full, crystal_strategy: mixed, call_gap_ticks: 20 }
+params: { phase: full, crystal_strategy: mixed, call_gap_ticks: 20, crystal_cloud_wait_ticks: 1240 }
 goal:
   kind: all
   # Passing still spans at 20/10 tps: min 402, max 1151 ticks, n=8 (2026-11-20).

@@ -1,10 +1,14 @@
 /**
  * Vanilla moves some blocks sideways inside their cell by an amount that depends on the cell's x and z (bamboo,
  * pointed dripstone). The server collides players with the moved box; minecraft-data gives one box per state for every
- * position. This module computes the offset and finds which blocks have it, from the game data alone.
+ * position. This module computes the offset, reads the maxima measured on a real server (`block-offsets.json`, per
+ * Minecraft version) and finds which blocks have it from the game data alone (`offsetBlocks`, which agrees with the table).
  */
+import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
+import offsets from "./block-offsets.json" with { type: "json" };
 
-/** The part of a prismarine registry this module reads (`bot.registry` and `minecraft-data` both fit). */
+/** The part of a prismarine registry the derived table reads (`bot.registry` and `minecraft-data` both fit). */
 export interface OffsetRegistry {
   readonly blockCollisionShapes?: {
     readonly blocks: Record<string, number | number[]>;
@@ -34,13 +38,53 @@ export function vanillaPositionSeed(x: number, y: number, z: number): bigint {
  * Vanilla's `OffsetType.XZ` function: the cell's sideways offset in metres, each axis clamped to `±max`. It takes no y:
  * the seed uses y 0, so a whole column of stalks shares one offset.
  */
-export function horizontalOffset(max: number, x: number, z: number): { readonly x: number; readonly z: number } {
+export function horizontalOffset(x: number, z: number, max: number): { x: number; z: number } {
   const seed = vanillaPositionSeed(x, 0, z);
-  const axis = (nibble: bigint): number => {
-    const raw = (Math.fround(Number(nibble) / 15) - 0.5) * 0.5;
-    return Math.min(max, Math.max(-max, raw));
+  // In doubles, as the recorded measurements of `tests/minecraft/contract/block-offset-table.test.ts` are: vanilla's floats
+  // differ by under 3e-9 m.
+  const clamp = (bits: bigint) => Math.max(-max, Math.min(max, (Number(bits & 15n) / 15 - 0.5) * 0.5)) || 0;
+  return { x: clamp(seed), z: clamp(seed >> 8n) };
+}
+
+let warned = false;
+
+/** Read only collision offsets measured for this exact Minecraft version. */
+export function offsetMaxOf(registry: { readonly version: { readonly minecraftVersion?: string } }, blockName: string): number | null {
+  const version = registry.version.minecraftVersion;
+  const table = version === undefined ? undefined : (offsets as Record<string, Record<string, number>>)[version];
+  if (!table && !warned) {
+    warned = true;
+    console.warn(`No measured block offsets for Minecraft ${registry.version.minecraftVersion}; collision shapes remain unchanged.`);
+  }
+  return table?.[blockName] ?? null;
+}
+
+/** Move a copy of the origin's data shapes to the block's world cell. */
+export function shiftedShapes(shapes: readonly (readonly number[])[], x: number, z: number, max: number): number[][] {
+  const at = horizontalOffset(x, z, max);
+  const origin = horizontalOffset(0, 0, max);
+  return shapes.map((box) => box.map((value, axis) => value + (axis === 0 || axis === 3 ? at.x - origin.x : axis === 2 || axis === 5 ? at.z - origin.z : 0)));
+}
+
+/**
+ * Blocks whose boxes `placeOffsetShapes` (`src/runtime/offset-shapes.ts`) already moved to their cell: their boxes are
+ * the server's, so `collisionShapesAt` must not move them a second time.
+ */
+export const blocksWithPlacedShapes = new WeakSet<object>();
+
+/**
+ * The block as the client's physics must collide with it (Mineflayer's `bot.collisionShapesAt`): the same object, or,
+ * for a block with a measured offset, a copy with its boxes moved to where the server holds a body (r52 bamboo, 152
+ * bot-minutes airborne, 2026-12-03). A block whose boxes were already placed comes back as it is.
+ */
+export function collisionShapesAt(bot: Pick<Bot, "registry">): (block: Block) => Block {
+  return (block) => {
+    if (blocksWithPlacedShapes.has(block)) return block;
+    const max = offsetMaxOf(bot.registry, block.name);
+    if (max === null) return block;
+    const shapes = shiftedShapes(block.shapes, block.position.x, block.position.z, max);
+    return Object.assign(Object.create(Object.getPrototypeOf(block)) as Block, block, { shapes });
   };
-  return { x: axis(seed & 15n), z: axis((seed >> 8n) & 15n) };
 }
 
 const offsetTables = new WeakMap<object, OffsetBlocks>();
@@ -80,15 +124,4 @@ function sharedShift(shapeIds: readonly number[], shapes: Record<string, number[
     shift = stateShift;
   }
   return shift;
-}
-
-/** One collision box: min x, y, z then max x, y, z. */
-export type ShapeBox = [number, number, number, number, number, number];
-
-/** New boxes: the data boxes moved from the origin cell's position to the one of cell `x`, `z`. Never touches `shapes`. */
-export function placeShapes(shapes: readonly (readonly number[])[], max: number, x: number, z: number): ShapeBox[] {
-  const offset = horizontalOffset(max, x, z);
-  const dx = max + offset.x;
-  const dz = max + offset.z;
-  return shapes.map((box) => [box[0]! + dx, box[1]!, box[2]! + dz, box[3]! + dx, box[4]!, box[5]! + dz]);
 }

@@ -7,8 +7,13 @@ import type { NavigationRuntime } from "../../navigation/index.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { carriedCountField } from "../../test-support/carried-counts.js";
 import { itemOf } from "../../test-support/fake-bot/index.js";
+import { ActionRunner } from "../../session/action-runner.js";
+import { assessContacts, assessSpecies } from "../../survival/control/combat/observation.js";
+import { createDiscardedItems } from "../../world/discarded-items.js";
+import { CombatPerception } from "../../survival/perception/combat/observations.js";
+import { huntAdmissionChecks } from "./margin-gate.js";
 import { parseHuntMobRequest, type HuntMobRequest } from "./contract.js";
-import { huntMob, huntMobDependencies } from "./hunt-mob.js";
+import { createCollectMobDropAction, huntMob, huntMobDependencies, type HuntMobDependencies } from "./hunt-mob.js";
 import { shieldRefusal } from "./shield-gate.js";
 import { died, dependencies, pursueLoaded, fakeCombat, huntBot, harnesses, mob, fakeNavigation, unseen } from "./hunt-mob-fixtures.test.js";
 
@@ -31,8 +36,166 @@ function loseShield(bot: Bot): void {
 }
 
 function huntRequest(mobName: string, allowWithoutShield = false): HuntMobRequest {
-  return { campSpawner: false, allowWithoutShield, observeForMs: 0, mobName, dropName: "white_wool", count: 1 };
+  return { campSpawner: false, allowBelowMargin: false, allowWithoutShield, observeForMs: 0, mobName, dropName: "white_wool", count: 1 };
 }
+
+/** A zombie hunt whose policy reads the production default margin rather than isolating shield behavior. */
+function marginScene() {
+  const inventory = { count: 0 };
+  const bot = carryingShield(huntBot([mob(7, minecraftData("1.21.4").entitiesByName.zombie.id, "zombie", 3)], inventory));
+  const combat = { ...fakeCombat, policy: new SurvivalPolicyState(bot) };
+  const effects = {
+    ...dependencies(bot, inventory, [died(2, 3)]),
+    fightMargin: () => combat.policy.combat.fight_margin,
+    combatPolicy: () => combat.policy.combat,
+    declareQuarry: (signal: AbortSignal, species: string) => combat.policy.declareQuarry(signal, species),
+  };
+  return { bot, inventory, combat, effects };
+}
+
+test("a shielded bare-handed zombie hunt needs explicit margin consent, and shield refusal still wins", async () => {
+  for (const allow of [false, true]) {
+    const { bot, effects } = marginScene();
+    let pursued = false;
+    const result = await huntMob(bot, parseHuntMobRequest({ mob_name: "zombie", drop_name: "white_wool", allow_below_margin: allow }), {}, {
+      ...effects,
+      pursue: async () => { pursued = true; return { status: "no_targets", reason: null }; },
+    });
+    assert.equal(pursued, allow);
+    if (!allow) {
+      assert.equal(result.termination, "outmatched");
+      assert.equal(stopText(result), "[HUNT_OUTMATCHED] Refused before approaching: a fresh zombie leaves a melee margin of 0.61, under fight_margin 1.5, with bare hands and armour 0; a better weapon or armour raises it.");
+    }
+  }
+  const { bot, effects } = marginScene();
+  loseShield(bot);
+  const result = await huntMob(bot, huntRequest("zombie"), {}, effects);
+  assert.equal(result.termination, "shield_required");
+});
+
+test("a ranged-only permitted hunt bypasses its low melee estimate with a carried bow and arrows", async () => {
+  const { bot, effects } = marginScene();
+  carriedCountField(harnesses.get(bot)!, "bow").count = 1;
+  carriedCountField(harnesses.get(bot)!, "arrow").count = 1;
+  let pursued = false;
+  await huntMob(bot, huntRequest("zombie"), {}, {
+    ...effects, combatPolicy: () => ({ melee: false, bow: true }),
+    pursue: async () => { pursued = true; return { status: "no_targets", reason: null }; },
+  });
+  assert.equal(pursued, true);
+  carriedCountField(harnesses.get(bot)!, "arrow").count = 0;
+  const withoutArrows = await huntMob(bot, huntRequest("zombie"), {}, {
+    ...effects, combatPolicy: () => ({ melee: false, bow: true }),
+  });
+  assert.equal(withoutArrows.termination, "outmatched");
+  const noAttack = await huntMob(bot, huntRequest("zombie"), {}, {
+    ...effects, combatPolicy: () => ({ melee: false, bow: false }),
+    pursue: async () => ({ status: "capability_blocked", reason: "No attack method is permitted." }),
+  });
+  assert.equal(noAttack.termination, "capability_blocked");
+});
+
+test("an armed selected zombie is refused on the live leg despite an admitted species estimate", async () => {
+  for (const armedAtContact of [false, true]) {
+  const { bot, effects, combat } = marginScene();
+  carriedCountField(harnesses.get(bot)!, "stone_sword").count = 1;
+  if (!armedAtContact) bot.entities[7]!.equipment[0] = itemOf(bot.registry, "stone_sword");
+  const fresh = assessSpecies(bot, "zombie").margin!;
+  let gathers = 0;
+  const result = await huntMob(bot, huntRequest("zombie"), {}, { ...effects, gatherLoadedDrops: async () => {
+    if (++gathers === 2 && armedAtContact) bot.entities[7]!.equipment[0] = itemOf(bot.registry, "stone_sword");
+    return 0;
+  } });
+  const live = assessContacts(bot, [{ id: 7, name: "zombie", distance: 3, inContact: true }], { resolvedIds: new Set(), attackerIds: new Set() }).margin!;
+  assert.equal(Number(fresh.toFixed(2)), 2.13);
+  assert.ok(live < fresh);
+  assert.equal(result.termination, "outmatched");
+  assert.match(stopText(result), /Refused to go on: the selected zombie/);
+  assert.equal(result.hunt.targetsEngaged, 0);
+  assert.deepEqual(combat.policy.quarry, []);
+  }
+});
+
+test("a later-leg gate reads the connection's observed hit rather than only the species damage", () => {
+  const { bot, effects } = marginScene();
+  carriedCountField(harnesses.get(bot)!, "stone_sword").count = 1;
+  using perception = new CombatPerception(bot);
+  const combatContext = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  const checks = huntAdmissionChecks(bot, huntRequest("zombie"), { ...effects, combatContext }, () => 0, () => {});
+  assert.equal(checks.admit(), null);
+  harnesses.get(bot)!.combat.hurtBot(5, 7);
+  assert.ok(assessSpecies(bot, "zombie").margin! >= 1.5, "species damage alone would still admit this leg");
+  const refusal = checks.leg(bot.entities[7]!);
+  assert.equal(refusal?.termination, "outmatched");
+  assert.equal(refusal?.reason, "[HUNT_OUTMATCHED] Refused to go on: the selected zombie leaves a melee margin of 0.96, under fight_margin 1.5; 0 of 1 carried.");
+});
+
+test("a refused quarry gets no exemption and the next cow hunt can pursue on the same bot", async () => {
+  const { bot, effects, combat } = marginScene();
+  const action = createCollectMobDropAction(bot, fakeNavigation, combat, createDiscardedItems(), effects);
+  const lifetime = new AbortController();
+  try {
+    const run = action.begin!(huntRequest("zombie"), lifetime.signal, () => {});
+    const result = await run({});
+    assert.equal(result.termination, "outmatched");
+    assert.deepEqual(combat.policy.quarry, [], "refused zombie must immediately use the ordinary reflex margin");
+    let pursued = false;
+    const next = await huntMob(bot, huntRequest("cow"), {}, {
+      ...effects, pursue: async () => { pursued = true; return { status: "no_targets", reason: null }; },
+    });
+    assert.equal(pursued, true);
+    assert.equal(next.termination, "no_loaded_targets");
+  } finally { lifetime.abort(); }
+});
+
+test("a reflex resume keeps 2 of 5 drops and an admitted quarry until the later-leg refusal", async () => {
+  const { bot, inventory, effects, combat } = marginScene();
+  carriedCountField(harnesses.get(bot)!, "stone_sword").count = 1;
+  let entered!: () => void;
+  const firstRun = new Promise<void>((resolve) => { entered = resolve; });
+  let runs = 0;
+  const pursue: HuntMobDependencies["pursue"] = async (pursuit) => {
+    assert.deepEqual(combat.policy.quarry, ["zombie"]);
+    if (++runs > 1) return pursueLoaded(bot)(pursuit);
+    inventory.count = 2;
+    entered();
+    await new Promise<void>((resolve) => pursuit.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    return { status: "stopped", reason: "reflex" };
+  };
+  const action = createCollectMobDropAction(bot, fakeNavigation, combat, createDiscardedItems(), { ...effects, pursue });
+  const runner = new ActionRunner();
+  const pending = runner.run({ ...action, execution: { kind: "resumable_task" } }, { mob_name: "zombie", drop_name: "white_wool", count: 5 });
+  await firstRun;
+  const claim = runner.claim("hunger_reflex", "Eating during hunt", async () => {
+    assert.deepEqual(combat.policy.quarry, ["zombie"]);
+    bot.entities[7]!.equipment[0] = itemOf(bot.registry, "stone_sword");
+    return { value: null, continuation: { kind: "resume" as const } };
+  });
+  assert.equal(claim.kind, "claimed");
+  const output = await pending;
+  assert.ok("hunt" in output.result);
+  if (!("hunt" in output.result)) throw new Error("missing hunt evidence");
+  assert.equal(output.result.termination, "outmatched");
+  assert.equal(output.result.hunt.gained, 2);
+  assert.equal(output.result.status, "partial");
+  assert.match(output.result.error ?? "", /Refused to go on:.*2 of 5 carried/);
+  assert.deepEqual(combat.policy.quarry, []);
+});
+
+test("an admitted cow remains declared through its request lifetime and is cleared at its end", async () => {
+  const { bot, effects, combat } = marginScene();
+  const lifetime = new AbortController();
+  const action = createCollectMobDropAction(bot, fakeNavigation, combat, createDiscardedItems(), {
+    ...effects, pursue: async () => { assert.deepEqual(combat.policy.quarry, ["cow"]); return { status: "no_targets", reason: null }; },
+  });
+  try {
+    const run = action.begin!(huntRequest("cow"), lifetime.signal, () => {});
+    assert.deepEqual(combat.policy.quarry, [], "begin has not admitted the quarry yet");
+    await run({});
+    assert.deepEqual(combat.policy.quarry, ["cow"]);
+  } finally { lifetime.abort(); }
+  assert.deepEqual(combat.policy.quarry, []);
+});
 
 /** A skeleton by `kind`, a hoglin only by the registry category its `type` contradicts. */
 for (const mobName of ["skeleton", "hoglin"])
@@ -249,7 +412,9 @@ for (const loss of ["broken", "forbidden"] as const) {
     // A shield lost after the hunt began is named as lost; a policy that forbids shields keeps its own refusal.
     assert.match(
       result.error ?? "",
-      loss === "broken" ? /no shield remains after the hunt began/ : /the combat policy forbids shield use/,
+      loss === "broken"
+        ? /^\[HUNT_NO_SHIELD\] Refused to go on: no shield remains after the hunt began; 1 of 2 carried; allow_without_shield: true accepts unblocked hits\./
+        : /the combat policy forbids shield use/,
     );
     assert.equal(result.hunt.gained, 1);
     assert.equal(result.hunt.targetDeathsObserved, 1);
@@ -279,37 +444,6 @@ function stopText(result: Awaited<ReturnType<typeof huntMob>>): string {
   return result.error ?? "";
 }
 
-/**
- * Two skeletons in sight, the nearer killed by the leg that collects its drop, so the next leg of the same run
- * checks the shield. `afterKill` runs on that drop, and `shieldPermitted` answers the policy.
- */
-function huntLosingShieldOnKill(afterKill: (bot: Bot) => void, shieldPermitted: () => boolean = () => true) {
-  const inventory = { count: 0 };
-  const type = minecraftData("1.21.4").entitiesByName.skeleton.id;
-  const bot = carryingShield(
-    huntBot([mob(7, type, "skeleton", 3, "Hostile mobs"), mob(8, type, "skeleton", 5, "Hostile mobs")], inventory),
-  );
-  return huntMob(bot, { ...huntRequest("skeleton"), count: 2, observeForMs: 5_000 }, {}, {
-    ...dependencies(bot, inventory, [died(2, 3)]),
-    shieldPermitted,
-    collectDropAfterDeath: async () => {
-      inventory.count += 1;
-      afterKill(bot);
-      return { kind: "collected" };
-    },
-  });
-}
-
-test("a shield lost after the hunt began is named as lost, with the drops carried", async () => {
-  const result = await huntLosingShieldOnKill(loseShield);
-
-  assert.equal(result.termination, "shield_required");
-  assert.match(
-    stopText(result),
-    /^\[HUNT_NO_SHIELD\] Refused to go on: no shield remains after the hunt began; 1 of 2 carried; allow_without_shield: true accepts unblocked hits\./,
-  );
-});
-
 /** Put a shield in the off-hand slot, or take the one there out, as the server's `set_slot` would (slot 45). */
 function setOffHandShield(bot: Bot, carried: boolean): void {
   const offHand = 45;
@@ -338,12 +472,4 @@ test("a spare shield in the inventory lets the hunt go on after the off-hand one
 
   assert.equal(result.status, "succeeded");
   assert.equal(result.hunt.gained, 2);
-});
-
-test("the default request does not opt out of the shield gate", () => {
-  assert.equal(parseHuntMobRequest({ mob_name: "skeleton", drop_name: "bone" }).allowWithoutShield, false);
-  assert.equal(
-    parseHuntMobRequest({ mob_name: "skeleton", drop_name: "bone", allow_without_shield: true }).allowWithoutShield,
-    true,
-  );
 });

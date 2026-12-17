@@ -353,3 +353,30 @@ test("an abandoned run that wakes later does not clear the next run's controls",
   actuator.gates.shift()?.();
   assert.equal((await next.handle.outcome).kind, "completed");
 });
+
+// ── Arrivals that answer at once ─────────────────────────────────────────────
+
+test("a run whose arrival work answers at once lets a due timer run, and a cancel there ends it", async (t) => {
+  const actuator = new FakeNavigationBot();
+  actuator.current = observation(5);
+  const cancel = new AbortController();
+  let fired = false;
+  const timer = setTimeout(() => {
+    fired = true;
+    cancel.abort("heartbeat");
+  }, 0);
+  t.after(() => clearTimeout(timer));
+  let arrivals = 0;
+  // The frozen clock keeps the repeated-arrival failure out of it: only the timer, or the count, ends the run.
+  const outcome = await settle(createNavigator({ world: flatWorld(), bot: actuator, now: () => 0 }), {
+    goal: exactBlockGoal({ x: 5, y: 63, z: 0 }),
+    policy: walking(),
+    signal: cancel.signal,
+    onArrival: () => {
+      arrivals += 1;
+      return { kind: arrivals < 200_000 ? "continue" : "completed" };
+    },
+  });
+  assert.equal(fired, true, `no turn in ${arrivals} arrivals`);
+  assert.equal(outcome.kind, "stopped");
+});

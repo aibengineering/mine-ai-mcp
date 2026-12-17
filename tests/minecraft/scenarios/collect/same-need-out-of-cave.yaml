@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+name: same-need-out-of-cave
+tags: [acceptance]
+description: A cave-only deepslate request can collect open stone for the same recipe and leave the site.
+world:
+  type: flat
+  time: noon
+  difficulty: normal
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset:
+  - "fill -18 -60 -8 16 -38 8 air"
+geometry:
+  - fill: { block: andesite, from: [-18, -60, -8], to: [16, -49, 8] }
+  - fill: { block: stone, from: [-14, -48, -1], to: [-14, -47, 1] }
+  - fill: { block: air, from: [1, -49, -1], to: [1, -46, 1] }
+  - fill: { block: air, from: [2, -50, -1], to: [2, -47, 1] }
+  - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
+  - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
+  - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
+  - fill: { block: air, from: [6, -52, -1], to: [6, -52, 1] }
+  - fill: { block: air, from: [6, -54, -1], to: [8, -53, 1] }
+  - fill: { block: deepslate, from: [9, -54, -1], to: [9, -53, 1] }
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -48, 0.5]
+    equipment: { mainhand: iron_pickaxe }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/cave-collection.ts]
+params:
+  control: { block_name: deepslate, count: 2, max_distance: 32, scaffold: false }
+  cautious: { block_name: deepslate, count: 2, max_distance: 32, scaffold: false, cave_caution: 1, for_item: stone_pickaxe }
+  substitute: { asked: cobbled_deepslate, took: cobblestone, count: 2 }
+  checkpoint: [0, -48, 0]
+  caveCells: [[9, -54, -1], [9, -54, 0], [9, -54, 1], [9, -53, -1], [9, -53, 0], [9, -53, 1]]
+  openCells: [[-14, -48, -1], [-14, -48, 0], [-14, -48, 1], [-14, -47, -1], [-14, -47, 0], [-14, -47, 1]]
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: hasItem, item: cobbled_deepslate, count: 2 }
+    - { kind: hasItem, item: cobblestone, count: 2 }
+    - { kind: completion }

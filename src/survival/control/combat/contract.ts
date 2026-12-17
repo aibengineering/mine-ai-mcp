@@ -67,8 +67,10 @@ export type CombatOutcome =
     })
   /** A different immediate danger must be handled before this target can be pursued. */
   | (CombatResult<"defence_required"> & { readonly observation: string })
+  /** Health fell under critical_health and the reflex's hide or evade takes over (plan 2026-12-13-l6fix-fight-health). */
+  | (CombatResult<"handed_over"> & { readonly observation: string })
   /** No route reached the target; the caller must decide, because retrying is being shot for nothing. */
-  | (CombatResult<"unreachable"> & { readonly observation: string; readonly premise?: "no_confirmed_damage" })
+  | (CombatResult<"unreachable"> & { readonly observation: string; readonly premise?: "no_confirmed_damage" | "no_melee_stance" })
   | (CombatResult<"failed"> & { readonly observation: string });
 
 export interface CombatResult<Kind extends string> {
@@ -92,7 +94,17 @@ export interface CombatResult<Kind extends string> {
 
 export type CombatEngagement = { readonly kind: "mob" | "end"; readonly targetId: number };
 
+/** A caller's pursuit lifetime can stop quarry work without cancelling its physical owner. */
+export interface CombatPursuitControl {
+  readonly signal: AbortSignal;
+  reason(): string;
+  observeActivity(read: () => boolean): () => void;
+  confirmedDamage(): void;
+}
+
 export interface CombatController {
+  /** Release the default controller's policy observer when its runtime closes or fails to open. */
+  releasePolicyObservation?(): void;
   readonly policy: SurvivalPolicyState;
   resourceRefusal(target: Parameters<Bot["attack"]>[0], policy: Readonly<CombatPolicy>): string | null;
   runEnd(
@@ -112,7 +124,7 @@ export interface CombatController {
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean },
+    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
   ): Promise<CombatOutcome>;
   stop(reason: string): Promise<void>;
   /** The caller retains ownership until protection/separation succeeds or its physical limits are observed. */

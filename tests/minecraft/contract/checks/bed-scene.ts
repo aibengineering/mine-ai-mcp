@@ -1,9 +1,10 @@
 /** The bed checks' shared scene and steps: a red bed beside the feet, what the client hears when it is slept in, and a sleep that is tried. */
 import assert from "node:assert/strict";
 import type { Block } from "prismarine-block";
+import { SERVER_ANSWER_TICKS } from "../../../../src/world/world-age.ts";
 import type { ContractFixture } from "../checks.ts";
 import { ANSWER_WALL_MS, answerArrives } from "../server-answer.ts";
-import { type ContractBot, type ContractSubject, settleWithin } from "../subject.ts";
+import { type ContractBot, type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
 
 /** A red bed one block east of the feet, its head further east (`bed.js:parseBedMetadata`: facing east puts the head at +x). */
 export const BED_FOOT = [1, -60, 0] as const;
@@ -16,6 +17,41 @@ export const BED_FIXTURE: ContractFixture = {
   carried: {},
   position: [0.5, -60, 0.5],
 };
+
+/** A value as JSON text for a check's failure message, bigints included. */
+export const textOf = (value: unknown): string => JSON.stringify(value, (_key, field: unknown) => (typeof field === "bigint" ? `${field}n` : field));
+
+/** A bed cell as the server names it in the bed's half: `head`, `foot`, or `other` for any other cell. */
+export type Half = "head" | "foot" | "other";
+
+/** Which bed cell a protocol location (plain `{x, y, z}`) is, by its coordinates. */
+export function halfOf(subject: ContractSubject, location: { x: number; y: number; z: number }): Half {
+  const same = (local: LocalPoint) => {
+    const cell = subject.world(local);
+    return cell.x === location.x && cell.y === location.y && cell.z === location.z;
+  };
+  if (same(BED_HEAD)) return "head";
+  if (same(BED_FOOT)) return "foot";
+  return "other";
+}
+
+/** The cells of a 1.21.4 multi-block change with their state: record = stateId << 12 | x << 8 | z << 4 | y, section-local (`blocks.js:369-372`); the section origin is chunkCoordinates x 16, y 16, z 16. */
+export function recordCells(packet: { chunkCoordinates: { x: number; y: number; z: number }; records: number[] }): { location: { x: number; y: number; z: number }; state: number }[] {
+  return packet.records.map(record => ({
+    location: { x: packet.chunkCoordinates.x * 16 + ((record >> 8) & 0xf), y: packet.chunkCoordinates.y * 16 + (record & 0xf), z: packet.chunkCoordinates.z * 16 + ((record >> 4) & 0xf) },
+    state: record >> 12,
+  }));
+}
+
+/** The bed window Mineflayer allows a sleep in: the day times `bed-sleep-and-wake` names (12541 to 23458). */
+export const NIGHT_FROM = 12_541;
+export const WINDOW_END = 23_458;
+
+/**
+ * The latest the dawn wake of a sleep begun at day time `sleepStart` is accepted, in server ticks: the ticks to the window's end, the answer's own
+ * 40 ticks (`SERVER_ANSWER_TICKS`) and two time packets (20 ticks each) for the age read stale at each end.
+ */
+export const dawnWakeGiveUpTicks = (sleepStart: number): number => WINDOW_END - sleepStart + 1 + SERVER_ANSWER_TICKS + 2 * 20;
 
 /** The sleep Mineflayer waits for (`bed.js:waitUntilSleep`) is its own 3 s timer on the wall clock, a client duration the server's ticks do not move; one more second so its error is the one seen. */
 export const SLEEP_WALL_MS = 4_000;

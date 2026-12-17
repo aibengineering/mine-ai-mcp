@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import * as importGraph from "./import-graph.js";
 import {
   aliasesFromPackageJson,
   buildReverseGraph,
@@ -271,4 +272,97 @@ test("import = require, a multi-line type import and a dynamic import are import
     "scenarios/src/lazy.ts": 'export const load = () => import("#src/a.js");',
   });
   expect([...projectsImporting(["src/a.ts"], graph, PROJECT_DIRS).keys()].sort()).toEqual(["brain/", "scenarios/", "tests/"]);
+});
+
+test("a test loading a module from a string path in an --eval probe reaches it (merge 8ac7e590)", () => {
+  const files = {
+    "tests/minecraft/client-host.ts": 'import "./scenario-transport.ts";',
+    "tests/minecraft/scenario-transport.ts": "export const t = 1;",
+    "tests/minecraft/drivers/productive-progress.test.ts":
+      'const hosts = [{ host: "./tests/minecraft/client-host.ts" }];\nconst probe = (host) => `await import(${JSON.stringify(host)})`;',
+  };
+  const probeTest = { file: "tests/minecraft/drivers/productive-progress.test.ts", depth: 2, from: "tests/minecraft/scenario-transport.ts" };
+  expect(reached(files, ["tests/minecraft/scenario-transport.ts"]).tests).toEqual([probeTest]);
+  expect(reached(files, ["tests/minecraft/client-host.ts"]).tests).toEqual([{ ...probeTest, depth: 1, from: "tests/minecraft/client-host.ts" }]);
+});
+
+test("a test naming a sibling file relative to itself reaches it", () => {
+  const result = reached(
+    { "src/x/a.test.ts": 'const url = new URL("./fixture.ts", import.meta.url);', "src/x/fixture.ts": "export const f = 1;" },
+    ["src/x/fixture.ts"],
+  );
+  expect(testNames(result)).toEqual(["src/x/a.test.ts"]);
+});
+
+test("a string path gives no edge outside a test, to a missing file, to a test, or to the test itself", () => {
+  const graph = graphOf({
+    "src/load.ts": 'export const p = "./src/g.ts";',
+    "src/t.test.ts": 'const a = "./src/none.ts";\nconst b = "./src/u.test.ts";\nconst c = "./src/t.test.ts";',
+    "src/u.test.ts": "export const u = 1;",
+    "src/g.ts": "export const g = 1;",
+  });
+  expect(graph.stringImporters.get("src/g.ts")).toBeUndefined();
+  expect(graph.stringImporters.get("src/none.ts")).toBeUndefined();
+  expect(graph.stringImporters.get("src/u.test.ts")).toBeUndefined();
+  expect(graph.stringImporters.get("src/t.test.ts")).toBeUndefined();
+});
+
+test("a string path is no import and no typecheck importer", () => {
+  const graph = graphOf({ "src/g.ts": "export const g = 1;", "src/t.test.ts": 'const p = "./src/g.ts";' });
+  expect(graph.importers.get("src/g.ts")).toBeUndefined();
+  expect(graph.typeImporters.get("src/g.ts")).toBeUndefined();
+  expect([...graph.stringImporters.get("src/g.ts")!]).toEqual(["src/t.test.ts"]);
+});
+
+test("both candidates count: the root form and the test-relative form of one string", () => {
+  const files = {
+    "src/x/y.ts": "export const y = 1;",
+    "src/x/src/x/y.ts": "export const z = 1;",
+    "src/x/b.test.ts": 'const p = "./src/x/y.ts";',
+  };
+  const graph = graphOf(files);
+  expect(importGraph.stringPathTargets("src/x/b.test.ts", files["src/x/b.test.ts"], new Set(Object.keys(files)))).toEqual([
+    "src/x/src/x/y.ts",
+    "src/x/y.ts",
+  ]);
+  expect([...graph.stringImporters.get("src/x/y.ts")!]).toEqual(["src/x/b.test.ts"]);
+  expect([...graph.stringImporters.get("src/x/src/x/y.ts")!]).toEqual(["src/x/b.test.ts"]);
+});
+
+test("an unparsed test keeps its string edges", () => {
+  const graph = graphOf({ "src/g.ts": "export const g = 1;", "src/z.test.ts": 'const p = "./src/g.ts";\nconst = ;' });
+  expect(graph.unparsed).toEqual(["src/z.test.ts"]);
+  expect([...graph.stringImporters.get("src/g.ts")!]).toEqual(["src/z.test.ts"]);
+});
+
+test("string edges never evict a test the imports select", () => {
+  const files = {
+    "src/p.ts": "export const p = 1;",
+    "src/q.ts": 'import { p } from "./p.js";\nexport const q = p;',
+    "src/p.test.ts": 'import { p } from "./p.js";\nconsole.log(p);',
+    "src/q1.test.ts": 'import { q } from "./q.js";\nconsole.log(q);',
+    "src/q2.test.ts": 'import { q } from "./q.js";\nconsole.log(q);',
+    "src/s.test.ts": 'const name = "./src/q.ts";',
+  };
+  const result = reached(files, ["src/p.ts"], 2, 3);
+  expect(testNames(result)).toEqual(["src/p.test.ts", "src/q1.test.ts", "src/q2.test.ts"]);
+  expect(result.dropped).toBe(1);
+  expect(result.stringOnly).toBe(0);
+  const withT = { ...files, "src/t.test.ts": 'const name = "./src/p.ts";' };
+  const result2 = reached(withT, ["src/p.ts"], 2, 3);
+  expect(testNames(result2)).toEqual(["src/p.test.ts", "src/q1.test.ts", "src/q2.test.ts", "src/t.test.ts"]);
+  expect(result2.dropped).toBe(1);
+  expect(result2.stringOnly).toBe(1);
+});
+
+test("stringPathTargets returns sorted targets whatever their order in the source", () => {
+  const source = 'const b = "./src/z.ts";\nconst a = "./src/a.ts";\n';
+  const known = new Set(["src/x/t.test.ts", "src/z.ts", "src/a.ts"]);
+  expect(importGraph.stringPathTargets("src/x/t.test.ts", source, known)).toEqual(["src/a.ts", "src/z.ts"]);
+});
+
+test("stringPathTargets: root, test-relative and backtick forms; a .js string or a path with a space gives no target", () => {
+  const known = new Set(["src/a.ts", "src/d/e.ts", "src/x/c.tsx", "src/x/g.ts", "src/x/h h.ts"]);
+  const source = 'const r = ["./src/a.ts", "../d/e.ts", `./src/x/c.tsx`, "./src/x/g.js", "./src/x/h h.ts"];';
+  expect(importGraph.stringPathTargets("src/x/t.test.ts", source, known)).toEqual(["src/a.ts", "src/d/e.ts", "src/x/c.tsx"]);
 });

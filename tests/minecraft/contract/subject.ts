@@ -8,6 +8,7 @@ import type { ArenaFrame } from "../arena/frame.ts";
 import { joinOnFake, joinOnServer } from "./other-player.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
+import { acknowledgedCommand } from "../drivers/server-commands.ts";
 
 export { blockArgument } from "./subject-position.ts";
 
@@ -34,6 +35,10 @@ export interface ContractSubject {
   readonly bot: ContractBot;
   /** The shared fake has no chunk-packet loading; a server subject can request a reload by teleport. */
   readonly chunkPackets: "not-simulated" | "server";
+  /** Change mode after the server acknowledges it. */
+  setGameMode(mode: Bot["game"]["gameMode"]): Promise<void>;
+  /** Query the measured single-stack fixture; the fake reads its client inventory after a server answer. */
+  carriedCountIs(name: string, count: number): Promise<boolean>;
   /** Where an arena-local point is in the world this subject runs in: a check names every cell and position through it, so one check runs in any lane. */
   world(local: LocalPoint): Vec3;
   /** Let `ms` pass: real time on a server, `clock.advance` on the fake. */
@@ -66,6 +71,8 @@ export interface ContractSubject {
   hurtBot(amount: number, sourceId: number | null, arrowId?: number): Promise<void>;
   /** The server kills a mob (`/kill`); resolves once the client heard it die. */
   kill(entityId: number): Promise<void>;
+  /** Set a tracked entity's health through a server edit; the check waits for its metadata answer. */
+  setEntityHealth(entity: Entity, health: number): Promise<void>;
   /** The server kills the bot (`/kill` on her name); resolves once the client heard her die (`death`). The client asks to respawn by itself, as Mineflayer's `health.js` does. */
   killBot(): Promise<void>;
   /** A creeper ignited with no fuse explodes at `position`, breaking no block; resolves once the client heard the explosion. */
@@ -294,6 +301,35 @@ function serverTicksPassed(subject: Pick<ContractSubject, "bot" | "now" | "wait"
   return holdsWhileMoving(subject, () => moved() >= ticks, () => subject.bot.time.age, stallMs);
 }
 
+/** Deliver the measured mode and inventory answers on the fake server's clock. */
+function fakeGameActions(bot: Bot, afterAnswer: <T>(run: () => T, what: string) => Promise<T>): Pick<ContractSubject, "setGameMode" | "carriedCountIs"> {
+  return {
+    async setGameMode(mode) {
+      if (mode !== "survival" && mode !== "adventure") throw new Error(`unmeasured fake game mode: ${mode}`);
+      let active = true;
+      try {
+        await afterAnswer(() => {
+          if (!active || bot.game.gameMode === mode) return;
+          bot.game.gameMode = mode;
+          bot._client.emit("game_state_change", { reason: "change_game_mode", gameMode: mode === "adventure" ? 2 : 0 });
+        }, "setGameMode");
+      } finally { active = false; }
+    },
+    carriedCountIs: (name, count) => afterAnswer(() => bot.inventory.count(bot.registry.itemsByName[name]!.id, null) === count, "carriedCountIs"),
+  };
+}
+
+/** Query mode and carried items through acknowledged commands on the real server. */
+function serverGameActions(bot: Bot): Pick<ContractSubject, "setGameMode" | "carriedCountIs"> {
+  return {
+    async setGameMode(mode) {
+      if (!await acknowledgedCommand({ bot }, [`gamemode ${mode} @s`], `if entity @s[gamemode=${mode}]`)) throw new Error(`${mode} mode not acknowledged`);
+      if (bot.game.gameMode !== mode) throw new Error(`${mode} mode client state disagrees`);
+    },
+    carriedCountIs: (name, count) => acknowledgedCommand({ bot }, [], `if items entity @s hotbar.* minecraft:${name}[count=${count}]`),
+  };
+}
+
 /** The fake's subject: time is the harness clock (mocked, so code reading the globals sees it too). */
 export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): ContractSubject {
   const { bot, clock, combat, entities, server } = harness;
@@ -315,6 +351,7 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     world: (local) => new Vec3(...arena.world(local)),
     wait,
     now,
+    ...fakeGameActions(bot, afterAnswer),
     serverTicks: (ticks, wallMs) => serverTicksPassed({ bot, now, wait }, ticks, wallMs),
     // Sent now and not awaited here: the check goes on, and its own waits move the clock that runs the answer.
     serverGameTime: () => new Promise<number>((resolve) => server.answer(() => resolve(server.gameTime))),
@@ -348,6 +385,9 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     },
     async kill(entityId) {
       await afterAnswer(() => combat.kill(entityId), "kill");
+    },
+    async setEntityHealth(entity, health) {
+      await afterAnswer(() => combat.updateEntityHealth(entity.id, health), "setEntityHealth");
     },
     async killBot() {
       await afterAnswer(() => combat.setHealth(0), "killBot");
@@ -422,6 +462,7 @@ export function serverContractSubject(bot: Bot, arena: ArenaFrame): ContractSubj
     world,
     wait,
     now,
+    ...serverGameActions(bot),
     serverTicks: (ticks, wallMs) => serverTicksPassed({ bot, now, wait }, ticks, wallMs),
     serverGameTime: gameTimeQueries.ask,
     joinPlayer: (name) => joinOnServer(bot, name),
@@ -507,8 +548,9 @@ async function explodeOnServer(bot: Bot, position: Vec3, at: (cell: Vec3) => str
 }
 
 /** The subject's means on mobs, projectiles and fireballs on a real server (op commands), `at` writing a position for a command. */
-function serverMobActions(bot: Bot, at: (cell: Vec3) => string): Pick<ContractSubject, "summonMob" | "removeMob" | "launchFireball" | "clearFireballs" | "shootBot"> {
+function serverMobActions(bot: Bot, at: (cell: Vec3) => string): Pick<ContractSubject, "summonMob" | "removeMob" | "launchFireball" | "clearFireballs" | "shootBot" | "setEntityHealth"> {
   return {
+    async setEntityHealth(entity, health) { bot.chat(`/data merge entity ${entity.uuid} {Health:${health.toFixed(1)}f}`); },
     async summonMob(name, position, nbt) {
       const spawned = spawnedNear(bot, name, position, `/summon ${name}`);
       bot.chat(`/summon ${name} ${at(position)}${nbt === undefined ? "" : ` ${nbt}`}`);

@@ -8,6 +8,7 @@ import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../src/world/world-age.
 import { observeScenarioPlayerPreparation } from "./player-preparation.ts";
 import { watchServerTags } from "../../src/world/server-tags.ts";
 import { watchAirHistory } from "../../src/world/air-supply.ts";
+import { watchPlacedLights } from "../../src/world/placed-lights.ts";
 
 type PreparationSession = Pick<NodeClientSession, "scenario" | "signal" | "ready" | "arranged">;
 
@@ -82,6 +83,7 @@ export function createScenarioBot(session: NodeClientSession): Bot {
   });
   watchServerTags(bot);
   watchAirHistory(bot);
+  watchPlacedLights(bot);
   // Match the MCP host's allowance for runtime observers.
   bot.setMaxListeners(40);
   bot.on("error", (error) => session.log(`bot error: ${error.message}`));

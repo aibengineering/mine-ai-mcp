@@ -11,7 +11,7 @@ const DONE_AFTER_PART = "done after part";
 export function repeatSendBack(label: string, last: StepRecord | undefined, resent: Set<string>): string | null {
   if (last !== undefined && last.outcome === "done" && last.goesOn === undefined && !last.sendAgain && last.step === label && !resent.has(label)) {
     resent.add(label);
-    return `"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`;
+    return `"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`;
   }
   return null;
 }

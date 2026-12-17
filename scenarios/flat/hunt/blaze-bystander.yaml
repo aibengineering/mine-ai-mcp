@@ -32,6 +32,7 @@ client:
   command: bun
   args: ["../../src/client-host.ts", "./blaze-bystander.ts"]
 params:
+  allow_below_margin: true
   mob_name: blaze
   drop_name: blaze_rod
   count: 1

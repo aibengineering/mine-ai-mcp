@@ -184,9 +184,32 @@ const itemFamiliesStep: MigrationStep = {
 
 export const BOT_DATA_STEPS: readonly MigrationStep[] = [baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep];
 
-/** The world file's own steps (same two rules as the bot file's): step 1 is the latest `world-data.sql`. */
+/** Whether the table exists and lacks the column. */
+function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {
+  const columns = database.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[];
+  return columns.length > 0 && !columns.some((existing) => existing.name === column);
+}
+
+/**
+ * A world file of step 1 has no `sky` on its materials and no ground table. The column is added nullable with no default,
+ * so the old rows read NULL ("not known") until a later scan of the chunk writes them again; the latest schema then
+ * creates the ground table (a fresh file already has both: nothing to add).
+ */
+const chunkSkyAndGroundStep: MigrationStep = {
+  version: 2,
+  name: "chunk-sky-and-ground",
+  up(database) {
+    if (tableMissingColumn(database, "frontier_chunk_materials", "sky")) {
+      database.exec("ALTER TABLE frontier_chunk_materials ADD COLUMN sky TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'))");
+    }
+    database.exec(WORLD_DATA_SCHEMA);
+  },
+};
+
+/** The world file's own steps (same two rules as the bot file's): step 1 is the latest `world-data.sql` of its day. */
 export const WORLD_DATA_STEPS: readonly MigrationStep[] = [
   { version: 1, name: "baseline", up: (database) => void database.exec(WORLD_DATA_SCHEMA) },
+  chunkSkyAndGroundStep,
 ];
 
 /** The version a file has after every step of `steps` ran. */

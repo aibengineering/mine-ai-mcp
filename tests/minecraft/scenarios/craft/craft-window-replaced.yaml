@@ -1,0 +1,29 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-window-replaced
+tags: [regression]
+description: >-
+  A chest is opened while the executor still awaits its native table craft at the cursor store, then the old call is released,
+  with the foreground still running and after it was cancelled. The chest must stay the current window and receive no
+  click or close; the next craft must make four stairs each time.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+  - fill: { block: chest, from: [0, -59, 2], to: [0, -59, 2] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 18 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: replaced }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 8 }

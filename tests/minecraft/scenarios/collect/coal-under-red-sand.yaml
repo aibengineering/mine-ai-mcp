@@ -1,0 +1,66 @@
+template: ../../templates/flat-single-action.yaml
+
+name: coal-under-red-sand
+tags: [regression]
+description: >-
+  Red sand is not a falling block for the planner, so the dune lands on the
+  miner while collecting coal beneath it.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -20 -59 -20 20 -40 20 air"
+
+geometry:
+  - fill: { block: stone, from: [-16, -60, -16], to: [16, -60, 16] }
+  - fill: { block: red_sand, from: [-8, -59, -4], to: [0, -52, 4] }
+  - setblock: { block: coal_ore, at: [-4, -57, 0] }
+  - setblock: { block: coal_ore, at: [-4, -57, 1] }
+  - setblock: { block: coal_ore, at: [-4, -56, 1] }
+  - setblock: { block: coal_ore, at: [-4, -58, 1] }
+  - setblock: { block: coal_ore, at: [-5, -58, 1] }
+  - setblock: { block: coal_ore, at: [-3, -57, 1] }
+  - setblock: { block: coal_ore, at: [-4, -57, 2] }
+  - setblock: { block: coal_ore, at: [-4, -58, 2] }
+  - setblock: { block: coal_ore, at: [-4, -56, 2] }
+
+players:
+  - name: Collector
+    pos: [6, -59, 0]
+    inventory:
+      - { item: diamond_pickaxe, count: 1 }
+      - { item: diamond_shovel, count: 1 }
+      - { item: cobblestone, count: 64 }
+
+params:
+  action: collect_block
+  input:
+    block_name: coal_ore
+    count: 8
+    scaffold: true
+
+tick:
+  - "gamemode spectator @a[name=!Collector,gamemode=!spectator]"
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - kind: hasItem
+      who: Collector
+      item: coal
+      count: 8
+    - kind: health
+      who: Collector
+      health: 20
+    - kind: completion
+      who: Collector
+    - { kind: survive, who: Collector, seconds: 1 }

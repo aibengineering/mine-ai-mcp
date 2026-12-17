@@ -6,7 +6,7 @@ export const combatPolicySchema = z.strictObject({
   hide: z
     .enum(["never", "when_recovery_possible", "when_exposed"])
     .describe(
-      "Permission for automatic enclosure. when_exposed also permits emergency cover without healing prerequisites; ordinary shelter triggers still apply.",
+      "Permission for automatic enclosure. when_recovery_possible also permits cover from a shooter when the bot cannot heal; when_exposed also permits emergency cover without healing prerequisites; ordinary shelter triggers still apply.",
     ),
   recover: z
     .enum(["never", "when_possible"])
@@ -14,6 +14,9 @@ export const combatPolicySchema = z.strictObject({
   retreat: z.boolean().describe("Permit combat-owned separation movement, without specifying a travel destination."),
   melee: z.boolean(),
   bow: z.boolean(),
+  prefer_ranged: z.boolean().describe(
+    "With a permitted bow and arrows, fight from a bow firing line against every target and use melee only in contact; without them, fight up close. False: close in, shooting only beyond 6 blocks on the way and at ranged attackers.",
+  ),
   shield: z.boolean(),
   fight_margin: z.number().finite().min(0).max(10)
     .describe("Minimum melee advantage for automatic fighting; contact defence and a hunt's quarry remain separate."),
@@ -32,6 +35,8 @@ export const combatPolicySchema = z.strictObject({
     .min(0)
     .max(20)
     .describe("Below this health, observed nearby threats can trigger emergency protection before contact."),
+  guard_min_health: z.number().finite().min(0).max(20).nullable()
+    .describe("Health under which the stationary projectile guard is not raised; null follows critical_health; 0 raises a carried shield whatever the health."),
   recover_to_health: z
     .number()
     .finite()
@@ -86,11 +91,13 @@ export const DEFAULT_COMBAT_POLICY: Readonly<CombatPolicy> = Object.freeze({
   retreat: true,
   melee: true,
   bow: true,
+  prefer_ranged: false,
   shield: true,
   fight_margin: 1.5,
   terrain: Object.freeze({ dig: true, place: true }),
   engage_min_health: 12,
   critical_health: 8,
+  guard_min_health: null,
   recover_to_health: 18,
   protected_wait_ticks: 300,
   quarry_wait_ticks: 600,

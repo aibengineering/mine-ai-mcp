@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: dry-eyed-unknown-air
+tags: [regression]
+description: Dry-eyed shallow native navigation must not spend the optional air observation window before a route.
+client:
+  command: bun
+  cwd: ../..
+  args: [dry-eyed-unknown-air-client.ts]
+reset: []
+setup:
+  - fill -4 -61 -4 8 -61 4 stone
+  - fill -4 -60 -4 8 -55 4 air
+  - setblock 0 -60 0 water
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: reach
+      who: Actor
+      pos: [5.5, -60, 0.5]
+      radius: 1
+    - kind: completion
+      who: Actor

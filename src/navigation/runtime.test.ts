@@ -9,10 +9,91 @@ import { installNativeDigClock } from "./mineflayer/native-dig-clock.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { type FakeClock, createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { type FakeClock, createFakeBot, createFakeClock, flush, listenerCounts } from "../test-support/fake-bot/index.js";
 import { useNativeDigging } from "../test-support/fake-bot/native-digging.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../survival/state/navigation-policy.js";
+
+for (const ticksPerSecond of [20, 10]) test(`runtime refuses a guarded shallow start before dive controls at ${ticksPerSecond} tps`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, breath } = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63.5, 0.5),
+    groundY: 62, cells: { "0,62,0": "water", "0,63,0": "water" }, server: { ticksPerSecond } });
+  const idleListeners = listenerCounts(bot);
+  const navigation = createNavigationRuntime(bot);
+  const runtimeListeners = listenerCounts(bot);
+  const writes: [string, boolean][] = [];
+  const setControlState = bot.setControlState.bind(bot);
+  bot.setControlState = (control, pressed) => {
+    writes.push([control, pressed]);
+    setControlState(control, pressed);
+  };
+  const request = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 4, y: 63, z: 0 }) };
+  const ordinary = new AbortController();
+  const guarded = new AbortController();
+  let guards = 0;
+  try {
+    breath.hold(300);
+    await clock.advance(50);
+    Reflect.set(bot.entity, "metadata", []);
+    bot.entity.position.y = 63.5;
+    const dive = navigation.navigate({ ...request, stopSignal: ordinary.signal });
+    await flush();
+    // The next client tick sees the shallow body dip before the first air report.
+    bot.entity.position.y = 62;
+    await clock.advance(50);
+    assert.ok(writes.some(([control, pressed]) => control === "jump" && pressed), JSON.stringify(writes));
+    assert.equal(bot.getControlState("jump"), true);
+    ordinary.abort("ordinary probe complete");
+    const stopped = await clock.settle(dive, 1_000);
+    assert.ok(stopped.status === "stopped" && stopped.reason === "ordinary probe complete", JSON.stringify(stopped));
+    assert.equal(bot.getControlState("jump"), false);
+
+    writes.length = 0;
+    bot.entity.position.y = 63.5;
+    const walk = navigation.navigate({ ...request, stopSignal: guarded.signal,
+      supportedWalkGuard: () => { guards++; return "shield does not cover this heading"; } });
+    await flush();
+    bot.entity.position.y = 62;
+    await clock.advance(50);
+    assert.deepEqual({ jumps: writes.filter(([control, pressed]) => control === "jump" && pressed).length,
+      guards, holdingJump: bot.getControlState("jump") }, { jumps: 0, guards: 0, holdingJump: false });
+    assert.deepEqual(writes, []);
+    const refused = await clock.settle(walk, 1_000);
+    assert.equal(refused.status, "stopped", JSON.stringify(refused));
+    assert.equal(refused.routeRefused, true);
+    assert.match(refused.reason, /route_refused:.*dry footing/i);
+    assert.equal(navigation.active, false);
+    assert.deepEqual(listenerCounts(bot), runtimeListeners);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+
+    bot.entity.position.set(2.5, 63, 0.5);
+    bot.entity.velocity.set(0, 0, 0);
+    await clock.advance(50);
+    const next = await clock.settle(navigation.navigate({ ...request, supportedWalkGuard: () => {
+      if (guards++ === 0) assert.deepEqual(writes, [], "dry walk must ask the guard before the first control");
+      return null;
+    } }), 5_000);
+    assert.equal(next.status, "completed", JSON.stringify(next));
+    assert.ok(guards > 0);
+    assert.equal(bot.getControlState("forward"), false);
+    const starting = navigation.navigate({ ...request, supportedWalkGuard: () => assert.fail("takeover precedes admission") });
+    const competing = assert.rejects(navigation.navigate(request), /busy with another request/);
+    await Promise.resolve();
+    assert.equal(navigation.active, true);
+    navigation.releaseForTakeover("defensive takeover at startup");
+    await competing;
+    const takenOver = await clock.settle(starting, 1_000);
+    assert.ok(takenOver.status === "stopped" && takenOver.reason === "defensive takeover at startup", JSON.stringify(takenOver));
+    assert.deepEqual(listenerCounts(bot), runtimeListeners);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  } finally {
+    ordinary.abort("cleanup");
+    guarded.abort("cleanup");
+    await clock.settle(navigation.close(), 5_000);
+  }
+  assert.deepEqual(listenerCounts(bot), idleListeners);
+});
 
 /** Finish the navigation request when excavation has actually cleared its target. */
 function clearedTargetGoal(target: BlockPosition): Goal {
@@ -297,6 +378,43 @@ function waitingRoute(releaseWaitMs?: number, clock?: FakeClock) {
   const goal = exactBlockGoal({ x: 6, y: 64, z: 0 });
   return { bot, clock: clock ?? createFakeClock({ mode: "manual" }), navigation, committed, movements, goal };
 }
+
+test("a sparse cloud keeps an active route stable through radius arrival until removal", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, entities } = createFakeBot({ groundY: 63, clock });
+  const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+  const metadata: unknown[] = [];
+  metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+  const cloud = entities.spawn({ id: 564, name: "area_effect_cloud", position: new Vec3(30, 64, 30), metadata });
+  const navigation = createNavigationRuntime(bot);
+  let firstReady!: () => void, secondReady!: () => void;
+  const first = new Promise<void>(resolve => { firstReady = resolve; });
+  const second = new Promise<void>(resolve => { secondReady = resolve; });
+  const stop = new AbortController();
+  let plans = 0;
+  navigation.onEvent(event => {
+    if (event.kind !== "route_committed") return;
+    if (++plans === 1) firstReady();
+    else { secondReady(); stop.abort("replanned after removal"); }
+  });
+  const route = navigation.navigate({ movements: createMovementPolicy({ allowDigging: false, allowParkour: false }),
+    goal: exactBlockGoal({ x: 6, y: 64, z: 0 }), stopSignal: stop.signal });
+  try {
+    await clock.settle(first, 10_000);
+    for (const radius of [3, 3.1]) {
+      Reflect.set(cloud.metadata, keys.indexOf("radius"), radius);
+      bot.emit("physicsTick");
+      await clock.advance(50);
+      assert.equal(plans, 1);
+    }
+    entities.remove(564);
+    bot.emit("physicsTick");
+    await clock.settle(second, 10_000);
+    await clock.settle(route, 10_000);
+    assert.equal(plans, 2);
+  } finally { stop.abort(); await navigation.close(); }
+});
 
 // Run 14b: a stalled navigate waited for a tick for good and kept the one navigation slot: every later route was
 // refused "Navigation is busy with another request" (172 times) until the run ended.

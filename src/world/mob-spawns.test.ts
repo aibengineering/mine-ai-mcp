@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { zip } from "../test-support/zip.js";
-import { spawnsIn } from "./mob-spawns.js";
+import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsIn } from "./mob-spawns.js";
 import { extractMobSpawns } from "./mob-spawns-extract.js";
 
 const biome = (name: string, spawners: Readonly<Record<string, readonly string[]>>) => ({
@@ -31,4 +31,20 @@ test("a mob spawns in a dimension when one of that dimension's biomes lists it",
 test("no shipped data for the version, or an unknown dimension, says it does not spawn", () => {
   assert.equal(spawnsIn("pig", "overworld", "1.8"), false);
   assert.equal(spawnsIn("pig", undefined, "1.21.4"), false);
+});
+
+test("spawn data lists the biomes and game dimensions of a species", () => {
+  assert.deepEqual(spawnBiomesIn("mooshroom", "overworld", "1.21.4"), ["mushroom_fields"]);
+  assert.deepEqual(spawnDimensionsOf("hoglin", "1.21.4"), ["the_nether"]);
+  assert.deepEqual(spawnBiomesIn("guardian", "overworld", "1.21.4"), []);
+  assert.deepEqual(spawnBiomesIn("mooshroom", "unknown", "1.21.4"), []);
+  assert.equal(hasSpawnData("1.21.4"), true);
+  assert.equal(hasSpawnData("1.8"), false);
+});
+
+test("a biome's game dimension, null for a biome the version does not know", () => {
+  assert.equal(biomeDimension("plains", "1.21.4"), "overworld");
+  assert.equal(biomeDimension("nether_wastes", "1.21.4"), "the_nether");
+  assert.equal(biomeDimension("the_end", "1.21.4"), "the_end");
+  assert.equal(biomeDimension("no_such_biome", "1.21.4"), null);
 });

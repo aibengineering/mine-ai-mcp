@@ -4,6 +4,10 @@ import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
+import { emptyHandWithoutToss } from "../../world/inventory-capacity.js";
+import { compareGear, fitsGearSlot, gearCandidates, gearDataFor, meleeCooldownTicks, OFF_HAND_SLOT, type GearData } from "../../world/gear-rank.js";
+// Re-export the off-hand slot from the shared equipment-slots.ts table for combat readers.
+export { OFF_HAND_SLOT };
 import type { CombatPolicy } from "../policy/combat/contract.js";
 import { permittedCombatItems } from "../policy/combat/permissions.js";
 
@@ -20,8 +24,6 @@ export type CombatLoadout =
 type BowLoadout = Extract<CombatLoadout, { kind: "bow" }>;
 type MeleeLoadout = Extract<CombatLoadout, { kind: "melee" }>;
 
-/** The window slot of the off-hand. */
-export const OFF_HAND_SLOT = 45;
 /** An empty hand's attack speed is four attacks per second. */
 const EMPTY_HAND_COOLDOWN_TICKS = 5;
 /**
@@ -31,20 +33,10 @@ const EMPTY_HAND_COOLDOWN_TICKS = 5;
 const BOW_MINIMUM_RANGE = 6;
 /** Maximum eye-to-body melee reach, shared by ordinary and knockback attacks. */
 export const MELEE_RANGE = 3;
-/** Prefer weapon families in this order, with their conservative full-strength cooldowns. */
-const MELEE_FAMILIES: readonly { readonly family: ItemFamily; readonly cooldownTicks: number }[] = [
-  { family: "sword", cooldownTicks: 13 },
-  { family: "axe", cooldownTicks: 25 },
-  { family: "pickaxe", cooldownTicks: 17 },
-  { family: "shovel", cooldownTicks: 20 },
-  { family: "hoe", cooldownTicks: 20 },
-];
 
 /** Both hands first, then inventory. Selection reads this list without changing equipment. */
 export function readCombatItems(bot: Pick<Bot, "heldItem" | "inventory">): readonly Item[] {
-  return [bot.heldItem, bot.inventory.slots[OFF_HAND_SLOT], ...bot.inventory.items()].filter(
-    (item): item is Item => !!item,
-  );
+  return gearCandidates(bot);
 }
 
 /** The first carried item of `family` with the best rank (an earlier one wins a tie), or null. */
@@ -57,16 +49,18 @@ function bestOfFamily(index: FamilyIndex, carried: readonly Item[], family: Item
   return best;
 }
 
-/** Choose the best ranked item within the first carried weapon family. */
+/** Choose the strongest measured hand item, only when it beats bare-handed damage per second. */
 function selectMeleeWeapon(
   index: FamilyIndex,
   carried: readonly Item[],
+  data: GearData,
 ): { readonly item: Item; readonly cooldownTicks: number } | null {
-  for (const { family, cooldownTicks } of MELEE_FAMILIES) {
-    const item = bestOfFamily(index, carried, family);
-    if (item) return { item, cooldownTicks };
+  let best: Item | null = null;
+  for (const item of carried) {
+    if (!fitsGearSlot(index, data, item, "hand")) continue;
+    if (best === null || compareGear(index, data, "hand", item, best) < 0) best = item;
   }
-  return null;
+  return best === null ? null : { item: best, cooldownTicks: meleeCooldownTicks(data, best.name) };
 }
 
 /** A bow is usable only when at least one arrow (family `arrow`: arrows, tipped, spectral) is carried. */
@@ -86,7 +80,7 @@ export function shieldInOffHand(bot: Bot): boolean {
 }
 
 /** Choose a weapon and its mechanics from one observation; equipping is a separate effect. */
-export function selectCombatLoadout(index: FamilyIndex, carried: readonly Item[], targetOffset: Position3): CombatLoadout {
+export function selectCombatLoadout(index: FamilyIndex, carried: readonly Item[], targetOffset: Position3, data: GearData): CombatLoadout {
   const shield = bestOfFamily(index, carried, "shield");
   const bow = usableBow(index, carried);
   const distance = Math.hypot(targetOffset.x, targetOffset.y, targetOffset.z);
@@ -94,7 +88,7 @@ export function selectCombatLoadout(index: FamilyIndex, carried: readonly Item[]
   // range. A carried bow remains usable even inside the ground-melee cutoff.
   if (bow && (distance > BOW_MINIMUM_RANGE || targetOffset.y > MELEE_RANGE))
     return { kind: "bow", weapon: bow, shield };
-  return selectMeleeLoadout(index, carried);
+  return selectMeleeLoadout(index, carried, data);
 }
 
 /** A stationary firing position may use a bow inside the open-ground approach cutoff. */
@@ -103,9 +97,9 @@ export function selectRangedLoadout(index: FamilyIndex, carried: readonly Item[]
   return weapon ? { kind: "bow", weapon, shield: bestOfFamily(index, carried, "shield") } : null;
 }
 
-/** Melee only, including for strikes made during a retreat that cannot stop to draw a bow. */
-export function selectMeleeLoadout(index: FamilyIndex, carried: readonly Item[]): MeleeLoadout {
-  const melee = selectMeleeWeapon(index, carried);
+/** The strongest carried melee weapon and shield, or an empty-handed loadout. */
+export function selectMeleeLoadout(index: FamilyIndex, carried: readonly Item[], data: GearData): MeleeLoadout {
+  const melee = selectMeleeWeapon(index, carried, data);
   return {
     kind: "melee",
     weapon: melee?.item ?? null,
@@ -117,7 +111,7 @@ export function selectMeleeLoadout(index: FamilyIndex, carried: readonly Item[])
 /** The melee loadout of the carried `items` the combat policy permits (no bow or shield the policy forbids). */
 export function permittedMeleeLoadout(bot: Bot, items: readonly Item[], combat: Readonly<CombatPolicy>): MeleeLoadout {
   const index = familyIndexOf(bot);
-  return selectMeleeLoadout(index, permittedCombatItems(index, items, combat));
+  return selectMeleeLoadout(index, permittedCombatItems(index, items, combat), gearDataFor(bot.version));
 }
 
 /** The bow loadout of the carried `items` the combat policy permits, or null without a permitted bow and arrow. */
@@ -126,11 +120,11 @@ export function permittedRangedLoadout(bot: Bot, items: readonly Item[], combat:
   return selectRangedLoadout(index, permittedCombatItems(index, items, combat));
 }
 
-/** Whether the bot carries a melee tool or a bow with arrows. Empty-handed fighting is not a weapon. */
+/** Whether a carried item beats bare-handed melee, or a bow has arrows. */
 export function carriesCombatWeapon(bot: Bot): boolean {
   const index = familyIndexOf(bot);
   const carried = readCombatItems(bot);
-  return selectMeleeWeapon(index, carried) !== null || usableBow(index, carried) !== null;
+  return selectMeleeWeapon(index, carried, gearDataFor(bot.version)) !== null || usableBow(index, carried) !== null;
 }
 
 /**
@@ -146,7 +140,7 @@ export function combatReadout(bot: Bot): { melee: string | null; bow: string | n
     if (stack && index.itemFamilies(stack.name).includes("arrow")) arrowSlots.set(stack.slot, stack.count);
   }
   return {
-    melee: selectMeleeLoadout(index, carried).weapon?.name ?? null,
+    melee: selectMeleeLoadout(index, carried, gearDataFor(bot.version)).weapon?.name ?? null,
     bow: bestOfFamily(index, carried, "bow")?.name ?? null,
     arrows: [...arrowSlots.values()].reduce((total, count) => total + count, 0),
     shield: bestOfFamily(index, carried, "shield")?.name ?? null,
@@ -168,6 +162,7 @@ export async function equipCombatLoadout(bot: Bot, loadout: CombatLoadout, signa
   if (loadout.weapon) {
     if (bot.heldItem?.name !== loadout.weapon.name) await raceSignal(bot.equip(loadout.weapon, "hand"), signal);
   } else if (bot.heldItem) {
-    await raceSignal(bot.unequip("hand"), signal);
+    // A full bag would toss the held stack: a low tool then stays in hand (B2).
+    await raceSignal(emptyHandWithoutToss(bot), signal);
   }
 }

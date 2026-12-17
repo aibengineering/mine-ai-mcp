@@ -1,4 +1,4 @@
-// give_item: the hand-over's answers and what an agreed trade owes to someone else.
+// give_item: the hand-over's answers, what an agreed trade owes to someone else, and that a held item is handed over too.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
@@ -153,4 +153,17 @@ test("give with a held entry and an agreed one for another partner says both; th
   back.snapshot = { ...back.snapshot, players: [{ username: "Ayla", position: { x: 3, y: 64, z: 0 } }] };
   const given = await runStep(stepSchema.parse({ skill: "give_item", player: "Ayla", item: "crafting_table", count: 1 }), contextFor(back, { owed: () => heldTable }));
   assert.equal(given.status, "done", "a give back to the one who handed it over is not held back");
+});
+
+test("give_item walks to the player and drops the item with allow_equipped, so a held item is handed over", async () => {
+  // Backlog P1, live P4-19 T6 stage 1 (Ayla, seq 65): the drop without the flag was refused as DROP_HELD.
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 4, y: 64, z: 0 } }], inventory: [{ name: "cobblestone", count: 1 }] };
+  const result = await runStep(stepSchema.parse({ skill: "give_item", player: "Steve", item: "cobblestone", count: 1 }), contextFor(runtime));
+  assert.deepEqual(result, { status: "done", detail: "gave 1 cobblestone to Steve" });
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [
+    ["navigate", { x: 4, y: 64, z: 0, range: runtime.submitted[0]?.input.range }],
+    ["drop_item", { items: [{ item_name: "cobblestone", count: 1 }], to_player: "Steve", allow_equipped: true }],
+  ]);
 });

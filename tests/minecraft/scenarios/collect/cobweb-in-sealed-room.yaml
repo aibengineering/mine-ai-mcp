@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: cobweb-in-sealed-room
+tags: [regression]
+description: >-
+  Cobwebs with air faces inside a stone mound are admitted for mining, but a
+  sword-only collector cannot enter the room. Require a counted D2 refusal
+  instead of accepting the old eventual NO_REACHABLE from blacklist exhaustion.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/collect-route-refusal.ts]
+reset:
+  - "kill @e[type=minecraft:item]"
+  - "fill -22 -60 -22 22 -45 22 air"
+geometry:
+  # The i1 open-ground mound, with a 5x3x5 air room instead of solid cobwebs.
+  - fill: { block: stone, from: [4, -60, -8], to: [16, -52, 8] }
+  - fill: { block: air, from: [8, -58, -2], to: [12, -56, 2] }
+  - setblock: { block: cobweb, at: [9, -58, -1] }
+  - setblock: { block: cobweb, at: [9, -58, 1] }
+  - setblock: { block: cobweb, at: [11, -58, -1] }
+  - setblock: { block: cobweb, at: [11, -58, 1] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+params:
+  action: collect_block
+  input: { block_name: cobweb, count: 4, max_distance: 64 }
+  expect: { status: failed, errorContains: NO_REACHABLE }
+goal:
+  kind: all
+  # Keep Task 2's bounds; the missing counted receipt, not elapsed time, is the red (2026-12-05).
+  timeout: 480
+  stillTicks: 8000
+  goals:
+    - { kind: completion, who: Actor }

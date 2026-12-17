@@ -1,9 +1,11 @@
 import { collectDropAfterDeath, sweepDropsAfterDeath } from "../../../src/actions/hunt-mob/hunt-mob.ts";
 import { createDiscardedItems } from "../../../src/world/discarded-items.ts";
+import { ScenarioCombat } from "../../src/combat.ts";
 import type { MineAiScenario } from "../../src/scenario-client.ts";
 
 /** Reproduce the two consecutive production pickup waits after a kill without a drop. */
 export const run: MineAiScenario = async ({ bot, navigation, signal }) => {
+  using combat = new ScenarioCombat(bot, navigation);
   const stop = new AbortController();
   const context = { signal: AbortSignal.any([signal, stop.signal]) };
   const observation = {
@@ -19,6 +21,7 @@ export const run: MineAiScenario = async ({ bot, navigation, signal }) => {
     const requested = collectDropAfterDeath(
       bot,
       navigation,
+      combat.controller,
       {
         ...observation,
         dropName: "blaze_rod",
@@ -32,7 +35,7 @@ export const run: MineAiScenario = async ({ bot, navigation, signal }) => {
     const cancelledAt = ticks;
     stop.abort("The reflex needs the body now.");
     await requested;
-    await sweepDropsAfterDeath(bot, navigation, observation, context, createDiscardedItems());
+    await sweepDropsAfterDeath(bot, navigation, combat.controller, observation, context, createDiscardedItems());
     const delay = ticks - cancelledAt;
     return {
       status: delay <= 1 ? "succeeded" : "failed",

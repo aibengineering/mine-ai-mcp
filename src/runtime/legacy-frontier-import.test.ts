@@ -81,7 +81,7 @@ for (const { name, worldScannedAt, winner } of [
     const data = openLegacy(persistentBotData(t), "scan-order", { kind: "shared" }, chunksFrom(5, 1, { materials: ["legacy_material"], biomes: [["desert", 30]], waterFraction: 0.5 }));
     data.world.write((database) => {
       database.prepare("INSERT INTO frontier_chunks VALUES ('overworld|5|0', 'overworld', 5, 0, '2026-08-01T00:00:00.000Z', ?, 0.25)").run(worldScannedAt);
-      database.prepare("INSERT INTO frontier_chunk_materials VALUES ('overworld|5|0', 'world_material')").run();
+      database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES ('overworld|5|0', 'world_material')").run();
       database.prepare("INSERT INTO frontier_chunk_biomes VALUES ('overworld|5|0', 'plains', 10)").run();
     }, { name: "test" });
 

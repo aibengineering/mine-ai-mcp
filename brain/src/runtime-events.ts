@@ -1,5 +1,6 @@
-// What the brain reads of the runtime's recent events: the chat lines to it and the hits on it, paged out of `read_recent_events`.
+// What the brain reads of the runtime's recent events: the chat lines to it, the hits on it and its fight records, paged out of `read_recent_events`.
 import { z } from "zod";
+import { parseFightEvent, type FightRecord } from "./fight-record.ts";
 import type { PlayerMessage } from "./runtime-client.ts";
 
 /** One hit on the bot by a player (runtime event `hurt_by`): `direct` names what struck (an arrow), null when the player did. */
@@ -20,7 +21,7 @@ export const EVENT_PAGE = 100;
 
 const eventsSchema = z.object({
   result: z.object({
-    events: z.array(z.object({ type: z.string(), payload: z.unknown() })),
+    events: z.array(z.object({ type: z.string(), payload: z.unknown(), observedAt: z.string().optional() })),
     remainingEventCount: z.number(),
   }),
 });
@@ -36,13 +37,15 @@ const playerMessagePayloadSchema = z.object({
 
 const hurtByPayloadSchema = z.object({ attacker: z.string(), direct: z.string().nullable(), at: z.number() });
 
-/** Reads pages of `read_recent_events` (`call` returns the raw tool result for a page size) until none remain; a reply of another shape throws. */
-export async function readEventPages(call: (limit: number) => Promise<unknown>): Promise<RuntimeEvents> {
+/** Reads pages of `read_recent_events` (`call` returns the raw tool result for a page size) until none remain, handing each fight to `onFight` as its page is read (a later page that fails does not lose it); a reply of another shape throws. */
+export async function readEventPages(call: (limit: number) => Promise<unknown>, onFight?: (fight: FightRecord) => void): Promise<RuntimeEvents> {
   const messages: PlayerMessage[] = [];
   const hurts: HurtBy[] = [];
   for (;;) {
     const { result } = eventsSchema.parse(await call(EVENT_PAGE));
     for (const event of result.events) {
+      const fight = event.observedAt === undefined ? null : parseFightEvent(event.type, event.payload, event.observedAt);
+      if (fight) onFight?.(fight);
       if (event.type === "hurt_by") {
         hurts.push(hurtByPayloadSchema.parse(event.payload));
         continue;

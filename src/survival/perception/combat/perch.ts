@@ -16,6 +16,8 @@ export class PerchObservation implements Disposable {
   died = false;
   attacks = 0;
   preparationTarget: Vec3 | null = null;
+  /** The stairs preparation builds from the notch (first) to the top; perch routes keep their room open. */
+  passage: readonly Vec3[] | null = null;
   preparedPosition: Vec3 | null = null;
   preparationDamaged = false;
   stage: "waiting" | "preparing" | "ready" | "approaching_head" | "attacking" | "withdrawing" = "waiting";

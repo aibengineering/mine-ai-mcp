@@ -178,6 +178,11 @@ export function dependencies(
     sweepDropsAfterDeath: async () => swept,
     gatherLoadedDrops: async () => 0,
     shieldPermitted: () => true,
+    // Shield and pursuit tests isolate those boundaries; margin cases supply the production policy's 1.5.
+    fightMargin: () => 0,
+    combatPolicy: () => fakeCombat.policy.combat,
+    combatContext: { resolvedIds: new Set(), attackerIds: new Set() },
+    declareQuarry: () => {},
   };
 }
 

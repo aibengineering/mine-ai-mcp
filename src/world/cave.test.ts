@@ -138,6 +138,23 @@ test("a scan stays within its read budget and later scans resume", () => {
   assert.ok(CAVE_READS_PER_SCAN > 0);
 });
 
+const column = (name: string, from: number, to: number): Cells =>
+  Object.fromEntries(Array.from({ length: to - from + 1 }, (_, i) => [`0,${from + i},0`, name]));
+
+test("surfaceAt reads the cave rule's surface", () => {
+  assert.equal(fixture({ ...column("stone", 60, 70) }, 29).reader.surfaceAt(0, 0), 70);
+  assert.equal(fixture({ ...column("stone", 60, 70), "0,75,0": "oak_leaves" }, 29).reader.surfaceAt(0, 0), 70);
+  assert.equal(fixture({ "0,63,0": "sand", ...column("water", 64, 70) }, 62).reader.surfaceAt(0, 0), 63);
+});
+
+test("surfaceAt is null for an unloaded column and when the budget ends before a surface", () => {
+  const unloaded = createFakeBot({ groundY: 63, loadedColumns: [] });
+  assert.equal(caveReader(unloaded.bot).surfaceAt(0, 0), null);
+  const { bot } = createFakeBot({ groundY: 10 });
+  assert.equal(caveReader(bot, { readsPerScan: 4, heightHint: () => 31 }).surfaceAt(0, 0), null);
+  assert.equal(caveReader(bot, { readsPerScan: 100_000, heightHint: () => 31 }).surfaceAt(0, 0), 10);
+});
+
 test("a cached cave still wins over unknown cells when the budget is exhausted", () => {
   const { bot } = createFakeBot({ groundY: 70, cells: opening() });
   const reader = caveReader(bot, { readsPerScan: 20, heightHint: () => 71 });
@@ -146,6 +163,32 @@ test("a cached cave still wins over unknown cells when the budget is exhausted",
   assert.equal(reader.caveTarget(point(1, 65, 0)), true);
   const partial = caveReader(bot, { readsPerScan: 7, heightHint: () => 71 });
   assert.equal(partial.caveTarget(point(3, 66, 3)), true, "a cave above the unread bottom of its range still wins");
+});
+
+/** A pocket of two dry air cells three columns from x 0, under five solid blocks: a cave one reach away. */
+const pocketThreeColumnsAway = (): Cells => ({ "3,67,0": "air", "3,68,0": "air", "3,69,0": "stone", "3,70,0": "stone", "3,71,0": "stone", "3,72,0": "stone", "3,73,0": "stone" });
+
+test("a block on open sky is no cave target, though a pocket lies three columns away", () => {
+  assert.equal(fixture({ ...pocketThreeColumnsAway() }, 70).reader.caveTarget(point(3, 68, 0)), true, "the pocket itself stays a cave");
+  assert.equal(fixture({ ...pocketThreeColumnsAway(), "0,70,0": "short_grass" }, 70).reader.caveTarget(point(0, 70, 0)), false, "short grass on the ground");
+  assert.equal(fixture({ ...pocketThreeColumnsAway(), "0,70,0": "oak_log" }, 70).reader.caveTarget(point(0, 70, 0)), false, "a log on the ground");
+});
+
+test("a tunnel block under eight solid blocks is still a cave target", () => {
+  assert.equal(fixture(opening(), 74).reader.caveTarget(point(0, 65, 0)), true);
+});
+
+test("a log at the foot of a cliff under a ledge is still a cave target", () => {
+  // A stone ledge at y 71 sits on the target's column, so the column is not open sky and the pocket three columns away decides.
+  assert.equal(fixture({ ...pocketThreeColumnsAway(), "0,71,0": "stone", "0,70,0": "oak_log" }, 70).reader.caveTarget(point(0, 70, 0)), true);
+});
+
+test("a target above the surface of a loaded column is no cave, and a column the reader cannot read or finish is unknown", () => {
+  assert.equal(fixture(opening(), 70).reader.caveTarget(point(0, 70, 0)), false, "a target above the surface of a loaded column");
+  const unloaded = createFakeBot({ groundY: 63, loadedColumns: [] });
+  assert.equal(caveReader(unloaded.bot).caveTarget(point(0, 64, 0)), null);
+  const { bot } = createFakeBot({ groundY: 70, cells: opening() });
+  assert.equal(caveReader(bot, { readsPerScan: 4 }).caveTarget(point(0, 64, 0)), null);
 });
 
 test("1024 targets respect the scan budget and a later scan finishes an unread target", () => {

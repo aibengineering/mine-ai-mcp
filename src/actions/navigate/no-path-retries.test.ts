@@ -128,19 +128,21 @@ test("the opened regions stay on the result when the call goes on through a furt
   assert.match(formatNavigateResult(result), /Shut in: opened Tom's protected area/);
 });
 
-test("a pickaxe lost while leg B digs out ends the call partial, as on the asked route", async () => {
-  const { calls, run, inventory } = shutIn([room], async (_call, bot, index, { stopSignal, onToolSelected }) => {
+// The merge with main's #20 (2026-12-14): a lost tool no longer stops the route; `settleToolsLost` reports it once the
+// request settles, on every leg alike (before, the asked route's leg ended the call partial with TOOL_TIER_LOST).
+test("a pickaxe lost while leg B digs out is reported with what remains, as on the asked route", async () => {
+  const { calls, run, inventory } = shutIn([room], async (_call, bot, index, { onToolSelected }) => {
     if (index < 2) return NO_PATH;
     onToolSelected?.(bot.registry.itemsByName.diamond_pickaxe!.id);
     inventory.tossStack(inventory.slots[36]!); // the last use broke it: the server empties its slot
     await Promise.resolve();
-    return { status: "stopped", reason: String(stopSignal?.reason), elapsedMs: 1 };
+    return { status: "stopped", reason: "the leg ended", elapsedMs: 1 };
   }, { slots: { 36: { name: "diamond_pickaxe" }, 9: { name: "stone_pickaxe" } } });
   inventory.slots[36]!.durabilityUsed = 1560;
   const result = await run();
   assert.equal(calls.length, 3);
-  assert.equal(result.status, "partial");
-  assert.match(errorOf(result), /TOOL_TIER_LOST.*family: pickaxe; stone_pickaxe remains/);
+  assert.equal(result.status, "failed", "the leg's own outcome stands");
+  assert.deepEqual(result.navigation.toolsLost, [{ item: "diamond_pickaxe", class: "pickaxe", remaining: "stone_pickaxe" }]);
 });
 
 test("once per call: a second no-path after the legs out returns the asked failure", async () => {

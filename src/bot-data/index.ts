@@ -2,6 +2,7 @@ export * from "./action-call-log.js";
 export * from "./bot-data-identity.js";
 export * from "./bot-status.js";
 export * from "./container-observations.js";
+export * from "./death-loss.js";
 export * from "./event-log.js";
 export * from "./last-death.js";
 export * from "./nearest-frontier.js";

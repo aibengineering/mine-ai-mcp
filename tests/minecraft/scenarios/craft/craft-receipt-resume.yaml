@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-receipt-resume
+tags: [regression]
+description: >-
+  The hostile reflex claims the body just after the first of two applications was stored and before its round trip. The credit
+  of that application must come from the native receipt after a server answer: two applications, exactly eight stairs. A
+  second reflex before any take, with four stairs picked up meanwhile, must give no receipt and no credit for the pickup.
+world:
+  difficulty: normal
+  time: midnight # a zombie with no helmet burns in daylight
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+  - fill: { block: crafting_table, from: [2, -59, 0], to: [2, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: spruce_planks, count: 12 }
+      - { item: iron_sword, count: 1 }
+    op: true # the contact is summoned by command
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/craft-lifetime.ts]
+params: { mode: receipt-resume }
+goal:
+  kind: all
+  timeout: 150
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: spruce_stairs, count: 12 }
+    - { kind: survive, who: Actor, seconds: 1 }

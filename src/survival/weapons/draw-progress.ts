@@ -1,7 +1,7 @@
 // Charge a bow using the server's observed pace, keeping each caller's interruption and release decisions.
 import type { Bot } from "mineflayer";
 import { monotonicNow } from "../../utils/index.js";
-import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
 import { serverPacedWallMs } from "../../world/world-age.js";
 import { BOW_DRAW_TICKS } from "./equipment.js";
@@ -13,7 +13,7 @@ export async function drawUntilFull<Exit extends string>(
   draw: BowDraw,
   turn: (remainingServerTicks: number) => Promise<Exit | "continue">,
   signal: AbortSignal,
-  nextTick = () => waitForPhysicsTicks(bot, 1, signal),
+  nextTick = () => waitForPhysicsTicks(bot, 1, signal, { wallMs: PHYSICS_TICK_WALL_MS }),
 ): Promise<Exit | "full"> {
   const pace = serverTickPace(bot);
   let clientTicks = 0;

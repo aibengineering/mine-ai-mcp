@@ -1,0 +1,41 @@
+template: ../../templates/hostile-night.yaml
+name: prefer-ranged
+tags: [acceptance, exclusive]
+description: >-
+  A permitted bow releases its own arrow before contact, including inside six blocks and after a screened approach.
+  Without arrows or with the default preference the actor closes into melee. Each response releases for navigation.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/prefer-ranged.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -34 63 -34 34 66 34 air"
+  - "fill -34 67 -34 34 70 34 air"
+  - "fill -34 62 -34 34 62 34 stone"
+  - "fill -40 63 2 40 68 2 air"
+players:
+  - name: Actor
+    pos: [0.5, 63, 0.5]
+    op: true
+    inventory:
+      - { item: bow, count: 1 }
+      - { item: arrow, count: 32 }
+      - { item: stone_sword, count: 1 }
+params:
+  # Preparation at 20/10 tps: the longest stage was 40 ticks; twice that plus the wait's packet margin.
+  responseWithinTicks: 80
+  mob: skeleton
+  wall: [[-40, 63, 2], [40, 68, 2], [1, 64, 2]]
+  legs:
+    - { actor: [0.5, 63, 0.5], target: [4.5, 63, 0.5], arrows: true, prefer: true, screened: false, insideSix: true }
+    - { actor: [0.5, 63, 0.5], target: [4.5, 63, 0.5], arrows: true, prefer: false, screened: false, insideSix: true }
+    - { actor: [0.97, 63, 1.5], target: [1.1, 63, 6.5], arrows: true, prefer: true, screened: true, insideSix: true }
+    - { actor: [0.5, 63, 0.5], target: [12.5, 63, 0.5], admitted: [7.5, 63, 0.5], arrows: true, prefer: true, screened: false, insideSix: false }
+    - { actor: [0.5, 63, 0.5], target: [12.5, 63, 0.5], admitted: [7.5, 63, 0.5], arrows: false, prefer: true, screened: false, insideSix: false }
+  input: { x: -4, y: 63, z: 0, range: 0, dig: false, scaffold: false }
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

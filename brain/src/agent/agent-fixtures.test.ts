@@ -1,14 +1,19 @@
 // Helpers shared by the agent tests of this folder: a running agent over a fake runtime, chat lines, other agents.
 import { Agent, type AgentOptions } from "../agent.ts";
-import { INSTANT_TYPING } from "../body.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
+import { TillFacts } from "../farming/site.ts";
 import type { Heard } from "../inbox.ts";
 import { BodyDown } from "../runtime-client.ts";
 import type { Persona } from "../persona.ts";
 import { OtherAgents } from "../other-agents.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { AgentMemory } from "./agent-memory.ts";
+import { FailedSteps } from "./failed-steps.ts";
+import { GameFacts } from "./game-facts.ts";
+import { StepRunner } from "./step-runner.ts";
 
 export function steveAt(x: number) {
   return { username: "Steve", position: { x, y: 64, z: 0 } };
@@ -74,6 +79,30 @@ export const toAyla = { spoken_to: ["Ayla"], route: "talk" };
 export function slowModel(model: { hold(): () => void }, clock: FakeClock): void {
   const release = model.hold();
   void clock.sleep(400).then(release);
+}
+
+/** What a step runner built by hand still needs of its host: no relations, and a step's controller is the work's while it runs. */
+export const TRADE_STEP_HOOKS = {
+  relations: null,
+  startStep: (work: { step: AbortController | null }, controller: AbortController) => { work.step = controller; },
+  endStep: (work: { step: AbortController | null }, controller?: AbortController) => { if (controller === undefined || work.step === controller) work.step = null; },
+} as const;
+
+/**
+ * A real step runner and journal without the agent's polling or model loop, with its own body and memory; a step's
+ * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
+ */
+export function stepRunnerFor(runtime: FakeRuntime, persona: Partial<Persona> = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void) {
+  const events: BrainEvent[] = [];
+  const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
+    otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };
+  const body = new Body(runtime, options.log, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const failedSteps = new FailedSteps();
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log),
+    failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {},
+    journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
+  return { runner, body, memory, failedSteps, events };
 }
 
 /** A running agent (chat handling and work loop) over a fake runtime; stopped when the test ends. */

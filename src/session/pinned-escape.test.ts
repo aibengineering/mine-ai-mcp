@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type FakeBotOptions, type FakeHarness, createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { setProtectedRegionsProvider } from "../world/protected-regions.js";
 import { createPinnedEscape } from "./pinned-escape.js";
 
 type Stance = "supported" | "swimming" | "airborne" | "climbing";
@@ -38,6 +39,154 @@ async function leave({ bot, clock }: FakeHarness, ms = 200): Promise<void> {
   await clock.advance(ms);
   await leaving;
 }
+
+/** What a `[PINNED]` refusal says of building blocks, for a bot standing at (0.5, 64, 0.5). */
+function factsOf(options: FakeBotOptions): { harness: FakeHarness; facts: () => string } {
+  const harness = createFakeBot({ position: { x: 0.5, y: 64, z: 0.5 }, groundY: null, ...options });
+  const escape = createPinnedEscape(harness.bot, () => ({ [Symbol.dispose]: () => undefined }));
+  return { harness, facts: () => escape.facts() };
+}
+
+const NOTHING_CARRIED = "No block carried to build with.";
+const NOTHING_IN_REACH = "In reach for collect_block: no block to build with.";
+
+/** A three-plank bridge over open air, the bot on its middle, and `extra` cells beside it. */
+function bridge(extra: Readonly<Record<string, string>> = {}): Record<string, string> {
+  return { "-1,63,0": "oak_planks", "0,63,0": "oak_planks", "1,63,0": "oak_planks", ...extra };
+}
+
+/** Three planks beside the bridge at feet height, each resting on a block that drops nothing: no walkway over the drop. */
+const PLANK_WALL = {
+  "-1,63,1": "barrier", "0,63,1": "barrier", "1,63,1": "barrier",
+  "-1,64,1": "oak_planks", "0,64,1": "oak_planks", "1,64,1": "oak_planks",
+};
+
+test("on a bridge with a plank wall beside it, the wall's planks are in reach and the bridge the body needs is not", () => {
+  assert.equal(factsOf({ cells: bridge() }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`, "the floor over the drop is no block to take");
+  assert.equal(
+    factsOf({ cells: bridge(PLANK_WALL) }).facts(),
+    `${NOTHING_CARRIED} In reach for collect_block: 3 oak_planks (nearest 0 64 1).`,
+  );
+});
+
+test("the one block that carries the body is not in reach; the same block beside the body is", () => {
+  const under = { "0,62,0": "barrier", "0,63,0": "oak_planks" };
+  assert.equal(factsOf({ cells: under }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(
+    factsOf({ cells: { "0,63,0": "barrier", "1,62,0": "barrier", "1,63,0": "oak_planks" } }).facts(),
+    `${NOTHING_CARRIED} In reach for collect_block: 1 oak_planks (nearest 1 63 0).`,
+  );
+});
+
+test("a plank behind a wall is not in reach; the same plank with the wall gone is", () => {
+  const plank = { "0,63,0": "barrier", "0,64,2": "oak_planks", "0,63,2": "barrier" };
+  const screen: Record<string, string> = {};
+  for (let x = -3; x <= 3; x++) for (let y = 62; y <= 68; y++) screen[`${x},${y},1`] = "barrier";
+  assert.equal(factsOf({ cells: { ...plank, ...screen } }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(factsOf({ cells: plank }).facts(), `${NOTHING_CARRIED} In reach for collect_block: 1 oak_planks (nearest 0 64 2).`);
+});
+
+test("a plank with water beside it is broken from a cell next to it, so it is in reach only from there", () => {
+  const plankAt = (x: number, water: boolean): Record<string, string> => ({
+    "0,63,0": "barrier", "1,63,0": "barrier", "2,63,0": "barrier", [`${x},63,0`]: "barrier", [`${x},64,0`]: "oak_planks",
+    [`${x + 1},63,0`]: "barrier", [`${x + 1},64,1`]: "barrier", [`${x + 1},64,-1`]: "barrier", [`${x + 2},64,0`]: "barrier",
+    ...(water && { [`${x + 1},64,0`]: "water" }),
+  });
+  const carried = { 36: { name: "cobblestone", count: 4 } };
+  const listed = (x: number) => `Carried to build with: 4 cobblestone. In reach for collect_block: 1 oak_planks (nearest ${x} 64 0).`;
+  assert.equal(factsOf({ cells: plankAt(1, true), slots: carried }).facts(), listed(1));
+  assert.equal(factsOf({ cells: plankAt(2, false), slots: carried }).facts(), listed(2), "two cells off, dry: the dig reaches it");
+  assert.equal(factsOf({ cells: plankAt(2, true), slots: carried }).facts(), `Carried to build with: 4 cobblestone. ${NOTHING_IN_REACH}`);
+});
+
+test("a protected region's planks are not in reach", () => {
+  const { harness, facts } = factsOf({ cells: bridge(PLANK_WALL) });
+  setProtectedRegionsProvider(harness.bot, () => [
+    { regionId: 1, dimension: "overworld", min: { x: -1, y: 64, z: 1 }, max: { x: 1, y: 64, z: 1 }, owner: "Other", label: "house", heldBy: "TestBot", peer: false },
+  ]);
+  assert.equal(facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+});
+
+test("a plank five cells off is listed; one whose face is seen past the dig reach, or six cells off, is not", () => {
+  const plankAt = (x: number, y: number) => factsOf({ cells: { "0,63,0": "barrier", [`${x},${y - 1},0`]: "barrier", [`${x},${y},0`]: "oak_planks" } }).facts();
+  assert.equal(plankAt(5, 65), `${NOTHING_CARRIED} In reach for collect_block: 1 oak_planks (nearest 5 65 0).`);
+  assert.equal(plankAt(5, 67), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`, "a face in sight, the block's centre past the dig reach");
+  assert.equal(plankAt(6, 65), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+});
+
+test("a plank collect_block would need the carried planks to seal is not in reach: they are reserved for the request", () => {
+  const cells = {
+    "0,63,0": "barrier", "1,63,0": "barrier", "1,64,0": "oak_planks",
+    "2,64,0": "lava", "2,63,0": "barrier", "3,64,0": "barrier", "2,64,1": "barrier", "2,64,-1": "barrier",
+  };
+  const facts = (name: string) => factsOf({ cells, slots: { 36: { name, count: 4 } } }).facts();
+  assert.equal(facts("oak_planks"), `Carried to build with: 4 oak_planks. ${NOTHING_IN_REACH}`);
+  assert.equal(facts("cobblestone"), "Carried to build with: 4 cobblestone. In reach for collect_block: 1 oak_planks (nearest 1 64 0).");
+});
+
+test("from water that is no mining stance, a dry plank two cells off is not in reach", () => {
+  const cells = {
+    "0,63,0": "barrier", "0,64,0": "water", "0,67,0": "barrier", "-1,64,0": "barrier",
+    "0,64,1": "barrier", "0,64,-1": "barrier", "2,63,0": "barrier", "2,64,0": "oak_planks",
+  };
+  assert.equal(factsOf({ cells }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+});
+
+test("a plank broken only in place is not in reach of a body held in the air", () => {
+  const cells = {
+    "0,63,0": "barrier", "1,63,0": "barrier", "1,64,0": "oak_planks", "2,63,0": "barrier", "2,64,0": "water",
+    "3,64,0": "barrier", "2,64,1": "barrier", "2,64,-1": "barrier",
+  };
+  const { harness, facts } = factsOf({ cells, slots: { 36: { name: "cobblestone", count: 4 } } });
+  assert.equal(facts(), "Carried to build with: 4 cobblestone. In reach for collect_block: 1 oak_planks (nearest 1 64 0).");
+  harness.bot.entity.onGround = false;
+  assert.equal(facts(), `Carried to build with: 4 cobblestone. ${NOTHING_IN_REACH}`);
+});
+
+test("at most three block names are listed, the nearest first, each with its count", () => {
+  const cells = {
+    "0,63,0": "barrier",
+    "1,63,0": "barrier", "1,64,0": "spruce_planks",
+    "-2,63,0": "barrier", "-2,64,0": "dirt",
+    "0,63,3": "barrier", "0,64,3": "oak_planks", "1,63,3": "barrier", "1,64,3": "oak_planks",
+    "0,63,-4": "barrier", "0,64,-4": "birch_planks",
+  };
+  assert.equal(
+    factsOf({ cells }).facts(),
+    `${NOTHING_CARRIED} In reach for collect_block: 1 spruce_planks (nearest 1 64 0), 1 dirt (nearest -2 64 0), 2 oak_planks (nearest 0 64 3).`,
+  );
+});
+
+test("stone counts only with a tool that gets its drop, which the scaffold list spends", () => {
+  const cells = { "0,63,0": "barrier", "1,63,0": "barrier", "1,64,0": "stone" };
+  assert.equal(factsOf({ cells }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(
+    factsOf({ cells, slots: { 36: { name: "wooden_pickaxe" } } }).facts(),
+    `${NOTHING_CARRIED} In reach for collect_block: 1 stone (nearest 1 64 0).`,
+  );
+});
+
+test("a full inventory with no room for the drop leaves it out of reach, as collect_block would refuse it", () => {
+  const slots = (first: { name: string; count: number }) => Object.fromEntries(
+    Array.from({ length: 36 }, (_, index) => [9 + index, index === 0 ? first : { name: "oak_log", count: 64 }]),
+  );
+  const cells = bridge(PLANK_WALL);
+  assert.equal(factsOf({ cells, slots: slots({ name: "oak_log", count: 64 }) }).facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+  assert.equal(
+    factsOf({ cells, slots: slots({ name: "oak_planks", count: 10 }) }).facts(),
+    "Carried to build with: 10 oak_planks. In reach for collect_block: 3 oak_planks (nearest 0 64 1).",
+  );
+});
+
+test("the carried build block is named with its whole count, the scaffold list first, a log never", () => {
+  const carried = (slots: FakeBotOptions["slots"]) => factsOf({ cells: { "0,63,0": "barrier" }, slots }).facts();
+  assert.equal(
+    carried({ 36: { name: "cobblestone", count: 8 }, 37: { name: "cobblestone", count: 4 }, 38: { name: "oak_planks", count: 30 } }),
+    `Carried to build with: 12 cobblestone. ${NOTHING_IN_REACH}`,
+  );
+  assert.equal(carried({ 36: { name: "oak_planks", count: 3 } }), `Carried to build with: 3 oak_planks. ${NOTHING_IN_REACH}`);
+  assert.equal(carried({ 36: { name: "oak_log", count: 5 } }), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
+});
 
 test("the escape's first move runs from a supported stance: nothing to leave, nothing sent", async () => {
   const { harness, written } = pinnedFixture("supported");

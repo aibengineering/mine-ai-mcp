@@ -15,7 +15,7 @@ test("fails truthfully when no matching mob is loaded", async () => {
   const bot = huntBot([], inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     dependencies(bot, inventory, []),
   );
@@ -35,7 +35,7 @@ test("moves on to the next loaded target when one disappears without a death eve
   const bot = huntBot([lost, next], inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     dependencies(bot, inventory, [{ outcome: outcome("target_lost", 2), deathPosition: null }, died(3, 6)]),
   );
@@ -54,7 +54,7 @@ test("gathers requested drops already on the ground before hunting", async () =>
   let engaged = 0;
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -84,6 +84,7 @@ test("gathers an observed requested item beyond the old eight-block cutoff", asy
   const gathered = await gatherLoadedDrops(
     bot,
     { navigate } as NavigationRuntime,
+    fakeCombat,
     { name: "white_wool", id: bot.registry.itemsByName.white_wool!.id },
     {},
     createDiscardedItems(),
@@ -98,7 +99,7 @@ test("an incidental kill's drop can complete a hunt even when the selected targe
   let fought = false;
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -124,7 +125,7 @@ test("reports the controller's verdict when a fight ends without a kill", async 
   const bot = huntBot([target], inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
     {},
     // An unreachable fight is a stop on that target, not on the hunt: the one
     // loaded blaze is tried twice before the hunt gives it up.
@@ -151,7 +152,7 @@ test("a pursuit that never reached the mob says where it was and how far", async
   const bot = huntBot([mob(7, registry.entitiesByName.rabbit.id, "rabbit", 65)], inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "rabbit", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "rabbit", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -179,7 +180,7 @@ test("a wounded hunt delegates recovery to the engagement instead of refusing th
   let engaged = 0;
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -199,13 +200,13 @@ test("rejects unknown registry facts before selecting a target", async () => {
   const bot = huntBot([], inventory);
   const unknownMob = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "imaginary_beast", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "imaginary_beast", dropName: "white_wool", count: 1 },
     {},
     dependencies(bot, inventory, []),
   );
   const unknownDrop = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "imaginary_drop", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "imaginary_drop", count: 1 },
     {},
     dependencies(bot, inventory, []),
   );
@@ -225,7 +226,7 @@ for (const priorGain of [0, 1]) {
     const missing = "[COMBAT_BUILD_MATERIALS_MISSING] No usable building blocks remain for defensive construction.";
     const result = await huntMob(
       bot,
-      { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 2 },
+      { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 2 },
       {},
       {
         ...dependencies(bot, inventory, []),
@@ -254,7 +255,7 @@ test("real pursuit reports selected target changes and the refusal that caused t
   const bot = huntBot([mob(7, type, "sheep", 3), mob(8, type, "sheep", 5)], inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -294,7 +295,7 @@ test("a hunt whose nearer target is answered moves on to the other loaded target
   const engaged: number[] = [];
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -327,7 +328,7 @@ test("a hunt whose only target is answered tries it twice without moving, then s
   const engaged: number[] = [];
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: true, observeForMs: 0, mobName: "blaze", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -384,7 +385,7 @@ test("evidence lists quarry as loaded at return, not as the pursuit once scanned
   };
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     effects,
   );
@@ -458,7 +459,7 @@ test("an unknown drop is answered with its closest item ids, or with the drops o
   // Live run 15: [UNKNOWN_HUNT_DROP] raw_beef named no closest ids; `cow` as a drop got no mob answer.
   const inventory = { count: 0 };
   const bot = huntBot([], inventory);
-  const hunt = async (dropName: string) => { const result = await huntMob(bot, { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "cow", dropName, count: 1 }, {}, dependencies(bot, inventory, [])); return result.status === "failed" ? result.error : ""; };
+  const hunt = async (dropName: string) => { const result = await huntMob(bot, { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "cow", dropName, count: 1 }, {}, dependencies(bot, inventory, [])); return result.status === "failed" ? result.error : ""; };
   assert.match(await hunt("raw_beef"), /UNKNOWN_HUNT_DROP\] .*raw_beef.*closest item ids are beef, cooked_beef/u);
   assert.match(await hunt("cow"), /UNKNOWN_HUNT_DROP\] cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\)/u);
 });

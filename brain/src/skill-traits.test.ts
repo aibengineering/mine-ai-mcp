@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as actions from "./actions.ts";
 
-type Traits = Readonly<Record<string, { readonly finishesInPlace?: true; readonly answersNight?: true }>>;
+type Traits = Readonly<Record<string, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }>>;
 
-test("every skill has a traits entry and only eat, equip, sleep and dig_shelter carry one", () => {
+test("every skill has a traits entry and only combat_stance, eat, equip, sleep and dig_shelter carry one", () => {
   // Read through the namespace so a missing export fails this assertion, not the module load.
   const traits = (actions as { SKILL_TRAITS?: Traits }).SKILL_TRAITS;
   assert.ok(traits, "actions.ts exports SKILL_TRAITS");
@@ -15,9 +15,10 @@ test("every skill has a traits entry and only eat, equip, sleep and dig_shelter 
     .map(([skill, entry]) => [skill, entry])
     .sort(([a], [b]) => String(a).localeCompare(String(b)));
   assert.deepEqual(carrying, [
+    ["combat_stance", { finishesInPlace: true }],
     ["dig_shelter", { answersNight: true }],
     ["eat", { finishesInPlace: true }],
     ["equip", { finishesInPlace: true }],
-    ["sleep", { finishesInPlace: true }],
+    ["sleep", { finishesInPlace: true, endsForChoice: true }],
   ]);
 });

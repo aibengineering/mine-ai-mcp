@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { outranksReflex } from "../survival/control/priority.js";
 import type { ResponseContinuation } from "../survival/control/contract.js";
 import { BodyAbort, type BodyAbortCause, type Continuation, type ReflexLimitKind } from "./abort.js";
-import type { RequestEvidence, RequestSnapshot, RequestState } from "./request.js";
+import { requestSnapshot, type RequestEvidence, type RequestSnapshot, type RequestState } from "./request.js";
 import { RequestProgress, reflexStateKey, type CombatResourceObservation, type ProgressPosition, type ReflexActivityObservation, type ReflexStateIdentity } from "./progress.js";
 import type { ToolSnapshot } from "../world/tool-tiers.js";
 import { MONOTONIC_CLOCK, type StallClock } from "../actions/stall-watch.js";
@@ -12,6 +12,9 @@ import type { PinnedEscape, PinnedWatch } from "./pinned-watch.js";
 import { measured, message, outcomes, refusal } from "./runner-outcomes.js";
 import { watchBodyOwner, type BodyLimitHit, type BodyWatchOptions } from "./body-watch.js";
 import { HeldRequest, awaitHeldRequest, appendHeldReasons, heldInterruptions, type HoldTransition } from "./held-request.js";
+import type { ActionRunnerOptions } from "./runner-options.js";
+import { createTurnYield } from "../utils/turn-yield.js";
+import { awaitFreeBody } from "./await-free-body.js";
 /**
  * What is true between actions: one owner of the bot's body at a time, with an
  * explicitly separate control path that can cancel it.
@@ -48,44 +51,7 @@ import {
   type RuntimeFailure,
 } from "../actions/index.js";
 
-export interface ActionRunnerOptions {
-  /** Publishes an action's highlights, and decides whether any are built. */
-  readonly highlighter?: BlockHighlighter;
-  readonly position?: () => ProgressPosition | null;
-  /** Whether the bot is in water now: bobbing there is not travel. */
-  readonly inWater?: () => boolean;
-  readonly tools?: () => ToolSnapshot;
-  /**
-   * How long an action that owns the body may go without a physics tick before it fails `RUNTIME_PHYSICS_STALLED` and
-   * releases the body (ticks come 20 times a second whether the bot moves or waits). Unset: no watch.
-   */
-  readonly physicsStallMs?: number;
-  /** How long a cancelled action may go on without a tick before it is given up on (default 5 s). */
-  readonly cancelGraceMs?: number;
-  /** False while the bot is a passenger: Mineflayer turns physics off for the ride, so no tick is owed. */
-  readonly physicsExpected?: () => boolean;
-  /**
-   * Called once when an action fails `RUNTIME_PHYSICS_STALLED`, after its signal is aborted: the runtime records it and
-   * turns physics back on where the bot is, so the stopped action can settle before the body is released.
-   */
-  readonly onPhysicsStall?: (action: string) => void;
-  /**
-   * Called once when a reflex claim runs into one of its limits (no physics tick, its ceiling, no progress), after its
-   * signal is aborted. Default: `onPhysicsStall` for `physics_stalled`, nothing else. The runtime records the
-   * incident and turns physics back on where the bot is.
-   */
-  readonly onBodyLimit?: (owner: string, limit: ReflexLimitKind) => void;
-  /** The stall watch's clock (default monotonic); tests step it by hand. */
-  readonly clock?: StallClock;
-  /** Server time packets pace a held request's decision backstop. */
-  readonly worldAge?: () => number | null;
-  /** Counts the failures of movement actions against a bot that does not move; unset: no watch. */
-  readonly pinned?: PinnedWatch;
-  /** What a pinned bot's next movement action starts with; without it a pinned bot is only watched. */
-  readonly pinnedEscape?: PinnedEscape;
-  /** How this bot's routes ended: a movement action's failure counts toward `pinned` only when its route failed; unset: none does. */
-  readonly routes?: RouteOutcomes;
-}
+export type { ActionRunnerOptions };
 
 export interface ActionRunnerStatus {
   busy: boolean;
@@ -224,6 +190,7 @@ export class ActionRunner {
   readonly #pinned: PinnedWatch | undefined;
   readonly #pinnedEscape: PinnedEscape | undefined;
   readonly #routes: RouteOutcomes | undefined;
+  readonly #turn: () => Promise<void>;
   #lastPhysicsTickAt: number;
   readonly #connection = new AbortController();
   #state: PhysicalSessionState = { kind: "idle" };
@@ -249,6 +216,7 @@ export class ActionRunner {
     this.#pinned = options.pinned;
     this.#pinnedEscape = options.pinnedEscape;
     this.#routes = options.routes;
+    this.#turn = createTurnYield("action-runner wait for body", options.turnYield);
     this.#lastPhysicsTickAt = this.#clock.now();
   }
 
@@ -462,9 +430,10 @@ export class ActionRunner {
       interruptions.push(...(held ? heldInterruptions(reasons, suffix) : [preemption.reason, ...reasons]));
       invocation.state = { kind: "resuming" };
       invocation.progress.transition("resuming");
-      await this.#awaitIdle();
+      await awaitFreeBody(() => this.#currentAction(), this.#turn);
       if (invocation.lifetime.signal.aborted) return measured(definition.name, startedAtMs, result, interruptions);
       this.#connection.signal.throwIfAborted();
+      this.#releaseBaseline(); // The turn above leaves the free body open to one (idle water).
       running = activeAction(definition.name);
       invocation.body = running.metadata;
       this.#state = { kind: "foreground", action: running };
@@ -530,23 +499,20 @@ export class ActionRunner {
     }
   }
 
-  /** Wait for whoever holds the body to let go. Nothing else runs between their release and our claim. */
-  async #awaitIdle(): Promise<void> {
-    for (let holder = this.#currentAction(); holder; holder = this.#currentAction()) await holder.settled;
-  }
-
   readonly cancelActive = (
     reason: string,
     cause: BodyAbortCause = { kind: "cancelled", by: "model" },
   ): ForegroundCancellation => {
     const abort = new BodyAbort(cause, reason);
-    this.#admittedRequest?.lifetime.abort(abort);
-    if (this.#admittedRequest?.held) {
-      this.#admittedRequest.held.abort(abort);
-      const request = this.#admittedRequest;
+    const request = this.#admittedRequest;
+    request?.lifetime.abort(abort);
+    const held = request?.held;
+    held?.abort(abort);
+    const active = this.#currentAction();
+    // A held request, or one resuming with the body free (its wait takes event-loop turns): the abort above cancels it.
+    if (request && (held || !active)) {
       return { kind: "cancellation_requested", action: request.action, startedAt: new Date(request.admittedAt).toISOString(), reason };
     }
-    const active = this.#currentAction();
     if (!active) return { kind: "idle", reason };
     const { action, startedAt } = active.metadata;
     active.controller.abort(abort);
@@ -609,7 +575,7 @@ export class ActionRunner {
     }
     request.progress.sample(this.#position(), false, undefined, this.#inWater());
     const progress = request.progress.finish();
-    const snapshot = this.#requestSnapshot(request, { kind: "returned" });
+    const snapshot = requestSnapshot(request, { kind: "returned" });
     // A successful executor result confirms its event contract. Current-state
     // conditions still come from the final observation and may have regressed.
     const evidence = snapshot.evidence;
@@ -816,27 +782,7 @@ export class ActionRunner {
 
   request(): RequestSnapshot | null {
     const request = this.#admittedRequest;
-    return request ? this.#requestSnapshot(request, request.state) : null;
-  }
-
-  #requestSnapshot(request: AdmittedRequest, state: RequestState): RequestSnapshot {
-    const observed = (() => {
-      try { return { evidence: request.evidence?.() ?? null }; }
-      catch (error) {
-        // An observer failure must not erase physical execution results or
-        // become an uncaught exception in the periodic persistence callback.
-        return { evidence: null, observationError: error instanceof Error ? error.message : String(error) };
-      }
-    })();
-    return {
-      id: request.id,
-      requestId: request.requestId,
-      action: request.action,
-      admittedAt: request.admittedAt,
-      state,
-      objective: request.objective,
-      ...observed,
-    };
+    return request ? requestSnapshot(request, request.state) : null;
   }
 
   ownership(): BodyOwnership {

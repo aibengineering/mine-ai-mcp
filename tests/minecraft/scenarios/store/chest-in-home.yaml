@@ -1,0 +1,63 @@
+template: ../../templates/flat-single-action.yaml
+
+name: chest-in-home
+tags: [acceptance]
+description: >-
+  Plan 2026-12-11 l6-storage-stock Task 5 (contract check, the runtime is unchanged). A closed stone room is the actor's
+  protected home. Inside it the actor places a chest, deposits 128 cobblestone (two stacks) and withdraws 64: the
+  placement must not be refused as foreign to the bot's own region, and the chest must hold the stacks. Measured at 20
+  and 10 tps.
+
+geometry:
+  # Outer box (-2, -60, -2)..(2, -56, 2): stone floor, walls and roof.
+  - fill: { block: stone, from: [-2, -60, -2], to: [2, -56, 2] }
+  # Interior (-1, -59, -1)..(1, -57, 1) and the doorway (0, -59, -2)..(0, -58, -2): air.
+  - fill: { block: air, from: [-1, -59, -1], to: [1, -57, 1] }
+  - fill: { block: air, from: [0, -59, -2], to: [0, -58, -2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: chest, count: 1 }
+      - { item: cobblestone, count: 128 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: protect_region
+      input:
+        corner_a: { x: -2, y: -60, z: -2 }
+        corner_b: { x: 2, y: -56, z: 2 }
+        label: home
+        reason: "the actor's house"
+    - action: place_block
+      input: { block_name: chest, x: 1, y: -59, z: 1 }
+    - action: use_container
+      input:
+        operation: deposit
+        x: 1
+        y: -59
+        z: 1
+        items: [{ item_name: cobblestone, count: 128 }]
+      expect: succeeded
+    - action: use_container
+      input:
+        operation: withdraw
+        x: 1
+        y: -59
+        z: 1
+        items: [{ item_name: cobblestone, count: 64 }]
+      expect: succeeded
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [1, -59, 1], block: chest }
+    - { kind: hasItem, who: Actor, item: cobblestone, count: 64 }
+    - { kind: completion, who: Actor }

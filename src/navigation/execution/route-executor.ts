@@ -1,46 +1,32 @@
-/**
- * Route execution: make one immutable plan physically true, or report what
- * stopped it.
- *
- * A plan is steps; a step is operations, always the world effects first
- * (break, place, activate) and the move last. Each effect is registered with
- * the mutation ledger, started through the bot, and waited on until the
- * world confirms it, the effect fails, its expectation conflicts or expires,
- * or the run cancels or invalidates the route. Each move is handed to a
- * movement controller and then driven from the physics tick: every tick the
- * controller is given a fresh snapshot and answers with the controls to hold,
- * until it reports arrival or failure.
- *
- * The executor is a small state machine — starting a step, awaiting an
- * effect, moving, settled — and one physics-tick subscription, which is also
- * the ledger's clock. Between movement steps the bot keeps its momentum
- * ("continuous"); before an interaction or at the end of the plan it stops
- * ("settled"). After every step the run is asked whether the goal is still the
- * same, so a revised goal ends the route early rather than walking it out.
- */
-import type { NavigationBot } from "../bot.js";
+/** Execute one route with confirmed world effects and one physics-tick owner. */
+import type { MovementPreparation, NavigationBot } from "../bot.js";
+
+import { admissible, fallDamage } from "../../world/fall-damage.js";
+import { DEFAULT_POLL_MS, serverTickDeadline } from "../../world/world-age.js";
 import {
   type PlannedOperation,
   type PlannedStep,
-  type RoutePlan,
+
   type BlockMatcher,
   airMatcher,
   stateMatcher,
 } from "../movements/movement.js";
-import type { MovementFailure, MovementPhase } from "../orchestration/outcome.js";
-import { canReleaseOnObservedGround, safeSupportingCell } from "../world/block-geometry.js";
+import { canReleaseOnObservedGround, safeSupportingCell, navigationFeet } from "../world/block-geometry.js";
 import { type BlockPosition, type WorldView, activationGroupAt, samePosition } from "../world/world.js";
-import type { MovementController, MovementExecution, MovementSnapshot } from "./movement-controller.js";
-import { type AttemptToken, ExpectedMutationLedger, type MutationResult } from "./mutations.js";
+import { proposedMovementYaw, type MovementController, type MovementExecution, type MovementSnapshot } from "./movement-controller.js";
+import type { AttemptToken, MutationResult } from "./mutations.js";
 import { markPhase } from "../../diagnostics/freeze-watch.js";
 import { executeWorldEffect } from "./world-effect.js";
 import { confirmationTicks } from "./confirmation-deadline.js";
-import type { OpenedPassages } from "./opened-passages.js";
+
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { armNoTickCancel } from "./no-tick-cancel.js";
 import { SupportedPositionController } from "./supported-position-controller.js";
+import { raceSignal } from "../../utils/race-signal.js";
+import { awaitLanding, LANDING_WALL_MS } from "../orchestration/landing-wait.js";
 
-export type StepDecision = "continue" | "goal_satisfied" | "goal_revised";
+import type { RouteExecutionRequest, RouteExecutionResult, WalkRefusal, MovementResult, StepResult } from "./route-execution-contract.js";
+export type { RouteContext, RouteExecutionRequest, RouteExecutionResult, StepDecision } from "./route-execution-contract.js";
 
 /** The longest the body can take to dig a break operation from its state now (0 for any other operation, an unloaded block or a bot that cannot tell). */
 function longestDigTime(bot: NavigationBot, operation: PlannedOperation): number {
@@ -64,74 +50,19 @@ function mutationTargets(world: WorldView, step: PlannedStep, operation: Exclude
   }];
 }
 
-export type RouteExecutionResult =
-  | {
-      readonly kind: "exhausted";
-      readonly arrival: BlockPosition;
-      readonly reason: "segment_continuation" | "alternate_arrival";
-    }
-  | { readonly kind: "goal_satisfied"; readonly arrival: BlockPosition }
-  | { readonly kind: "goal_revised" }
-  | { readonly kind: "invalidated" }
-  | { readonly kind: "failed"; readonly step: PlannedStep; readonly failure: MovementFailure }
-  | { readonly kind: "cancelled" };
 
-/**
- * What is true for the whole of one committed route: the run it belongs to
- * and the ports it acts through. Facts only; the callbacks stay arguments.
- */
-export interface RouteContext {
-  readonly runId: string;
-  readonly world: WorldView;
-  readonly bot: NavigationBot;
-  /** Shared across runs, so an acknowledgement arriving after a run settles still finds its receipt. */
-  readonly ledger: ExpectedMutationLedger;
-  /** Aborting it stops the run; the reason becomes the stopped outcome's reason. */
-  readonly signal: AbortSignal;
-}
 
-export interface RouteExecutionRequest {
-  readonly context: RouteContext;
-  readonly passages: OpenedPassages;
-  /** The route's policy lets it open doors and gates, including one the body stands in when a step starts. */
-  readonly allowDoors: boolean;
-  readonly plan: RoutePlan;
-  readonly stepStarted: (step: PlannedStep) => void;
-  readonly phase: (step: PlannedStep, phase: MovementPhase) => void;
-  readonly effectConfirmed: (operation: Exclude<PlannedOperation, { kind: "move" }>) => void;
-  /** A placement whose click went out when the route was cut, before the world confirmed it: its block may stand. */
-  readonly placementCutAfterClick?: (operation: Extract<PlannedOperation, { kind: "place" }>) => void;
-  readonly stepCompleted: (step: PlannedStep, arrival: BlockPosition) => StepDecision;
-}
-
-type MovementResult =
-  | { readonly kind: "completed"; readonly arrival: BlockPosition }
-  | { readonly kind: "failed"; readonly observation: string }
-  | { readonly kind: "invalidated" }
-  | { readonly kind: "cancelled" };
-
-type StepResult =
-  | { readonly kind: "completed"; readonly arrival: BlockPosition }
-  | { readonly kind: "failed"; readonly failure: MovementFailure }
-  | { readonly kind: "invalidated" }
-  | { readonly kind: "cancelled" };
 
 type RouteExecutionState =
-  | { readonly kind: "starting_step"; readonly stepIndex: number }
-  | {
-      readonly kind: "awaiting_effect";
-      readonly stepIndex: number;
-      readonly operationIndex: number;
-      readonly token: AttemptToken;
-    }
+  | { readonly kind: "starting_step" }
   | {
       readonly kind: "moving";
       readonly stepIndex: number;
-      readonly token: AttemptToken;
       readonly controller: MovementController;
       readonly execution: MovementExecution;
       readonly settle: (result: MovementResult) => void;
       airborneObserved: boolean;
+      hurtingDrop?: { readonly blocks: number; readonly damage: number };
     }
   | { readonly kind: "settled" };
 
@@ -147,9 +78,12 @@ function canHandoffToInteraction(step: PlannedStep, next: PlannedStep | undefine
 }
 
 export class RouteExecutor {
-  #state: RouteExecutionState = { kind: "starting_step", stepIndex: 0 };
+  #state: RouteExecutionState = { kind: "starting_step" };
   #invalidated = false;
   readonly #invalidation = new AbortController();
+  readonly #walkRefusal?: AbortController;
+  readonly #termination = new AbortController();
+  #guardedLandingStartedAt?: number;
   #latestMovementSnapshot: MovementSnapshot | null = null;
   /** The monotonic time of the last physics tick; the executor starts it so a bot that never ticks reads as silent from the start. */
   #lastTickAt = performance.now();
@@ -157,6 +91,7 @@ export class RouteExecutor {
   readonly #resolveInvalidated: () => void;
 
   constructor(readonly request: RouteExecutionRequest) {
+    if (request.supportedWalkGuard) this.#walkRefusal = new AbortController();
     let resolveInvalidated!: () => void;
     this.#invalidatedResult = new Promise((resolve) => {
       resolveInvalidated = () => resolve({ kind: "invalidated" });
@@ -175,6 +110,7 @@ export class RouteExecutor {
 
   /** The world ended or another owner must steer immediately, even during a committed jump. */
   terminate(): void {
+    this.#termination.abort();
     this.invalidate();
     this.#settleMovement({ kind: "invalidated" });
   }
@@ -184,9 +120,10 @@ export class RouteExecutor {
     resources.defer(this.request.context.bot.subscribePhysicsTick(() => this.#onPhysicsTick()));
     resources.use(
       armNoTickCancel({
-        signal: AbortSignal.any([this.request.context.signal, this.#invalidation.signal]),
+        signal: AbortSignal.any([this.request.context.signal, this.#invalidation.signal,
+          ...(this.#walkRefusal ? [this.#walkRefusal.signal] : [])]),
         lastTickAt: () => this.#lastTickAt,
-        settle: () => this.#settleMovement({ kind: "cancelled" }),
+        settle: () => this.#settleMovement(this.#refusal() ?? { kind: "cancelled" }),
       }),
     );
     try {
@@ -207,17 +144,16 @@ export class RouteExecutor {
       if (this.#invalidated) return { kind: "invalidated" };
       const step = this.request.plan.steps[stepIndex]!;
       if (this.request.passages.hasOpened) {
-        const restoration = await this.#restorePassages(stepIndex, step, stepIndex);
+        const restoration = await this.#restorePassages(step, stepIndex);
         if (restoration) return restoration;
       }
-      this.#state = { kind: "starting_step", stepIndex };
       this.request.stepStarted(step);
       const result = await this.#executeStep(stepIndex, step);
-      if (result.kind === "cancelled" || result.kind === "invalidated") return result;
       if (result.kind === "failed") return { kind: "failed", step, failure: result.failure };
+      if (result.kind !== "completed") return result;
       arrival = result.arrival;
       if (this.request.passages.hasOpened) {
-        const restoration = await this.#restorePassages(stepIndex, step, stepIndex + 1);
+        const restoration = await this.#restorePassages(step, stepIndex + 1);
         if (restoration) return restoration;
       }
       const next = this.request.plan.steps[stepIndex + 1];
@@ -245,6 +181,10 @@ export class RouteExecutor {
   }
 
   async #executeStep(stepIndex: number, step: PlannedStep): Promise<StepResult> {
+    if (this.#walkRefusal && (step.kind !== "walk" || step.from.y !== step.to.y || step.effects.length !== 0 ||
+      step.operations.length !== 1 || step.operations[0]?.kind !== "move" || step.operations[0].movement !== "walk" ||
+      this.request.passages.occupiedClosed(step.from)))
+      return { kind: "refused", observation: "The guarded route requires a supported walk with no world interactions." };
     for (const condition of step.preconditions) {
       if (
         !condition.expected.matches(
@@ -266,25 +206,18 @@ export class RouteExecutor {
       }
     }
     const token = { runId: this.request.context.runId, planId: this.request.plan.id, stepId: step.id, attempt: 1 };
-    const doorway = this.request.allowDoors ? this.request.passages.occupiedClosed(step.from) : null;
+    const doorway = this.request.allowDoors && !this.#walkRefusal ? this.request.passages.occupiedClosed(step.from) : null;
     if (doorway) {
       this.request.context.bot.clearOwnedControls();
       const opening = this.request.passages.openingStep(doorway, step);
-      const opened = await this.#executeMutation(
-        stepIndex,
-        0,
-        opening,
-        { ...token, stepId: opening.id },
-        opening.operations[0],
-      );
+      const opened = await this.#executeMutation(opening, { ...token, stepId: opening.id }, opening.operations[0]);
       if (opened) return opened;
     }
     let mutationNeedsSettlement = false;
     let mutationControlsReleased = false;
-    for (let operationIndex = 0; operationIndex < step.operations.length; operationIndex += 1) {
+    for (const operation of step.operations) {
       if (this.request.context.signal.aborted) return { kind: "cancelled" };
       if (this.#invalidated) return { kind: "invalidated" };
-      const operation = step.operations[operationIndex]!;
       if (operation.kind === "move") {
         if (
           mutationNeedsSettlement &&
@@ -295,12 +228,10 @@ export class RouteExecutor {
           if (stabilization) return stabilization;
         }
         const movement = await this.#executeMovement(stepIndex, step, token);
-        if (movement.kind === "completed" || movement.kind === "cancelled" || movement.kind === "invalidated") {
-          return movement;
-        }
+        if (movement.kind !== "failed") return movement;
         return {
           kind: "failed",
-          failure: { kind: "no_progress", stepId: step.id, phase: "moving", observation: movement.observation },
+          failure: { kind: movement.preconditionChanged ? "precondition_changed" : "no_progress", stepId: step.id, phase: "moving", observation: movement.observation },
         };
       }
       if (!mutationControlsReleased) {
@@ -311,7 +242,7 @@ export class RouteExecutor {
           if (stabilization) return stabilization;
         }
       }
-      const mutation = await this.#executeMutation(stepIndex, operationIndex, step, token, operation);
+      const mutation = await this.#executeMutation(step, token, operation);
       if (mutation) return mutation;
       mutationNeedsSettlement = true;
     }
@@ -319,7 +250,6 @@ export class RouteExecutor {
   }
 
   async #restorePassages(
-    stepIndex: number,
     step: PlannedStep,
     remainingIndex: number,
   ): Promise<RouteExecutionResult | null> {
@@ -343,7 +273,7 @@ export class RouteExecutor {
       const closing = this.request.passages.closingStep(passage, step);
       const operation = closing.operations[0];
       const token = { runId: this.request.context.runId, planId: this.request.plan.id, stepId: closing.id, attempt: 1 };
-      const result = await this.#executeMutation(stepIndex, 0, closing, token, operation);
+      const result = await this.#executeMutation(closing, token, operation);
       if (result?.kind === "failed") return { kind: "failed", step: closing, failure: result.failure };
       if (result?.kind === "cancelled" || result?.kind === "invalidated") return result;
     }
@@ -364,22 +294,13 @@ export class RouteExecutor {
   }
 
   async #executeMutation(
-    stepIndex: number,
-    operationIndex: number,
     step: PlannedStep,
     token: AttemptToken,
     operation: Exclude<PlannedOperation, { readonly kind: "move" }>,
   ): Promise<StepResult | null> {
     const phase = operation.kind === "break" ? "breaking" : operation.kind === "place" ? "placing" : "activating";
     this.request.phase(step, phase);
-    // Stop moving before interacting. A completed `continuous` step keeps its
-    // controls held on purpose so momentum carries into the next movement, but
-    // an interaction is not a movement: still sprinting into the block being
-    // mined makes Mineflayer reject the dig with "Digging aborted", the step
-    // fails, and the route replans. Observed as 44 step starts for 15
-    // completions on a tunnel of continuous sprints that each carried a break,
-    // while the deep-vertical fixture was unaffected because its digs follow
-    // `downward` and `drop` steps that end settled and release controls anyway.
+    // Sprinting into the block being dug makes Mineflayer abort the dig.
     this.request.context.bot.clearOwnedControls();
     const position = operation.kind === "place" ? operation.placement.position : operation.position;
     const before =
@@ -398,7 +319,6 @@ export class RouteExecutor {
     const targets = mutationTargets(world, step, operation, position, before, after);
     const { bot } = this.request.context;
     const opened = operation.kind === "activate" ? this.request.passages.closedAt(position) : null;
-    this.#state = { kind: "awaiting_effect", stepIndex, operationIndex, token };
     this.request.phase(step, "confirming");
     const { result, issued } = await executeWorldEffect({
       ...this.request.context,
@@ -433,7 +353,6 @@ export class RouteExecutor {
         },
       };
     }
-    this.#state = { kind: "starting_step", stepIndex };
     this.request.effectConfirmed(operation);
     return null;
   }
@@ -457,65 +376,88 @@ export class RouteExecutor {
   async #executeMovement(stepIndex: number, step: PlannedStep, token: AttemptToken): Promise<MovementResult> {
     this.request.phase(step, "moving");
     const next = this.request.plan.steps[stepIndex + 1];
-    // Every non-terminal checkpoint is a handoff, not a request to erase the
-    // bot's physical state. The next movement receives the position, stance,
-    // and velocity observed on this tick and immediately owns a complete input
-    // intent. Interaction steps still clear controls at their boundary.
+    // Preserve momentum between steps unless the next direction needs a settled handoff.
     const turnsAfterDrop =
       step.kind === "drop" &&
       next !== undefined &&
       (step.to.x - step.from.x) * (next.to.z - next.from.z) !== (step.to.z - step.from.z) * (next.to.x - next.from.x);
-    // A midair turn retains the previous direction's momentum even after the
-    // next controller faces its target. The obsidian shore drop crossed into
-    // lava during that handoff. Land and brake before changing direction.
     const turnsInWater = step.kind === "swim" && next !== undefined &&
       (step.to.x - step.from.x !== next.to.x - next.from.x ||
        step.to.y - step.from.y !== next.to.y - next.from.y ||
        step.to.z - step.from.z !== next.to.z - next.from.z);
-    const execution: MovementExecution = { end: next && !turnsAfterDrop && !turnsInWater ? "continuous" : "settled" };
-    const preparation = await this.request.context.bot.prepareMovement(
-      step,
-      token,
-      this.request.context.signal,
-      execution,
-      () => this.#movementSnapshot(),
-    );
-    if (this.request.context.signal.aborted) {
-      this.request.context.bot.clearOwnedControls();
-      return { kind: "cancelled" };
+    const execution: MovementExecution = {
+      end: next && !next.hurtingDrop && !turnsAfterDrop && !turnsInWater ? "continuous" : "settled",
+      ...(this.#walkRefusal && { supportedWalkGuard: (yaw) => this.#checkWalk(this.#movementSnapshot(), yaw)?.observation ?? null }),
+    };
+    const { bot } = this.request.context;
+    if (step.hurtingDrop) {
+      bot.clearOwnedControls();
+      if (this.#stoppedMovement()) return this.#stoppedMovement()!;
+      const admitted = this.#admitHurtingDrop(step);
+      if (this.#stoppedMovement()) return this.#stoppedMovement()!;
+      if (!admitted) return this.#staleHurtingDrop();
     }
-    if (this.#invalidated) {
-      this.request.context.bot.clearOwnedControls();
-      return { kind: "invalidated" };
+    const preparation = await this.#prepareMovement(step, token, execution);
+    if (this.#stoppedMovement() || preparation?.kind !== "ready") {
+      bot.clearOwnedControls();
+      if (this.#walkRefusal && !this.#termination.signal.aborted && bot.observe().stance === "airborne")
+        await awaitLanding(bot, this.#termination.signal);
+      const stopped = this.#stoppedMovement() ?? this.#refusal();
+      if (stopped) return stopped;
+      return preparation && preparation.kind !== "ready"
+        ? { ...preparation, ...(step.hurtingDrop && { preconditionChanged: true as const }) } : { kind: "cancelled" };
     }
-    if (preparation.kind !== "ready") {
-      // No new controller took ownership of the inputs inherited from the
-      // preceding continuous step. Stop them before returning the handoff.
-      this.request.context.bot.clearOwnedControls();
-      return preparation;
-    }
+    const hurtingDrop = step.hurtingDrop ? this.#admitHurtingDrop(step) : undefined;
+    if (this.#stoppedMovement()) return this.#stoppedMovement()!;
+    if (step.hurtingDrop && !hurtingDrop) { bot.clearOwnedControls(); return this.#staleHurtingDrop(); }
+    const snapshot = this.#walkRefusal || step.hurtingDrop ? this.#refreshPreparedSnapshot() : this.#movementSnapshot();
+    if (this.#stoppedMovement()) return this.#stoppedMovement()!;
     return new Promise<MovementResult>((settle) => {
       this.#state = {
         kind: "moving",
         stepIndex,
-        token,
         controller: preparation.controller,
         execution,
         settle,
-        airborneObserved: !this.#movementSnapshot().onGround,
+        airborneObserved: !snapshot.onGround,
+        ...(hurtingDrop && { hurtingDrop }),
       };
-      this.request.context.bot.applyMovementControls(preparation.controller.initialControls);
+      if (!this.#stopGuardedWalk(snapshot, snapshot.yaw)) bot.applyMovementControls(preparation.controller.initialControls);
     });
+  }
+
+  #admitHurtingDrop(step: PlannedStep) {
+    const live = this.request.hurtingDropNow?.();
+    return live && admissible(step.hurtingDrop!.blocks, live.rule, live.budget)
+      ? { blocks: step.hurtingDrop!.blocks, damage: fallDamage(step.hurtingDrop!.blocks, live.rule) } : null;
+  }
+
+  #staleHurtingDrop(): MovementResult {
+    return { kind: "failed", preconditionChanged: true, observation: "The escape drop is no longer admitted; replan from current health and fall attributes." };
+  }
+
+  async #prepareMovement(step: PlannedStep, token: AttemptToken, execution: MovementExecution): Promise<MovementPreparation | undefined> {
+    using resources = new DisposableStack();
+    const stalled = new AbortController();
+    const { bot, signal } = this.request.context;
+    if (step.hurtingDrop) {
+      const deadline = serverTickDeadline(() => bot.worldAge?.(), Infinity, monotonicNow());
+      const timer = setInterval(() => { if (deadline.passed(monotonicNow())) stalled.abort(); }, DEFAULT_POLL_MS);
+      resources.defer(() => clearInterval(timer));
+    }
+    const prepSignal = this.#walkRefusal || step.hurtingDrop
+      ? AbortSignal.any([signal, this.#invalidation.signal, stalled.signal]) : signal;
+    const preparing = bot.prepareMovement(step, token, prepSignal, execution, () => this.#movementSnapshot());
+    return await (this.#walkRefusal || step.hurtingDrop ? raceSignal(preparing, prepSignal).catch(cause => {
+      if (stalled.signal.aborted) return { kind: "failed" as const, observation: "The server clock stopped during drop preparation; replan after it resumes." };
+      if (prepSignal.aborted) return undefined;
+      throw cause;
+    }) : preparing);
   }
 
   #onPhysicsTick(): void {
     this.#lastTickAt = performance.now();
-    // A deadline needs a clock, not traffic. `expire` is otherwise only
-    // reachable through `classify`, which requires a world change, so a lost
-    // server acknowledgement over a quiet world left the run waiting in
-    // `confirming` until something outside cancelled it. This tick is the
-    // clock, and it has to run in every state — the wait we are guarding is
-    // precisely the one where nothing is moving.
+    // Effects expire even when an expected world acknowledgement never arrives.
     this.request.context.ledger.expire(monotonicNow());
     const snapshot = this.request.context.bot.movementSnapshot();
     this.#latestMovementSnapshot = snapshot;
@@ -524,32 +466,19 @@ export class RouteExecutor {
     markPhase(`physicsTick: ${running?.kind} ${running?.id}`);
     if (!snapshot.onGround) this.#state.airborneObserved = true;
     try {
-      // Resolve cancellation against this tick's position and momentum, not
-      // the previous phase seen by an earlier combat/contact listener.
-      if (
-        (this.#invalidated || this.request.context.signal.aborted) && this.#canReleaseMovement(snapshot)
-      ) {
-        this.#settleMovement({ kind: this.#invalidated ? "invalidated" : "cancelled" });
-        return;
+      if (snapshot.onGround && this.#state.airborneObserved && this.#state.hurtingDrop &&
+        running!.validArrivals.some(arrival => samePosition(arrival, navigationFeet(snapshot.position, true)))) {
+        const receipt = this.#state.hurtingDrop;
+        this.#state.hurtingDrop = undefined;
+        this.request.hurtingDropLanded?.(receipt);
       }
-      if ((this.#invalidated || this.request.context.signal.aborted) && snapshot.onGround && this.#state.airborneObserved) {
-        const landing = safeSupportingCell(this.request.context.world, snapshot.position);
-        if (landing) {
-          // The coast check rejected release, but this landing is safe now.
-          // Crouch toward its centre instead of driving the old step. At the
-          // edge, crouching can clamp displacement while physics still holds
-          // outward velocity: releasing there starts the fall again. Before
-          // the first airborne tick, a committed takeoff belongs to its controller.
-          if (!(this.#state.controller instanceof SupportedPositionController))
-            this.#state = {
-              ...this.#state,
-              controller: new SupportedPositionController(this.request.context.world, snapshot),
-            };
-        }
-      }
+      if (this.#stopGuardedWalk(snapshot, snapshot.yaw, false) || this.#settleStoppedMovement(snapshot)) return;
       const tick = this.#state.controller.advance(snapshot);
       if (tick.kind === "running") {
+        if (this.#walkRefusal &&
+          this.#stopGuardedWalk(snapshot, proposedMovementYaw(snapshot.position, tick.steeringTarget) ?? snapshot.yaw)) return;
         if (tick.steeringTarget) this.request.context.bot.applyMovementSteering(tick.steeringTarget);
+        if (this.#walkRefusal && this.#stoppedMovement()) return;
         this.request.context.bot.applyMovementControls(tick.controls);
         return;
       }
@@ -564,11 +493,74 @@ export class RouteExecutor {
     }
   }
 
+  #stoppedMovement(): { kind: "cancelled" | "invalidated" } | null {
+    if (this.request.context.signal.aborted) return { kind: "cancelled" };
+    return this.#invalidated ? { kind: "invalidated" } : null;
+  }
+
+  #refusal(): WalkRefusal | null {
+    const signal = this.#walkRefusal?.signal;
+    return signal?.aborted ? { kind: "refused", observation: signal.reason } : null;
+  }
+
+  #checkWalk(snapshot: MovementSnapshot, yaw: number, checkHeading = true): WalkRefusal | null {
+    if (this.#state.kind === "settled" || this.#stoppedMovement() || !this.#walkRefusal) return null;
+    const observation = !snapshot.onGround || snapshot.isInWater || snapshot.climbing
+      ? "The guarded walk lost supported footing."
+      : checkHeading ? this.request.supportedWalkGuard!(yaw) : null;
+    if (observation !== null && !this.#stoppedMovement()) this.#walkRefusal.abort(observation);
+    return this.#refusal();
+  }
+
+  /** A stopped walk gives up its old intent before any supported landing correction. */
+  #stopGuardedWalk(snapshot: MovementSnapshot, yaw: number, checkHeading = true): boolean {
+    if (!this.#walkRefusal || this.#state.kind !== "moving") return false;
+    const stop = this.#refusal() ?? this.#checkWalk(snapshot, yaw, checkHeading);
+    const result = this.#stoppedMovement() ?? stop;
+    if (!result) return false;
+    if (this.#settleStoppedMovement(snapshot) || this.#state.kind !== "moving") return true;
+    const { bot } = this.request.context;
+    if (this.#state.controller instanceof SupportedPositionController) {
+      const correction = this.#state.controller.advance(snapshot);
+      if (correction.kind === "running") {
+        bot.applyMovementControls(correction.controls);
+        return true;
+      }
+    }
+    bot.clearOwnedControls();
+    return true;
+  }
+
+  #settleStoppedMovement(snapshot: MovementSnapshot): boolean {
+    const stop = this.#stoppedMovement() ?? this.#refusal();
+    if (!stop || this.#state.kind !== "moving") return false;
+    const landingExpired = this.#walkRefusal && this.#lastTickAt - (this.#guardedLandingStartedAt ??= this.#lastTickAt) >= LANDING_WALL_MS;
+    if (landingExpired || this.#canReleaseMovement(snapshot)) {
+      this.#settleMovement(stop);
+      return true;
+    }
+    const { world } = this.request.context;
+    // The coast check can fail on a ledge even after touchdown. Brake without turning the head.
+    if (snapshot.onGround && (this.#state.airborneObserved || this.#walkRefusal) &&
+      !(this.#state.controller instanceof SupportedPositionController) && safeSupportingCell(world, snapshot.position))
+      this.#state = { ...this.#state, controller: new SupportedPositionController(world, snapshot) };
+    return false;
+  }
+
   #movementSnapshot(): MovementSnapshot {
     if (this.#latestMovementSnapshot) return this.#latestMovementSnapshot;
     const snapshot = this.request.context.bot.movementSnapshot();
     this.#latestMovementSnapshot = snapshot;
     return snapshot;
+  }
+
+  /** Re-read heading and footing after the look without erasing the previous tick's velocity. */
+  #refreshPreparedSnapshot(): MovementSnapshot {
+    const before = this.#latestMovementSnapshot;
+    const live = this.request.context.bot.movementSnapshot();
+    this.#latestMovementSnapshot = before && samePosition(before.position, live.position)
+      ? { ...live, velocity: before.velocity } : live;
+    return this.#latestMovementSnapshot;
   }
 
   #canReleaseMovement(snapshot: MovementSnapshot): boolean {
@@ -579,10 +571,10 @@ export class RouteExecutor {
 
   #settleMovement(result: MovementResult): void {
     if (this.#state.kind !== "moving") return;
-    if (this.request.context.signal.aborted) result = { kind: "cancelled" };
-    else if (this.#invalidated && result.kind !== "cancelled") result = { kind: "invalidated" };
-    const { stepIndex, execution, settle } = this.#state;
-    this.#state = { kind: "starting_step", stepIndex };
+    if (result.kind !== "cancelled" || this.request.context.signal.aborted)
+      result = this.#stoppedMovement() ?? this.#refusal() ?? result;
+    const { execution, settle } = this.#state;
+    this.#state = { kind: "starting_step" };
     if (result.kind !== "completed" || execution.end === "settled") this.request.context.bot.clearOwnedControls();
     settle(result);
   }

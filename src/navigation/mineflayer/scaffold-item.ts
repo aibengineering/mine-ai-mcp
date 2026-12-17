@@ -21,6 +21,14 @@ function atReserve(items: readonly { readonly name: string; readonly count: numb
   return items.reduce((total, item) => total + (item.name === name ? item.count : 0), 0) <= reserve;
 }
 
+/** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
+function placesStandingCube(bot: Bot, name: string): boolean {
+  const block = bot.registry.blocksByName[name];
+  if (!block) return false;
+  const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
+  return geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null;
+}
+
 /**
  * First carried block admitted by the policy's explicit preference order, one kept by name never, one at its reserved
  * count (`reserved`: item to the count kept back) not either.
@@ -31,11 +39,7 @@ export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<stri
     if (protectedNames.has(name)) continue;
     const item = carried.find((candidate) => candidate.name === name);
     if (!item || atReserve(carried, name, reserved)) continue;
-    const block = bot.registry.blocksByName[name];
-    if (!block) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      return item;
+    if (placesStandingCube(bot, name)) return item;
   }
   return null;
 }
@@ -46,6 +50,17 @@ export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<stri
  * valuable (a metal or gem block), a log, a wool or a workstation is in none of them.
  */
 const FALLBACK_SCAFFOLD_TAGS = ["base_stone_overworld", "base_stone_nether", "dirt", "planks", "stone_bricks", "terracotta"] as const;
+
+/** Whether the item is common building stock a route may bridge with when no preferred scaffold is carried. */
+export function isFallbackScaffoldBlock(bot: Bot, name: string): boolean {
+  return tagsOf(name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag)) &&
+    placesStandingCube(bot, name);
+}
+
+/** Whether a route could bridge with the item, as a preferred scaffold or as fallback stock. */
+export function isRouteBuildingItem(bot: Bot, name: string): boolean {
+  return isFallbackScaffoldBlock(bot, name) || (scaffoldBlockNames(bot).includes(name) && placesStandingCube(bot, name));
+}
 
 /**
  * The carried block a route may bridge with when the bot has none of the survival
@@ -60,12 +75,7 @@ export function fallbackScaffoldItem(bot: Bot, protectedNames: ReadonlySet<strin
   const carried = bot.inventory.items();
   for (const item of carried) {
     if (protectedNames.has(item.name) || atReserve(carried, item.name, reserved) || (best !== null && best.count >= item.count)) continue;
-    const block = bot.registry.blocksByName[item.name];
-    if (!block) continue;
-    if (!tagsOf(item.name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag))) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      best = item;
+    if (isFallbackScaffoldBlock(bot, item.name)) best = item;
   }
   return best;
 }

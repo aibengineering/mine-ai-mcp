@@ -12,14 +12,17 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { SqlBotData } from "../bot-data/index.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
-import { createFakeBot, type FakeBotOptions } from "../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
+import { Vec3 } from "vec3";
+import { placedLightsOf } from "../world/placed-lights.js";
 import { serverTagsOf } from "../world/server-tags.js";
 import { readSignClaims } from "../world/claim-provider.js";
-import { Vec3 } from "vec3";
 import { sleepMs } from "../utils/wall-timers.js";
 import { parseHostOptions } from "./config.js";
-import { kickReason, startRuntimeHost } from "./runtime-host.js";
+import { attachBotWatchers, kickReason, startRuntimeHost } from "./runtime-host.js";
+import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 
 const source = { kind: "unavailable", reason: "Host lifecycle test" } as const;
 
@@ -34,6 +37,33 @@ async function pathfinderLoaded(bot: object): Promise<void> {
   while (!loaded() && performance.now() < deadline) await sleepMs(1);
   assert.ok(loaded(),`the tool plugin did not load the pathfinder within ${PATHFINDER_LOAD_REAL_MS} ms of real time`);
 }
+
+test("a bot's watchers include the placed-light list: a torch placed after the chunk was sent is listed", () => {
+  const harness = createFakeBot({ groundY: -61, position: new Vec3(0.5, -60, 0.5) });
+  attachBotWatchers(harness.bot);
+  harness.world.setCell(new Vec3(4, -60, 0), "torch");
+  assert.deepEqual(placedLightsOf(harness.bot).map(({ x, y, z, emit }) => [x, y, z, emit]), [[4, -60, 0, 14]]);
+});
+
+test("a bot's watchers put its listeners under sync sections: a listener reads its own section open", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "runtime-host-sections-"));
+  const watch = startFreezeWatch({ dir, botName: "Test", stallMs: 60_000 });
+  try {
+    const { bot } = createFakeBot();
+    attachBotWatchers(bot);
+    let seen: string[] = [];
+    function probe() {
+      seen = readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+    }
+    bot.on("physicsTick", probe);
+    const index = bot.rawListeners("physicsTick").indexOf(probe);
+    bot.emit("physicsTick");
+    assert.deepEqual(seen, [`bot physicsTick #${index} probe`]);
+  } finally {
+    watch[Symbol.dispose]();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 /** The `physicsTick` listeners the tool plugin and the pathfinder it loads a tick later keep on a bot for good: a plugin cannot be unloaded, so a real bot keeps them after the host is gone. */
 const TOOL_PLUGIN_PHYSICS_LISTENERS = await (async () => {
@@ -59,6 +89,7 @@ async function configuration(t: TestContext) {
 
 function connectedBot(t: TestContext, slots: FakeBotOptions["slots"] = {}) {
   const { bot, clock } = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }),
     slots,
     // No chunk column is loaded: the frontier observes none.
     loadedColumns: [],
@@ -292,6 +323,8 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   assert.ok(address && typeof address === "object");
   const url = `http://127.0.0.1:${address.port}`;
   const control = { "x-mine-ai-control": "1" };
+  host.server.keepAliveTimeout = 0;
+  using _timers = clock.install();
 
   bot.emit("chat", "Tom", "!bots", null, {} as never, null);
   const heard = await (await fetch(`${url}/chat-commands?after=0`, { headers: control })).json();
@@ -316,6 +349,15 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   });
   const answer = await answeredWhileClockMoves(clock, delivered);
   assert.deepEqual([answer.status, await answer.json()], [200, { ok: true }]);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  t.mock.method(bot, "on", () => { throw new Error("observer failed"); });
+  const failed = await answeredWhileClockMoves(clock, fetch(`${url}/chat-commands/whisper`, {
+    method: "POST",
+    headers: { ...control, "content-type": "application/json" },
+    body: JSON.stringify({ to: "Tom", message: "hi" }),
+  }));
+  assert.equal(failed.status, 500);
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 test("a host without --chat-command-prefix answers 404 on the command routes", async (t) => {

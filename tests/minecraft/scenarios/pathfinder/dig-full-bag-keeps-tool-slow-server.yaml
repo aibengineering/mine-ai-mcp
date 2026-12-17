@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: dig-full-bag-keeps-tool-slow-server
+tags: [regression, exclusive]
+description: >-
+  Pre-push review 2026-11-27 s3 B2. A bot whose 36 slots all hold wooden
+  pickaxes digs a dirt corridor (a pickaxe does not speed dirt, so the hand is
+  emptied first) and then stone. On a full bag Mineflayer's unequip tosses the
+  held pickaxe. The server's dropped statistic must stay at zero and the bot
+  must reach the end with all 36 pickaxes.
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset:
+  - "fill -4 -60 -4 10 -55 4 air"
+setup:
+  - "tick rate 10"
+  - "fill -3 -60 -3 9 -57 3 stone"
+  - "fill 1 -60 0 4 -59 0 dirt"
+  - "fill 0 -60 0 0 -59 0 air"
+  - "setblock 0 -56 -4 emerald_block"
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+  - "scoreboard objectives add dig_tossed minecraft.dropped:minecraft.wooden_pickaxe"
+  - "execute as @a if score @s dig_tossed matches 1.. run setblock 0 -56 -4 redstone_block"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: wooden_pickaxe, count: 36 }
+params:
+  action: navigate
+  input: { x: 6, y: -60, z: 0, range: 0 }
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: reach, who: Actor, pos: [6.5, -60, 0.5], radius: 1.0 }
+    - { kind: hasItem, who: Actor, item: wooden_pickaxe, count: 36 }
+    - { kind: blockAt, who: Actor, pos: [0, -56, -4], block: emerald_block }
+    - { kind: completion, who: Actor }

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Item } from "prismarine-item";
-import { createFakeBot, itemOf } from "../../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, itemOf, type FakeBotOptions } from "../../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../../world/protected-regions.js";
 import { protectedRegion } from "../../../test-support/protected-region.js";
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
@@ -100,8 +100,8 @@ for (const radius of [2, 3, 5]) test(`radius ${radius} staircase preserves its l
 });
 
 /** Protected regions at the staircase's treads (plan 2026-11-07-p4-06a-threat T5b, ADR-012): the placement core refuses a tread inside another's region. */
-function oneTreadPlan(owner: string | "own") {
-  const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), carried: { end_stone: 4 }, cells: { "1,63,0": "end_stone" } });
+function oneTreadPlan(owner: string | "own", options: FakeBotOptions = {}) {
+  const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), carried: { end_stone: 4 }, cells: { "1,63,0": "end_stone" }, ...options });
   const regionOwner = owner === "own" ? harness.bot.username : owner;
   setProtectedRegionsProvider(harness.bot, () => [
     protectedRegion({ regionId: 12, dimension: "overworld", owner: regionOwner, label: "Tom's tower", min: { x: 1, y: 64, z: 0 }, max: { x: 1, y: 64, z: 0 } }),
@@ -117,10 +117,32 @@ function oneTreadPlan(owner: string | "own") {
 test("a tread inside another owner's region is not built: the build names the region and sends no placement", async () => {
   const { bot, clock, server, plan } = oneTreadPlan("Tom");
   const result = await clock.settle(buildCrystalStaircase(bot, {} as NavigationRuntime, DEFAULT_SURVIVAL_POLICY, plan, new AbortController().signal), 30_000);
-  assert.match(result ?? "", /CRYSTAL_STAIRCASE_INCOMPLETE/);
-  assert.ok(result?.includes("(owner Tom)"), String(result));
+  assert.match(result?.reason ?? "", /CRYSTAL_STAIRCASE_INCOMPLETE/);
+  assert.ok(result?.reason.includes("(owner Tom)"), String(result));
+  assert.equal(result?.blockingCloudIds, undefined, "a region refusal names no cloud blocker");
   assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
   assert.equal(bot.blockAt(new Vec3(1, 64, 0))?.name, "air");
+});
+
+test("a tread a body held is named before a route-refused one, with its own next step and no cloud text", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot, entities, plan } = oneTreadPlan("own", { clock });
+  const far = { x: 12, y: 64, z: 0 };
+  const cells = [{ position: far, blockName: "end_stone" }, ...plan.cells];
+  entities.spawn({ name: "pig", position: new Vec3(1.5, 64, 0.5) });
+  const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+  const metadata: unknown[] = [];
+  metadata[keys.indexOf("radius")] = 7;
+  metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+  entities.spawn({ name: "area_effect_cloud", position: new Vec3(5, 64, 0), metadata });
+  const noWay = { navigate: async () => ({ status: "stopped", reason: "No route found.", elapsedMs: 0 }) } as unknown as NavigationRuntime;
+  using _timers = clock.install();
+  await clock.advance(2_000);
+
+  const result = await clock.settle(buildCrystalStaircase(bot, noWay, DEFAULT_SURVIVAL_POLICY, { ...plan, cells }, new AbortController().signal), 30_000);
+
+  assert.match(result?.reason ?? "", /^\[CRYSTAL_STAIRCASE_INCOMPLETE\] 2 cells remain; refused at \{"x":1,"y":64,"z":0\}: Placement cell \(1, 64, 0\) overlaps pig #\d+ at \(1\.5, 64, 0\.5\)\. A body held the named cell\. Retry this crystal once it has left, or choose a different approach\.$/);
+  assert.equal(result?.blockingCloudIds, undefined);
 });
 
 for (const replacement of ["air", "iron_bars"]) {

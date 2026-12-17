@@ -1,4 +1,29 @@
+import type { Bot } from "mineflayer";
 import type { Position3 } from "../utils/index.js";
+import { SERVER_CLOCK_STOPPED_MS, waitForWorldAge, type WorldAgeOptions, type WorldAgeWait } from "./world-age.js";
+
+/** Whether the bot's column holds blocks, rather than only light data. */
+export function ownColumnReady(bot: Pick<Bot, "entity" | "world">): boolean {
+  if (!bot.entity) return false;
+  const column = bot.world.getColumnAt(bot.entity.position) as unknown as
+    { sections: readonly ({ solidBlockCount: number } | undefined)[] } | null | undefined;
+  return column?.sections.some((section) => (section?.solidBlockCount ?? 0) > 0) ?? false;
+}
+
+/** Twice T0's longest respawn-to-ready time (40 ticks, n=5 at 20 and 10 tps), rounded up to 20 (2026-11-28). */
+export const OWN_COLUMN_WAIT_TICKS = 80;
+/** Wall backstop under the MCP SDK's 60 s request timeout, at or above the 80-tick bound down to 1.6 tps (50 s). */
+export const OWN_COLUMN_WALL_MS = 50_000;
+
+/** Wait for blocks in the bot's column, bounded by world age, a stopped server clock and wall time. */
+export function waitForOwnColumn(
+  bot: Pick<Bot, "entity" | "world" | "time">,
+  options: Pick<WorldAgeOptions, "signal" | "now" | "sleep"> = {},
+): Promise<WorldAgeWait> {
+  return waitForWorldAge(bot, OWN_COLUMN_WAIT_TICKS, {
+    ...options, until: () => ownColumnReady(bot), wallMs: OWN_COLUMN_WALL_MS, stallMs: SERVER_CLOCK_STOPPED_MS,
+  });
+}
 
 export const CHUNK_WIDTH = 16;
 

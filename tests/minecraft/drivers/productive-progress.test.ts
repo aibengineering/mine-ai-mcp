@@ -6,7 +6,10 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { Vec3 } from "vec3";
+import { installNativeDigClock } from "../../../src/navigation/index.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { useNativeDigging } from "../../../src/test-support/fake-bot/native-digging.ts";
 import { declareProductiveProgress } from "./productive-progress.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 
@@ -53,6 +56,56 @@ test("health increases count once, damage and unchanged health do not", () => {
 });
 
 for (const rate of [20, 10]) {
+  test(`preparation credits distinct confirmed native digs at ${rate} tps, never predicted or unrelated changes`, async () => {
+    const f = fixture(rate);
+    using _timers = f.clock.install();
+    useNativeDigging(f);
+    installNativeDigClock(f.bot);
+    using progress = declareProductiveProgress(f.bot, f.record);
+    progress.preparing(true);
+    const feet = f.bot.entity.position.clone();
+    const target = new Vec3(-1, 63, -1);
+    f.world.setCell(target, "end_stone");
+    // Native-dig-clock's measured contract: prediction is not the server's removal answer.
+    const digging = f.bot.dig(f.bot.blockAt(target)!, "ignore");
+    f.world.setCell(target, "air");
+    assert.deepEqual(f.reasons, []);
+    await f.clock.settle(digging, 60_000);
+    assert.deepEqual(f.reasons, ["prepared"]);
+    f.world.resend(target);
+    f.bot.emit("diggingCompleted", f.bot.blockAt(target)!); // defensive duplicate, not a new game answer
+    f.world.setCell(new Vec3(0, 63, 1), "air");
+    assert.deepEqual(f.reasons, ["prepared"]);
+    for (let i = 1; i < 16; i++) {
+      const cell = new Vec3(i % 4 - 1, 63, Math.floor(i / 4) - 1);
+      f.world.setCell(cell, "end_stone");
+      await f.clock.settle(f.bot.dig(f.bot.blockAt(cell)!, "ignore"), 60_000);
+    }
+    assert.equal(f.reasons.length, 16, "sixteen confirmed work cells count while feet stay fixed");
+    assert.deepEqual(f.bot.entity.position, feet);
+    progress.preparing(false);
+    f.world.setCell(target, "end_stone");
+    await f.clock.settle(f.bot.dig(f.bot.blockAt(target)!, "ignore"), 60_000);
+    assert.equal(f.reasons.length, 16, "later work outside this request is not preparation");
+    progress.preparing(true);
+    const removed = f.bot.blockAt(target)!;
+    f.world.setCell(target, "end_stone");
+    f.bot.emit("diggingCompleted", removed);
+    assert.equal(f.reasons.length, 16, "a corrected solid cell is not completed work");
+    await f.clock.settle(f.bot.dig(f.bot.blockAt(target)!, "ignore"), 60_000);
+    assert.equal(f.reasons.length, 17, "a fresh request has its own confirmed work");
+    let ownsBody = false;
+    progress.preparing(true, () => ownsBody);
+    const claimedCell = new Vec3(1, 63, 1);
+    f.world.setCell(claimedCell, "end_stone");
+    await f.clock.settle(f.bot.dig(f.bot.blockAt(claimedCell)!, "ignore"), 60_000);
+    assert.equal(f.reasons.length, 17, "another owner's completion is ineligible");
+    ownsBody = true;
+    f.world.setCell(claimedCell, "end_stone");
+    await f.clock.settle(f.bot.dig(f.bot.blockAt(claimedCell)!, "ignore"), 60_000);
+    assert.equal(f.reasons.length, 18, "ineligible work never contaminates the request's deduplication set");
+  });
+
   test(`observation lifecycle counts world-age ticks, separates windows and expires stopped clocks at ${rate} tps`, async () => {
     const f = fixture(rate);
     using _timers = f.clock.install();
@@ -117,14 +170,16 @@ for (const exit of ["dispose", "death", "end", "abort", "already aborted", "alre
     if (exit === "already dead") f.combat.setHealth(0);
     using progress = declareProductiveProgress(f.bot, f.record, controller.signal);
     progress.observing(true);
+    progress.preparing(true);
     if (exit === "dispose") progress[Symbol.dispose]();
     if (exit === "death") f.combat.setHealth(0);
     if (exit === "end") f.bot.emit("end", "disconnected");
     if (exit === "abort") controller.abort();
-    for (const event of ["time", "health", "death", "end"]) assert.equal(f.added(event), 0, event);
+    for (const event of ["time", "health", "death", "end", "diggingCompleted"]) assert.equal(f.added(event), 0, event);
     assert.equal(f.packetsAdded("damage_event"), 0);
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);
     progress.observing(true);
+    progress.preparing(true);
     f.combat.setHealth(15);
     f.bot._client.emit("damage_event", { entityId: 61, sourceCauseId: f.bot.entity.id + 1 });
     await f.clock.advance(DRIVER_CLOCK_STOPPED_MS + 2_000);
@@ -147,11 +202,16 @@ function hostProbe(host: string, withRuntime: boolean): string {
     const navigationCalls = [];
     const navigationListeners = [];
     const completions = [];
+    const cancellation = new AbortController();
     const session = {
       env: {}, scenario: { name: "progress-host", params: {} }, username: "Actor",
-      signal: new AbortController().signal, start: Promise.resolve(), arranged: Promise.resolve(),
+      signal: cancellation.signal, start: Promise.resolve(), arranged: Promise.resolve(),
       log() {}, chat() {}, prepared() {}, progress(reason) { reasons.push(reason); },
-      finish(result) { completions.push(result); }
+      finish(result) {
+        completions.push(result);
+        // Mine Labs stops clients after measurement; node.ts stop aborts the session (run.ts:279,684; 2026-12-05).
+        queueMicrotask(() => cancellation.abort("scenario finished"));
+      }
     };
     const client = await import("mine-labs/client");
     mock.module("mine-labs/client", () => ({ ...client, runNodeClient: async run => run(session) }));

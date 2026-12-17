@@ -1,0 +1,29 @@
+template: ../../templates/hostile-night.yaml
+
+name: stance-survives-death
+tags: [regression, acceptance, exclusive]
+description: >-
+  A death used to clear standing combat overrides. Observe one death and respawn after an instant-damage effect,
+  verify standing critical_health 12 survives while session hide resets, then complete a short navigate and
+  confirm the actor's position on the server.
+
+setup:
+  - "difficulty normal"
+  - "setworldspawn 0 -60 0"
+  - "gamerule spawnRadius 0"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/stance-survives-death.ts]
+
+params:
+  # Respawn age delta measured 40 ticks at 20 tps and 14-20 at 10 tps (3 trials each, 2026-11-27); 5 x worst.
+  responseWithinTicks: 200
+  input: { x: 4, y: -60, z: 0, range: 0, dig: false, scaffold: false }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

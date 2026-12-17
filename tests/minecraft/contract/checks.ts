@@ -30,10 +30,16 @@ import { fireBlockBurn } from "./checks/fire-block-burn.ts";
 import { whisperEcho } from "./checks/whisper-echo.ts";
 import { heldShooter } from "./checks/held-shooter.ts";
 import { armourPointsWorn } from "./checks/armour-points-worn.ts";
+import { attributeKeys } from "./checks/attribute-keys.ts";
 import { heightmapInChunkPacket } from "./checks/heightmap-in-chunk-packet.ts";
 import { lightInCells } from "./checks/light-in-cells.ts";
 import { bedRefusedMonsterNear } from "./checks/bed-refused-monster-near.ts";
 import { bedSleepAndWake } from "./checks/bed-sleep-and-wake.ts";
+import { bedWakeAtDawn } from "./checks/bed-wake-at-dawn.ts";
+import { bedDayRespawn } from "./checks/bed-day-respawn.ts";
+import { bedBreak } from "./checks/bed-break.ts";
+import { bedWakeOccupied } from "./checks/bed-wake-occupied.ts";
+import { bedWakePosition, bedWakePositionPocket } from "./checks/bed-wake-position.ts";
 import { boatDismountIgnored } from "./checks/boat-dismount-ignored.ts";
 import { useEntitySneakInBoat } from "./checks/use-entity-sneak-in-boat.ts";
 import { boatFollowsVehicleMove } from "./checks/boat-follows-vehicle-move.ts";
@@ -71,6 +77,7 @@ import { doorHingeAndUse } from "./checks/door-hinge-and-use.ts";
 import { slabMerge } from "./checks/slab-merge.ts";
 import { signEdit } from "./checks/sign-edit.ts";
 import { placementBlockUpdate } from "./checks/placement-block-update.ts";
+import { refusedShaftCapA3 } from "./checks/refused-shaft-cap-a3.ts";
 import { rainAndThunderState } from "./checks/rain-and-thunder-state.ts";
 import { respawnAfterDeath } from "./checks/respawn-after-death.ts";
 import { respawnAtSetPoint } from "./checks/respawn-at-set-point.ts";
@@ -79,6 +86,8 @@ import { stateIdAgrees } from "./checks/state-id-agrees.ts";
 import { serverTags } from "./checks/server-tags.ts";
 import { combatDataMobs } from "./checks/combat-data-mobs.ts";
 import { COMBAT_DATA_ITEM_CHECKS } from "./checks/combat-data-items.ts";
+import { COMBAT_DATA_ARMOUR_CHECK } from "./checks/combat-data-armour.ts";
+import { BLOCK_CLASS_FALLING_CHECKS } from "./checks/block-classes-falling.ts";
 import { stopDiggingBothWindows } from "./checks/stop-digging-both-windows.ts";
 import { thinBlockShapes } from "./checks/thin-block-shapes.ts";
 import { tossCountAndEntity } from "./checks/toss-count-and-entity.ts";
@@ -87,6 +96,9 @@ import { waitForTicksAndAge } from "./checks/wait-for-ticks-and-age.ts";
 import { waterHeldCells } from "./checks/water-held-cells.ts";
 import { worldAgeAtSlowTick } from "./checks/world-age-at-slow-tick.ts";
 import { worldAgePerSecond } from "./checks/world-age-per-second.ts";
+import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
+import { blockOffset } from "./checks/block-offset.ts";
+import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
 
 type Cell = readonly [number, number, number];
 
@@ -106,9 +118,14 @@ export interface ContractFixture {
   /** The day time set before the check (`time set`); the template's world stands at noon. */
   readonly timeOfDay?: number;
   /** The difficulty set before the check; a fixture with a hostile mob is on easy, the template's world is not set. */
-  readonly difficulty?: "easy" | "normal" | "hard";
+  readonly difficulty?: "peaceful" | "easy" | "normal" | "hard";
   /** Whether the day cycle runs: the template stops it, and a night is skipped only by a world whose time runs. */
   readonly daylightCycle?: boolean;
+  /**
+   * The `playersSleepingPercentage` gamerule set before the check (`gamerule`); the game's own 100 when omitted. Above 100 no share of sleepers skips the
+   * night (the fake server reads it too: `FakeServerOptions.playersSleepingPercentage`).
+   */
+  readonly playersSleepingPercentage?: number;
   /** The weather set before the check; the template's world is clear. */
   readonly weather?: Weather;
   /** The server's ticks a second set before the check (`tick rate`); the fake server runs at it too, as a server behind its schedule (`FakeServerOptions.ticksPerSecond`: no catch-up after a stop, which a game at a set rate may do, unmeasured). 20 when omitted. */
@@ -134,6 +151,8 @@ export interface ContractCheck {
   readonly withoutRuntime?: boolean;
   /** Override the fixture's normal fake rate when the same answer must hold at several rates. */
   readonly fakeTickRates?: readonly number[];
+  /** Opt into Mineflayer physics for a check whose fixture requires body movement. */
+  readonly fakePhysics?: boolean;
   /**
    * Set when the subject changes something the whole server has (a game rule, the weather) while the check runs: the YAML is tagged
    * `exclusive` so the scenario gets a server of its own and never a lane of a shared one, where every other lane would see the change. The value is the reason.
@@ -147,10 +166,15 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  blockOffset,
+  ...BLOCK_OFFSET_ASSAY_CHECKS,
+  dragonZeroHealth,
   heightmapInChunkPacket,
   serverTags,
   combatDataMobs,
   ...COMBAT_DATA_ITEM_CHECKS,
+  COMBAT_DATA_ARMOUR_CHECK,
+  ...BLOCK_CLASS_FALLING_CHECKS,
   worldAgePerSecond,
   worldAgeAtSlowTick,
   waitForTicksAndAge,
@@ -162,6 +186,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   tossCountAndEntity,
   tossCorrectedInventoryAnswer,
   placementBlockUpdate,
+  refusedShaftCapA3,
   digTimeAndUpdate,
   nativeDigClock,
   occupiedFireDig,
@@ -181,6 +206,12 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   waterExtinguishesBurning,
   fireBlockBurn,
   bedSleepAndWake,
+  bedWakeAtDawn,
+  bedDayRespawn,
+  bedBreak,
+  bedWakeOccupied,
+  bedWakePosition,
+  bedWakePositionPocket,
   bedRefusedMonsterNear,
   rainAndThunderState,
   clickWindowHotbarSwap,
@@ -230,6 +261,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   respawnWhileAsleep,
   lightInCells,
   armourPointsWorn,
+  attributeKeys,
 ];
 
 /** The check of that name; throws listing the known names. */

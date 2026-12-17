@@ -1,0 +1,61 @@
+template: ../../templates/flat-single-action.yaml
+name: open-floor-night
+tags: [regression]
+description: >-
+  Plan 2026-12-11-l5-death-trips-a2 Task 0, night. A stone mass 12 high (x 0..12, z -4..4) with a two-high tunnel (x
+  0..10, z 0, floor at the Actor's height -60) and a ramp of twelve one-block steps up its south side to a top floor
+  (feet y -48). The Actor stands west of the mouth and asks navigate for the column x 10, z 0 with near_y -60 (its own
+  feet): that column has two standable floors, the tunnel end (a cave: ten solid blocks above) and the top. The driver
+  sends open_floor true when the navigate contract has the field and expects the walk to end on the top floor (feet y
+  -48); without the field (the code before Task 1) it sends the same call without it, and the walk ends in the tunnel at
+  y -60: red. At night: the end floor does not depend on the light, the open floor is decided by the cave reader.
+  Asserted first (S6): the hour, the Actor's cell, the tunnel and top cells empty, the stone under them, the light of
+  the tunnel end and of the top.
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+setup:
+  - "difficulty peaceful"
+  - "time set midnight"
+geometry:
+  - fill: { block: stone, from: [0, -60, -4], to: [12, -49, 4] }
+  - fill: { block: air, from: [0, -60, 0], to: [10, -59, 0] }
+  - fill: { block: stone, from: [0, -60, 5], to: [12, -49, 5] }
+  - fill: { block: stone, from: [0, -60, 6], to: [12, -50, 6] }
+  - fill: { block: stone, from: [0, -60, 7], to: [12, -51, 7] }
+  - fill: { block: stone, from: [0, -60, 8], to: [12, -52, 8] }
+  - fill: { block: stone, from: [0, -60, 9], to: [12, -53, 9] }
+  - fill: { block: stone, from: [0, -60, 10], to: [12, -54, 10] }
+  - fill: { block: stone, from: [0, -60, 11], to: [12, -55, 11] }
+  - fill: { block: stone, from: [0, -60, 12], to: [12, -56, 12] }
+  - fill: { block: stone, from: [0, -60, 13], to: [12, -57, 13] }
+  - fill: { block: stone, from: [0, -60, 14], to: [12, -58, 14] }
+  - fill: { block: stone, from: [0, -60, 15], to: [12, -59, 15] }
+  - fill: { block: stone, from: [0, -60, 16], to: [12, -60, 16] }
+players:
+  - name: Actor
+    pos: [-2.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/open-floor-night.ts]
+params:
+  hour: night
+  start: [-3, -60, 0]
+  air: [[10, -60, 0], [10, -59, 0], [10, -48, 0], [10, -47, 0], [6, -48, 5], [6, -48, 8]]
+  solid: [[10, -58, 0], [10, -49, 0], [6, -49, 5], [6, -50, 6], [6, -51, 7]]
+  light:
+    - { at: [10, -60, 0], block: 0 }
+    - { at: [10, -48, 0], sky: 15, block: 0 }
+  settleTicks: 200
+  legs:
+    - name: to-the-top-floor
+      call: { action: navigate, input: { x: 10, z: 0, near_y: -60, range: 0, dig: false, scaffold: false } }
+      openFloor: true
+      expect:
+        endY: -48
+        endWithin: { at: [10, -48, 0], radius: 1.5 }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

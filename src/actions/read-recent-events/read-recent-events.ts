@@ -42,7 +42,7 @@ export const unreadEventsPageQuery = defineSqlQuery({
     LIMIT ?
   `,
   parseRow: (row) => {
-    const payload: unknown = withRecordedPolicyRanges(withNavigationDefaults(JSON.parse(String(row.payload_json))), String(row.event_type));
+    const payload: unknown = withRecordedCombatDefaults(withNavigationDefaults(JSON.parse(String(row.payload_json))), String(row.event_type));
     return botEventSchema.parse({
       eventId: row.event_id,
       botId: row.bot_id,
@@ -60,8 +60,8 @@ export const unreadEventsPageQuery = defineSqlQuery({
   },
 });
 
-/** Fill ranges absent from historical snapshots before validating durable events. */
-function withRecordedPolicyRanges(payload: unknown, eventType: string): unknown {
+/** Restore missing historical combat fields before validating durable events. */
+function withRecordedCombatDefaults(payload: unknown, eventType: string): unknown {
   if (payload === null || typeof payload !== "object") return payload;
   const record = payload as Record<string, unknown>;
   const status = record.status as { policy?: unknown } | undefined;
@@ -73,6 +73,8 @@ function withRecordedPolicyRanges(payload: unknown, eventType: string): unknown 
     const combat = eventType === "combat_policy" ? group : (group as Record<string, unknown>).combat;
     if (combat === null || typeof combat !== "object") continue;
     const policy = combat as Record<string, unknown>;
+    if (!("prefer_ranged" in policy)) policy.prefer_ranged = false;
+    if (!("guard_min_health" in policy)) policy.guard_min_health = null;
     for (const field of ["evade_clear_range", "evade_cover_range"]) {
       if (!(field in policy)) policy[field] = policy.evade_safe_range;
     }
@@ -197,7 +199,85 @@ function formatPlayerDeath(
     `- Dimension: \`${payload.dimension}\``,
     `- Position: \`${payload.position.x}, ${payload.position.y}, ${payload.position.z}\``,
     `- Cause: ${payload.cause ?? "not reported"}`,
-    ...(payload.context ? [`- State at death: ${describeDeathContext(payload.context)}`] : []),
+    ...(payload.context ? [`- State at death: ${describeDeathContext(payload.context, payload.position.y)}`] : []),
+  ].join("\n");
+}
+
+/** Render the progress and outcome of a combat engagement. */
+function formatCombatEngagement(event: Extract<BotEvent, { type: "combat_engagement" }>): string {
+  const { execution, state, targetId, targetDistance, bodyOwner, outcome, observation } = event.payload;
+  return [
+    `### Event ${event.eventId}: combat ${state}`,
+    `- Engagement: ${execution.progress.engagementId}`,
+    `- Target: ${targetId}; distance: ${targetDistance?.toFixed(1) ?? "unobserved"}`,
+    `- Body owner: ${bodyOwner}; phase: ${execution.phase}`,
+    `- Awaiting: ${execution.expected}`,
+    `- Without objective progress: ${Math.round(execution.progress.inactiveMs)} ms`,
+    `- Attack attempts: ${execution.attacks}; confirmed target hits: ${execution.progress.confirmedTargetHits}`,
+    `- Defensive hits: ${execution.progress.confirmedDefensiveHits}; completed volleys: ${execution.progress.completedVolleys}`,
+    ...(outcome ? [`- Outcome: ${outcome}`] : []),
+    ...(observation ? [`- Observation: ${observation}`] : []),
+  ].join("\n");
+}
+
+/** Render a hostile encounter and its recorded combat evidence. */
+function formatHostileEncounter(event: Extract<BotEvent, { type: "hostile_encounter" }>): string {
+  return [
+    `### Event ${event.eventId}: hostile encounter`,
+    `- Observed: ${event.observedAt}`,
+    `- Response: ${event.payload.response}`,
+    `- Outcome: ${event.payload.outcome}`,
+    `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
+    `- Health: ${event.payload.healthBefore} → ${event.payload.healthAfter}`,
+    `- Threats: ${event.payload.threats.map((threat) => `\`${threat.name}#${threat.id}\``).join(", ")}`,
+    `- Killed target ids: ${event.payload.killedTargetIds.join(", ") || "none"}`,
+    `- Attacks: ${event.payload.attacks}`,
+    `- Combat styles: ${event.payload.combatStyles.join(" → ") || "none"}`,
+    `- Weapons used: ${event.payload.weaponsUsed.join(" → ") || "none"}`,
+    `- Target swings while shield was raised: ${event.payload.shieldRaisedSwings}`,
+    `- Bow draws met with a raised shield: ${event.payload.projectileGuards}`,
+    `- Explosions: ${event.payload.explosions}`,
+    ...(event.payload.hide
+      ? [
+          `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, walled in with ${event.payload.hide.walled} blocks` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
+        ]
+      : []),
+    `- Bot ended at: ${event.payload.finalPosition.x.toFixed(1)}, ${event.payload.finalPosition.y.toFixed(1)}, ${event.payload.finalPosition.z.toFixed(1)}`,
+    `- Reason: ${event.payload.reason}`,
+  ].join("\n");
+}
+
+/** Render where and when the bot entered or left a cave. */
+function formatCaveTransition(event: Extract<BotEvent, { type: "cave_entered" | "cave_left" }>): string {
+  return [
+    `### Event ${event.eventId}: ${event.type === "cave_entered" ? "cave entered" : "cave left"}`,
+    `- Observed: ${event.observedAt}`,
+    `- Dimension: \`${event.payload.dimension}\``,
+    `- Position: \`${event.payload.position.x}, ${event.payload.position.y}, ${event.payload.position.z}\``,
+  ].join("\n");
+}
+
+/** Render a recovery visit at a death's site: bookkeeping, a header and three fields, never news. */
+function formatDeathPileChecked(event: Extract<BotEvent, { type: "death_pile_checked" }>): string {
+  return [
+    `### Event ${event.eventId}: death site checked`,
+    `- Observed: ${event.observedAt}`,
+    `- Death observed at: ${event.payload.deathObservedAt}`,
+    `- Outcome: ${event.payload.outcome}`,
+  ].join("\n");
+}
+
+/** Render a recorded player message without interpreting its contents. */
+function formatPlayerMessage(event: Extract<BotEvent, { type: "player_message" }>): string {
+  return [
+    `### Event ${event.eventId}: player message`,
+    `- Observed: ${event.observedAt}`,
+    `- From: \`${event.payload.username}\``,
+    `- Channel: ${event.payload.channel}`,
+    `- Direction: ${event.payload.direction}`,
+    `- Addressed to bot: ${event.payload.addressed}`,
+    "- Message:",
+    markdownCodeBlock(event.payload.message),
   ].join("\n");
 }
 
@@ -218,21 +298,8 @@ function formatEvent(event: BotEvent): string {
         `- Evidence: ${JSON.stringify(evidence)}`,
       ].join("\n");
     }
-    case "combat_engagement": {
-      const { execution, state, targetId, targetDistance, bodyOwner, outcome, observation } = event.payload;
-      return [
-        `### Event ${event.eventId}: combat ${state}`,
-        `- Engagement: ${execution.progress.engagementId}`,
-        `- Target: ${targetId}; distance: ${targetDistance?.toFixed(1) ?? "unobserved"}`,
-        `- Body owner: ${bodyOwner}; phase: ${execution.phase}`,
-        `- Awaiting: ${execution.expected}`,
-        `- Without objective progress: ${Math.round(execution.progress.inactiveMs)} ms`,
-        `- Attack attempts: ${execution.attacks}; confirmed target hits: ${execution.progress.confirmedTargetHits}`,
-        `- Defensive hits: ${execution.progress.confirmedDefensiveHits}; completed volleys: ${execution.progress.completedVolleys}`,
-        ...(outcome ? [`- Outcome: ${outcome}`] : []),
-        ...(observation ? [`- Observation: ${observation}`] : []),
-      ].join("\n");
-    }
+    case "combat_engagement":
+      return formatCombatEngagement(event);
     case "combat_policy":
       return `### Event ${event.eventId}: combat policy (historical)
 ${event.summary}
@@ -257,46 +324,19 @@ Constraint: ${event.payload.constraint ?? "none"}`;
     case "fire_reflex":
       return `### Event ${event.eventId}: fire escape\n- Observed: ${event.observedAt}\n- Outcome: ${event.payload.outcome}\n- Health: ${event.payload.healthBefore} → ${event.payload.healthAfter}\n- Interrupted: ${event.payload.interrupted?.action ?? "nothing; the bot was idle"}`;
     case "player_message":
-      return [
-        `### Event ${event.eventId}: player message`,
-        `- Observed: ${event.observedAt}`,
-        `- From: \`${event.payload.username}\``,
-        `- Channel: ${event.payload.channel}`,
-        `- Direction: ${event.payload.direction}`,
-        `- Addressed to bot: ${event.payload.addressed}`,
-        "- Message:",
-        markdownCodeBlock(event.payload.message),
-      ].join("\n");
+      return formatPlayerMessage(event);
     case "player_death":
       return formatPlayerDeath(event.eventId, event.observedAt, event.payload);
+    case "death_pile_checked": return formatDeathPileChecked(event);
+    case "cave_entered":
+    case "cave_left":
+      return formatCaveTransition(event);
     case "player_dimension_change":
       return formatPlayerDimensionChange(event);
     case "hurt_by":
       return formatHurtBy(event);
     case "hostile_encounter":
-      return [
-        `### Event ${event.eventId}: hostile encounter`,
-        `- Observed: ${event.observedAt}`,
-        `- Response: ${event.payload.response}`,
-        `- Outcome: ${event.payload.outcome}`,
-        `- Interrupted: ${event.payload.interrupted ? `\`${event.payload.interrupted.action}\`` : "nothing; the bot was idle"}`,
-        `- Health: ${event.payload.healthBefore} → ${event.payload.healthAfter}`,
-        `- Threats: ${event.payload.threats.map((threat) => `\`${threat.name}#${threat.id}\``).join(", ")}`,
-        `- Killed target ids: ${event.payload.killedTargetIds.join(", ") || "none"}`,
-        `- Attacks: ${event.payload.attacks}`,
-        `- Combat styles: ${event.payload.combatStyles.join(" → ") || "none"}`,
-        `- Weapons used: ${event.payload.weaponsUsed.join(" → ") || "none"}`,
-        `- Target swings while shield was raised: ${event.payload.shieldRaisedSwings}`,
-        `- Bow draws met with a raised shield: ${event.payload.projectileGuards}`,
-        `- Explosions: ${event.payload.explosions}`,
-        ...(event.payload.hide
-          ? [
-              `- Hide: dug ${event.payload.hide.dug} down${event.payload.hide.walled > 0 ? `, walled in with ${event.payload.hide.walled} blocks` : ""}, ${event.payload.hide.capped ? "capped the hole" : "left it open"}${event.payload.hide.ate ? `, ate ${event.payload.hide.ate}` : ""}${event.payload.hide.swings > 0 ? `, ${event.payload.hide.swings} swings at what fell in` : ""}; hunger after ${event.payload.hide.hungerAfter}`,
-            ]
-          : []),
-        `- Bot ended at: ${event.payload.finalPosition.x.toFixed(1)}, ${event.payload.finalPosition.y.toFixed(1)}, ${event.payload.finalPosition.z.toFixed(1)}`,
-        `- Reason: ${event.payload.reason}`,
-      ].join("\n");
+      return formatHostileEncounter(event);
     case "hunger_reflex":
       return [
         `### Event ${event.eventId}: ate without being asked`,

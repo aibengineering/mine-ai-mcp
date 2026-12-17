@@ -3,6 +3,7 @@ import type { SearchEvidence } from "../search/search-result.js";
 import type { MovementKind } from "../movements/movement.js";
 import type { BlockPosition, NavigationObservation } from "../world/world.js";
 import type { UnrestoredPassage } from "../execution/opened-passages.js";
+import type { RefusedDrop } from "../movements/catalogue.js";
 export type SearchReason =
   | "initial"
   | "segment_continuation"
@@ -59,6 +60,8 @@ export interface MovementFailure {
 }
 
 export interface NavigationEvidence {
+  /** Confirmed dry landings only, using the damage admitted immediately before takeoff. */
+  readonly hurtingDrops?: readonly { readonly blocks: number; readonly damage: number }[];
   readonly runId: string;
   readonly startedAtMs: number;
   readonly settledAtMs: number;
@@ -99,6 +102,9 @@ export type NavigationFailure =
    */
   | {
       readonly kind: "no_path";
+      readonly refusedDrop?: RefusedDrop;
+      readonly health?: number;
+      readonly criticalHealth?: number;
       readonly search: SearchEvidence;
       readonly closest: ClosestNodeEvidence;
       readonly after?: MovementFailure;

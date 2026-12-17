@@ -71,6 +71,8 @@ export interface HousePlan {
   readonly materials: Materials;
   /** The remembered stairs and slabs of substituted roles; absent in legacy notes, which use full blocks. */
   readonly shapes: Variants;
+  /** The roles built as plain full blocks with no shape, even with the style's own block (a house from a list of blocks); empty for any other. */
+  readonly plainRoles: readonly BlockRole[];
   readonly cells: readonly WorldCell[];
   readonly bill: readonly MaterialCount[];
   readonly batches: readonly (readonly WorldCell[])[];
@@ -100,18 +102,20 @@ export type Materials = Partial<Record<BlockRole, string>>;
  * (live 2026-10-10: cobblestone pillars asked an axis cobblestone has, so the audit never saw them right; a ladder's
  * facing on stone is the same case). A role named with the template's own block is the template's.
  */
-export function planTemplate(template: Template, site: Site, materials: Materials = {}, shapes: Variants = {}): HousePlan {
+export function planTemplate(template: Template, site: Site, materials: Materials = {}, shapes: Variants = {}, plainRoles: readonly BlockRole[] = []): HousePlan {
   // A role the template has no block for (no cell asks it) is left out: naming one does not make the house temporary.
   const other = Object.fromEntries(Object.entries(materials).filter(([role, block]) => template.palette[role as BlockRole] !== undefined && template.palette[role as BlockRole] !== block)) as Materials;
-  const remembered = Object.fromEntries(Object.entries(shapes).filter(([role, variants]) => other[role as BlockRole] !== undefined && Object.keys(variants).length > 0));
-  const variants = { ...Object.fromEntries(Object.entries(template.variants).filter(([role]) => other[role as BlockRole] === undefined)), ...remembered };
+  // A plain role is full blocks with no stairs, slab or axis, even with the template's own block.
+  const shapeless = (role: BlockRole) => other[role] !== undefined || plainRoles.includes(role);
+  const remembered = Object.fromEntries(Object.entries(shapes).filter(([role, variants]) => other[role as BlockRole] !== undefined && !plainRoles.includes(role as BlockRole) && Object.keys(variants).length > 0));
+  const variants = { ...Object.fromEntries(Object.entries(template.variants).filter(([role]) => !shapeless(role as BlockRole))), ...remembered };
   const palette = { ...template.palette, ...other };
   const cells = placeBlueprint(template.blueprint, palette, site.door, site.facing, variants)
-    .map((cell) => other[cell.role as BlockRole] === undefined ? withStatesItHas(cell) : withoutStates(cell, cell.block !== palette[cell.role as BlockRole]));
+    .map((cell) => !shapeless(cell.role as BlockRole) ? withStatesItHas(cell) : withoutStates(cell, cell.block !== palette[cell.role as BlockRole]));
   const batches = buildBatches(cells);
   const counted = cellsCountedOnce(batches);
   return {
-    template, site, materials: other, shapes: remembered, cells, bill: billOfMaterials(cells), batches, sign: placeSign(template.blueprint, site.door, site.facing), roofTop: roofTop(cells),
+    template, site, materials: other, shapes: remembered, plainRoles, cells, bill: billOfMaterials(cells), batches, sign: placeSign(template.blueprint, site.door, site.facing), roofTop: roofTop(cells),
     stages: stagesOf(template, batches, supportGroups(cells).groups, site.door.y),
     stageBill: (stage) => billOfMaterials(counted.slice(stage.first, stage.last + 1).flat()),
   };

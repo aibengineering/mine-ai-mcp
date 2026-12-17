@@ -9,6 +9,7 @@ import { lanePlacement, SchedulerRig } from "./scheduler-rig.ts";
 import { serverSpecFor } from "./server-spec.ts";
 import { settlesWithin } from "./settles-within.ts";
 import { fixtureScenario } from "./scenario-fixture.ts";
+import { trialCommandSources } from "../../../node_modules/mine-labs/src/trial/command-source.ts";
 
 const TICK_QUERY = "Average time per tick: 3.0ms (Target: 50.0ms)\nPercentiles: P50: 2.0ms P95: 9.5ms P99: 12.0ms, sample: 100";
 const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_STALL_STOP_MS: "1000" });
@@ -31,7 +32,10 @@ test("a sample reads each server's tick time and resident size into the pool, an
   const rig = new SchedulerRig();
   const { managed, fake } = await readyServer(rig.pool, rig.factory);
   fake.replies.set("tick query", TICK_QUERY);
+  let owned = 0;
+  trialCommandSources.set(fake, (source, operation) => { assert.deepEqual(source, { kind: "ancillary", operation: "server-health" }); owned++; return operation(); });
   await sampleOnce(depsOf(rig.pool, rig));
+  assert.equal(owned, 1); trialCommandSources.delete(fake);
   assert.deepEqual(rig.pool.readings().find(reading => reading.id === managed.id), {
     id: managed.id, key: "k", status: "ready", shared: true, busy: false, lanes: 0, msptP95: 9.5, heapMb: 3_072, residentMb: 1_234,
   });

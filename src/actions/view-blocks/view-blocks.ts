@@ -17,6 +17,8 @@ import { tagsOf } from "../../world/block-tags.js";
 import { findLoadedBlockPositions, isLiquid } from "../../world/index.js";
 import { situationReader } from "../../world/target-situation.js";
 import { holdsWater } from "../../navigation/world/deep-water.js";
+import { harvestToolsOf, toolClassOf } from "../../world/block-kind.js";
+export { harvestToolsOf, toolClassOf } from "../../world/block-kind.js";
 import { defineAction } from "../action.js";
 import { blockMatchesSelector } from "../collect-block/collection-facts.js";
 import {
@@ -101,31 +103,25 @@ function find(
   return { found };
 }
 
-/** The tool class a block is mined with, from its game-data material (`mineable/shovel`...); null when none helps. */
-export function toolClassOf(bot: Pick<Bot, "registry">, name: string): "pickaxe" | "shovel" | "axe" | "hoe" | null {
-  const material = bot.registry.blocksByName[name]?.material ?? "";
-  const tool = /mineable\/(pickaxe|shovel|axe|hoe)/u.exec(material)?.[1];
-  return (tool as "pickaxe" | "shovel" | "axe" | "hoe" | undefined) ?? null;
-}
-
 /** A block name's game data; null when Minecraft has no such block. */
 export function kindOf(bot: Pick<Bot, "registry">, name: string): BlockKind | null {
   const block = bot.registry.blocksByName[name];
   if (block === undefined) return null;
-  // Item ids follow the game's tier order (wooden, stone, golden, iron, diamond, netherite): the lowest is the cheapest.
-  const ids = Object.keys(block.harvestTools ?? {}).map(Number).sort((a, b) => a - b);
-  const harvest = ids.map((id) => bot.registry.items[id]?.name).filter((item): item is string => item !== undefined);
+  const harvest = harvestToolsOf(bot, name);
   const defaultState = prismarineBlock(bot.registry).fromStateId(block.defaultState, 0);
-  const fullCube = observeMineflayerBlock(defaultState).geometry.fullCube;
+  const observed = observeMineflayerBlock(defaultState);
+  const fullCube = observed.geometry.fullCube;
   // Per name, on the default state: a waterlogged stair or slab placed in the world is a per-cell fact (`cellsAt`), not this one.
   const fluid = isLiquid(defaultState) || holdsWater(name, (defaultState.getProperties?.() ?? {}) as Record<string, unknown>);
   return {
     tool: toolClassOf(bot, name),
     solid: block.boundingBox === "block",
     full_cube: fullCube,
+    falls: observed.traits.falling,
     harvest: harvest.length > 0 ? harvest : null,
     hardness: digHardness(block),
     fluid,
+    emit_light: block.emitLight ?? 0,
   };
 }
 
@@ -137,7 +133,7 @@ function digHardness(block: { readonly diggable?: boolean; readonly hardness?: n
 }
 
 /** The kind given to a cell name the registry does not know (an unloaded cell): nothing is known, so nothing is claimed. */
-const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, harvest: null, hardness: null, fluid: false, tags: [], known: false };
+const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, falls: false, harvest: null, hardness: null, fluid: false, emit_light: 0, tags: [], known: false };
 
 function box(bot: Bot, request: NonNullable<ViewBlocksRequest["box"]>): NonNullable<ViewBlocksReport["box"]> {
   const layers: NonNullable<ViewBlocksReport["box"]>["layers"] = [];

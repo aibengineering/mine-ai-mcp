@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as waterLanding from "../../navigation/mineflayer/water-landing.js";
 import { Vec3 } from "vec3";
 import { ActionRunner } from "../../session/action-runner.js";
 import { stubAction } from "../../session/action-runner-fixtures.test.js";
@@ -7,6 +8,80 @@ import { createMovements, createNavigationRuntime, exactBlockGoal } from "../../
 import { createFakeBot, createFakeClock, flush, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { ReflexDriver } from "../control/driver.js";
 import { attachFootingReflex } from "./footing.js";
+import { FootingRecovery } from "../responses/footing.js";
+import { createNavigateAction } from "../../actions/navigate/navigate.js";
+
+const { spyOn } = require("bun:test") as {
+  spyOn(target: typeof waterLanding, method: "saveWaterLanding"): {
+    mockImplementation(implementation: typeof waterLanding.saveWaterLanding): { mockRestore(): void };
+  };
+};
+
+for (const rate of [20, 10]) for (const phase of ["failed", "recovered"] as const) {
+  test(`a ${phase} water protection receipt releases the reflex body for navigation at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot, server } = createFakeBot({ clock, server: { ticksPerSecond: rate, startAge: 0 },
+      position: new Vec3(0.5, 64, 0.5), groundY: 63, simulatePhysics: true, carried: { water_bucket: 1 } });
+    const added = listenersAddedSince(bot);
+    {
+      const runner = new ActionRunner({ clock, worldAge: () => bot.time.age });
+      await using navigation = createNavigationRuntime(bot);
+      using recovery = new FootingRecovery(bot, navigation.world);
+      await using driver = new ReflexDriver(bot, runner, { now: clock.now });
+      await using _reflex = attachFootingReflex(driver, { activeEngagement: () => null }, recovery,
+        reason => navigation.releaseForTakeover(reason));
+      const receipt: waterLanding.WaterLandingEvidence = {
+        phase, waterRecovered: true, reason: "Protection was not confirmed on dry support.",
+        cell: { x: 0, y: 64, z: 0 }, predictedImpactTick: 8, impactTick: 8,
+        pouredTick: 7, pours: 1, relaunchRecoveries: 0,
+      };
+      const save = spyOn(waterLanding, "saveWaterLanding").mockImplementation(async () => {
+        bot.entity.position.set(0.5, 64, 0.5);
+        bot.entity.velocity.set(0, 0, 0);
+        bot.entity.onGround = true;
+        return receipt;
+      });
+      try {
+        await clock.advance(2_000);
+        assert.equal(bot.time.age, rate * 2);
+        bot.entity.position.y = 72;
+        bot.entity.velocity.y = -1;
+        bot.entity.onGround = false;
+        assert.equal(recovery.bucketNeeded, true);
+        const outcome = new Promise<Record<string, unknown>>(resolve => driver.onTransition(event => {
+          if (event.kind === "outcome") resolve((event.evidence as { outcome: Record<string, unknown> }).outcome);
+        }));
+        const request = runner.run(stubAction(async (_input, { signal }) => {
+          if (!bot.entity.onGround) {
+            await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+            signal!.throwIfAborted();
+          }
+          return { status: "succeeded" };
+        }, { kind: "resumable_task" }), { block_name: "stone" });
+        await flush();
+        const settled = await clock.settle(outcome, 1_000);
+        assert.equal(settled.kind, phase === "recovered" ? "landed" : "failed", "the reflex must publish protection truthfully");
+        assert.deepEqual(settled.water, receipt);
+        const result = await clock.settle(request, 1_000);
+        assert.equal(result.result.status, phase === "recovered" ? "succeeded" : "cancelled");
+        if (result.result.status === "cancelled") assert.match(result.result.error, /WATER_LANDING_FAILED/);
+        assert.equal(recovery.active, false);
+        assert.equal(runner.status().owner, "idle");
+        const next = await clock.settle(runner.run(createNavigateAction(bot, navigation), { x: 2, y: 64, z: 0, range: 0 }), 10_000);
+        assert.equal(next.result.status, "succeeded", JSON.stringify(next.result));
+        assert.equal(Math.floor(bot.entity.position.x), 2);
+        server.stop();
+        const age = bot.time.age;
+        await clock.advance(31_000);
+        assert.equal(bot.time.age, age);
+        assert.equal(runner.status().owner, "idle", "no old recovery resumes after its deadline");
+      } finally { save.mockRestore(); }
+    }
+    assert.equal(added("physicsTick"), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 /** A footing reflex over a recovery that waits for the landing, on the fake bot's clock, high in open air. */
 function fallingScene() {
