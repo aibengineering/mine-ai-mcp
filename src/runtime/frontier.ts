@@ -106,12 +106,6 @@ export const RESCAN_AFTER_MS = 10 * 60_000;
 
 type SurfaceKind = "air" | "water" | "other";
 
-/** How a recorder reads a palette state for the sky marks: its observation and whether its block is a tree part. */
-interface SkyReaders {
-  readonly observe: (stateId: number) => LoadedBlock;
-  readonly isTreePart: (block: LoadedBlock) => boolean;
-}
-
 const SECTION_HEIGHT = 16;
 const CHUNK_SURFACE_CELLS = CHUNK_WIDTH * CHUNK_WIDTH;
 const AIR_BLOCKS = new Set(["air", "cave_air", "void_air"]);
