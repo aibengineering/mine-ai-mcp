@@ -132,34 +132,43 @@ test("a build ended by a tool lost again gives no reason, even with a player in 
 const refusalAt = (x: number) => ({ ...refusedBuild([ENTITY_REFUSAL]), error: `[BUILD_INCOMPLETE] 1 cell still wrong: 1 were refused. Placement cell (6, 69, -14) overlaps player Tester at (${x}, 69, -13.52643127781243)` });
 const LIVE_X = 6.2384538548947;
 
-/** The loop verdict after each step of: the wall refused once per x of `xs`, Tester standing there; with `waits`, a wait that sees no move before each send but the first. */
-async function verdictsOfRefusedBuilds(xs: readonly number[], waits: boolean): Promise<(string | null)[]> {
+const CARRIED = "cobblestone:41";
+
+/**
+ * The loop verdict after each step of: the wall refused once per x of `xs`, Tester standing there, the bag holding
+ * `carriedAt(send)` after each; with `waits`, a wait that sees no move before each send but the first.
+ */
+async function verdictsOfRefusedBuilds(xs: readonly number[], waits: boolean, carriedAt: (send: number) => string = () => CARRIED): Promise<(string | null)[]> {
   const site = wallSite();
   const state = { steps: [] as StepRecord[], carried: [] as string[], failing: { skill: "", count: 0 } };
-  const verdictOn = (record: StepRecord, skill: string) => {
+  const verdictOn = (record: StepRecord, skill: string, carried: string) => {
     state.steps.push(record);
-    state.carried.push("cobblestone:41");
+    state.carried.push(carried);
     return loopVerdict(state, record, skill, { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 });
   };
   const verdicts: (string | null)[] = [];
   for (const [send, x] of xs.entries()) {
-    if (waits && send > 0) verdicts.push(verdictOn({ step: "wait up to 30 s for Tester to move", outcome: "done", detail: "waited 30 s: Tester did not move (at 6 69 -14)" }, "wait"));
+    if (waits && send > 0) verdicts.push(verdictOn({ step: "wait up to 30 s for Tester to move", outcome: "done", detail: "waited 30 s: Tester did not move (at 6 69 -14)" }, "wait", carriedAt(send)));
     site.runtime.failNext.build_structure = refusalAt(x);
-    verdicts.push(verdictOn({ step: "build stone-wall", outcome: "failed", detail: detailOf(await runStep(WALL, site.context)) }, "build"));
+    verdicts.push(verdictOn({ step: "build stone-wall", outcome: "failed", detail: detailOf(await runStep(WALL, site.context)) }, "build", carriedAt(send)));
   }
   return verdicts;
 }
 
 // The first send started the record, so its resume step still names who it is for: only the three after it fail identically.
-test("a player standing still ends the order at the fourth refused build, waits between or not; one who moved 0.01 is not ended by that rule", async () => {
+// A detail that differs only in its numbers is the same failure while the carried inventory is the same known one
+// (`failureClass`, step-loop-rules.ts); a changed inventory between the builds is a new situation.
+test("a player standing still, or shifting by 0.01, ends the order at the fourth refused build while the bag is the same; a changed bag between the builds does not", async () => {
   const still = [LIVE_X, LIVE_X, LIVE_X, LIVE_X];
+  const shifted = [LIVE_X, LIVE_X, LIVE_X + 0.01, LIVE_X];
   const cases = [
     { name: "still, a wait between", xs: still, waits: true, ends: true },
     { name: "still, sent again at once", xs: still, waits: false, ends: true },
-    { name: "moved 0.01 for the third build", xs: [LIVE_X, LIVE_X, LIVE_X + 0.01, LIVE_X], waits: true, ends: false },
+    { name: "numbers only (0.01 move at the third build), same carried: ends", xs: shifted, waits: true, ends: true },
+    { name: "changed carried at the third build: not ended", xs: shifted, waits: true, ends: false, carriedAt: (send: number) => (send === 2 ? "cobblestone:40" : CARRIED) },
   ];
-  for (const { name, xs, waits, ends } of cases) {
-    const verdicts = await verdictsOfRefusedBuilds(xs, waits);
+  for (const { name, xs, waits, ends, carriedAt } of cases) {
+    const verdicts = await verdictsOfRefusedBuilds(xs, waits, carriedAt);
     const last = verdicts.pop() ?? null;
     assert.deepEqual(verdicts, verdicts.map(() => null), name);
     if (ends) assert.match(last ?? "", /failed the same way 3 times/u, name);
