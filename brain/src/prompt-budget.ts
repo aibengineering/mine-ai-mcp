@@ -69,8 +69,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   sign: 6000,
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.
   conversation: 6000,
-  // 3750 for the order check: its worst case measured 3749 (plan 2026-12-10-order-completion-a4 T15).
-  check: 3750,
+  // 3740 for the order check: its worst case measured 3736 at level 0 with the plain question's rules, rounded up to 10 (3750 for 3749 with the parts rules: plan 2026-12-10-order-completion-a4 T15; plan 2026-12-10-order-completion-a8 T36).
+  check: 3740,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

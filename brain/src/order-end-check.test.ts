@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Objective, StepRecord } from "./mind.ts";
-import { ORDER_CHECK_RULES, orderCheckParts, orderCheckRuns, orderCheckSystemPrompt, readOrderCheck } from "./order-end-check.ts";
+import { ORDER_CHECK_RULES, orderCheckParts, orderCheckRuns, orderCheckSystemPrompt, readOrderCheck, workGoesOn } from "./order-end-check.ts";
 import { filler, stepRecords } from "./prompt-fixtures.ts";
 import { fitPrompt } from "./prompt-budget.ts";
 
@@ -31,7 +31,8 @@ test("the system prompt is the persona and then the check's rules", () => {
   assert.equal(orderCheckSystemPrompt("P"), `P\n\n${ORDER_CHECK_RULES}`);
   assert.equal(
     ORDER_CHECK_RULES,
-    'You now check one order you were given, without taking any step: is every part of it done? You get the order, who gave it, and the steps you took for it, numbered, each with its result.\n- List the parts the order asks for: each thing to make, build, level, fetch, place or give, and each place to be at. "me" in the order is whoever gave it.\n- For each part, give the number of the step whose result shows that part done, or 0 when no result shows it. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it; making or fetching something for someone is not giving it to them: only a give step that succeeded gave it. Never count what no result says.\n- "finished" is true only when every part has a step.\nReply with only one JSON object: {"parts": [{"part": "<a part the order asks for>", "step": <the number of the step that did it, or 0>}], "finished": <true or false>}.',
+    // The bench's B8 (plan 2026-12-10-order-completion-a8): the plain question, a give to the one named.
+    'You now check one order you were given, without taking any step: is every part of it done? You get the order, who gave it, and the steps you took for it, numbered, each with its result.\n- The parts of an order are each thing to make, build, level, fetch, place or give, and each place to be at. "me" in the order is whoever gave it.\n- A part is done only when a step\'s result shows it done. A step that only prepared a part (walking there, fetching or crafting what it needs) did not do it. Making or fetching something for someone is not giving it to them, and giving it to someone else than the one the order names is not either, also when that is whoever gave the order: only a step that gave it to the one named did it. Never count what no result says.\n- "finished" is true only when every part is done.\nReply with only one JSON object: {"finished": <true or false>}.',
   );
 });
 
@@ -83,55 +84,63 @@ test("at every level only the last 20 steps are shown, numbered from 1", () => {
   }
 });
 
-const reply = (step: number | string, finished = true, text = "a stone wall at 6 69 -14") => ({ parts: [{ part: text, step }], finished });
+const yes = { finished: true };
+const stepOf = (step: string, outcome: StepRecord["outcome"], goesOn?: string): StepRecord => ({ step, outcome, detail: "d", ...(goesOn === undefined ? {} : { goesOn }) });
 
-test("a finished reply ends the order only when each part cites a step that ended done", () => {
-  const finished = { finished: true, summary: "a stone wall at 6 69 -14" };
-  const contradicted = { finished: false, why: "contradicted" };
-  assert.deepEqual(readOrderCheck(reply(3), wallSteps), finished);
-  assert.deepEqual(readOrderCheck(reply("3"), wallSteps), finished, "a step number sent as text");
-  assert.deepEqual(readOrderCheck(reply(2), wallSteps), contradicted, "a failed step");
-  assert.deepEqual(readOrderCheck(reply(0), wallSteps), contradicted, "no step");
-  assert.deepEqual(readOrderCheck(reply(4), wallSteps), contradicted, "past the steps shown");
-  assert.deepEqual(readOrderCheck({ parts: [], finished: true }, wallSteps), contradicted, "no parts");
-  assert.deepEqual(readOrderCheck({ parts: [{ part: "a", step: 3 }, { part: "b", step: 0 }], finished: true }, wallSteps), contradicted, "one part of two");
-  assert.deepEqual(readOrderCheck(reply(3, false), wallSteps), { finished: false, why: "goes on" });
-  assert.throws(() => readOrderCheck({ finished: "yes" }, wallSteps), { name: "ZodError" });
-  // A cited number is a line of the 20 shown, not of the whole record: of 21, the failed 3rd record is line 2.
-  const many = stepRecords(21, 40);
-  for (const [line, answer] of [[1, true], [2, false], [21, false]] as const) assert.equal(readOrderCheck(reply(line), many).finished, answer, `line ${line}`);
+test("a finished reply ends the order and its summary names the steps that ended done, newest first", () => {
+  assert.deepEqual(readOrderCheck(yes, wallSteps), { finished: true, summary: "build stone-wall at 6 69 -14 facing east; get 64 cobblestone" });
+  const fetched = [...wallSteps, stepOf("get 5 iron_ingot", "done")];
+  assert.deepEqual(readOrderCheck(yes, fetched), { finished: true, summary: "get 5 iron_ingot; build stone-wall at 6 69 -14 facing east; get 64 cobblestone" });
+  // A step that went on is not named, a failed one neither.
+  const steps = [stepOf("build a house", "done", "stage 4 is left"), stepOf("get 4 oak_log", "failed"), stepOf("get 2 sand", "done")];
+  assert.deepEqual(readOrderCheck(yes, steps), { finished: true, summary: "get 2 sand" });
 });
 
-// Lena#250 (plan 2026-12-10-order-completion-a7 T30): a house with "stages 3-3 of 4" built was cited as finished.
-test("a part whose cited step goes on is not backed, though the step ended done and a later step does not go on", () => {
-  const goesOnThenDone: readonly StepRecord[] = [
-    { step: "build a house", outcome: "done", detail: "stages 1-3 of 4 are built", goesOn: "stage 4 is left" },
-    { step: "get 4 oak_log", outcome: "done", detail: "got them" },
-  ];
-  const cited = (finished: boolean, ...steps: number[]) => ({ parts: steps.map((step) => ({ part: "a house", step })), finished });
-  assert.deepEqual(readOrderCheck(cited(true, 1, 2), goesOnThenDone), { finished: false, why: "contradicted" }, "one part cites the step that goes on");
-  assert.deepEqual(readOrderCheck(cited(true, 2), goesOnThenDone), { finished: true, summary: "a house" }, "only the done step is cited");
-  assert.deepEqual(readOrderCheck(cited(false, 1), goesOnThenDone), { finished: false, why: "goes on" }, "the model's own no");
+test("a label that ended done twice is named once; long labels are cut to 200 characters", () => {
+  const twice = [stepOf("get 3 oak_log", "done"), stepOf("get 2 sand", "done"), stepOf("get 3 oak_log", "done")];
+  assert.deepEqual(readOrderCheck(yes, twice), { finished: true, summary: "get 3 oak_log; get 2 sand" });
+  const long = [stepOf("a".repeat(150), "done"), stepOf("b".repeat(150), "done")];
+  const answer = readOrderCheck(yes, long);
+  assert.ok(answer.finished);
+  assert.equal(answer.summary, `${"b".repeat(150)}; ${"a".repeat(47)}…`);
+  assert.equal(answer.summary.length, 200);
 });
 
-test("a reply with one field of the wrong type or out of bounds is a bad reply, never read as an answer", () => {
+test("the labels counted are the last 20 steps shown, as the check is shown them", () => {
+  const answer = readOrderCheck(yes, Array.from({ length: 21 }, (_, index) => stepOf(`s${index + 1}`, "done")));
+  assert.ok(answer.finished);
+  const named = answer.summary.split("; ");
+  assert.equal(named.length, 20);
+  assert.equal(named[0], "s21", "the newest first");
+  assert.equal(named.at(-1), "s2", "the oldest shown step is named, the 21st from the last is not");
+});
+
+test("a reply that finished is false ends nothing; one that is not a boolean, or has none, is a bad reply", () => {
+  assert.deepEqual(readOrderCheck({ finished: false }, wallSteps), { finished: false });
   const bad: readonly [string, unknown][] = [
-    ["finished as text", { parts: [{ part: "a", step: 3 }], finished: "false" }],
-    ["a negative step", reply(-1)],
-    ["a step that is no whole number", reply(1.5)],
-    ["a part that is no text", { parts: [{ part: 1, step: 3 }], finished: true }],
-    ["no parts", { finished: false }],
+    ["finished as text", { finished: "true" }],
+    ["no finished", {}],
+    ["finished as a number", { finished: 1 }],
   ];
   for (const [name, json] of bad) assert.throws(() => readOrderCheck(json, wallSteps), { name: "ZodError" }, name);
 });
 
-test("the summary joins the parts' texts, cut to 200 characters, else is the last step", () => {
-  const summaryOf = (json: unknown) => {
-    const answer = readOrderCheck(json, wallSteps);
-    assert.ok(answer.finished);
-    return answer.summary;
-  };
-  assert.equal(summaryOf({ parts: [{ part: " a wall ", step: 3 }, { part: " ", step: 1 }, { part: "cobblestone", step: 1 }], finished: true }), "a wall; cobblestone");
-  assert.equal(summaryOf(reply(3, true, "x".repeat(300))), `${"x".repeat(199)}…`);
-  assert.equal(summaryOf(reply(3, true, " ")), "build stone-wall at 6 69 -14 facing east");
+// Lena#250 (plan 2026-12-10-order-completion-a7 T30): a house with "stages 3-3 of 4" built was called finished.
+const lena: readonly StepRecord[] = [stepOf("build a house", "done", "stage 4 is left"), stepOf("get 4 oak_log", "done")];
+
+test("workGoesOn: a step that goes on holds the order open until the same label ends done without it", () => {
+  assert.equal(workGoesOn(lena), true, "Lena#250: the house goes on, a fetch ended done after it");
+  assert.equal(workGoesOn([...lena, stepOf("build a house", "done")]), false, "the house ended done without goesOn");
+  assert.equal(workGoesOn([...lena, stepOf("build a house", "failed")]), true, "the later one failed");
+  assert.equal(workGoesOn([...lena, stepOf("build a house", "interrupted")]), true, "the later one was interrupted");
+  assert.equal(workGoesOn([...lena, stepOf("get 2 sand", "done")]), true, "another label done");
+  assert.equal(workGoesOn([stepOf("build a house", "done"), stepOf("get 4 oak_log", "done")]), false, "no goesOn");
+  assert.equal(workGoesOn([]), false, "no step");
+  assert.equal(workGoesOn([...lena, stepOf("build a house", "done", "stage 4 is left")]), true, "the later one goes on too");
+});
+
+test("workGoesOn looks only at the last 20 steps: a goesOn older than the 20 shown holds nothing", () => {
+  const later = (count: number): StepRecord[] => Array.from({ length: count }, (_, index) => stepOf(`get ${index + 1} sand`, "done"));
+  assert.equal(workGoesOn([stepOf("build a house", "done", "stage 4 is left"), ...later(20)]), false, "the goesOn is the 21st from the last");
+  assert.equal(workGoesOn([stepOf("build a house", "done", "stage 4 is left"), ...later(19)]), true, "the 20th from the last still counts");
 });
