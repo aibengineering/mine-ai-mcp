@@ -1,0 +1,35 @@
+template: ../../templates/flat-single-action-no-regen.yaml
+tags: [regression, vine-course]
+description: >-
+  Ride down to the floor, climb back to the upper ledge, then descend to the far end a second time.
+reset:
+  - "fill -8 -60 -6 8 -35 6 air"
+geometry:
+  - fill: { block: stone, from: [-5, -41, -1], to: [0, -41, 1] }
+  - setblock: { block: nether_wart_block, at: [1, -37, 0] }
+  - fill: { block: weeping_vines_plant, from: [1, -43, 0], to: [1, -38, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [1, -44, 0] }
+  - fill: { block: stone, from: [-8, -60, -6], to: [8, -60, 6] }
+  - fill: { block: lava, from: [-7, -59, -5], to: [7, -59, 5] }
+  - fill: { block: stone, from: [1, -45, -1], to: [6, -45, 1] }
+players:
+  - { name: Actor, pos: [0.5, -40, 0.5] }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pathfinder-course.ts]
+params:
+  legs:
+    - { target: [5, -44, 0], range: 0, settleTicks: 20, label: "Reach the lower shelf" }
+    - { target: [-2, -40, 0], range: 0, settleTicks: 20, label: "Return up the vine" }
+    - { target: [5, -44, 0], range: 0, settleTicks: 20, label: "Repeat the descent" }
+goal:
+  kind: all
+  timeout: 50
+  goals:
+    - { kind: blockAt, pos: [1, -44, 0], block: weeping_vines }
+    - { kind: blockAt, pos: [1, -45, 0], block: stone }
+    - { kind: reach, who: Actor, pos: [5.5, -44, 0.5], radius: 0.75 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: completion, who: Actor }

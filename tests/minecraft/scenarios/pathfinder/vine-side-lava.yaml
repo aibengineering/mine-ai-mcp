@@ -1,0 +1,31 @@
+template: ../../templates/flat-single-action-no-regen.yaml
+tags: [regression, vine-safety]
+description: >-
+  Refuse an exact walk from the lip into a hanging weeping vine.
+  Fourteen air blocks below its tip lead to lava. Stay on the ledge at full health.
+reset:
+  - "fill -8 -60 -6 8 -35 6 air"
+geometry:
+  - fill: { block: stone, from: [-5, -41, -1], to: [0, -41, 1] }
+  - setblock: { block: nether_wart_block, at: [1, -37, 0] }
+  - fill: { block: weeping_vines_plant, from: [1, -43, 0], to: [1, -38, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [1, -44, 0] }
+  - fill: { block: stone, from: [-8, -60, -6], to: [8, -60, 6] }
+  - fill: { block: lava, from: [-7, -59, -5], to: [7, -59, 5] }
+players:
+  - name: Actor
+    pos: [0.5, -40, 0.5]
+params:
+  action: navigate
+  input: { x: 1, y: -40, z: 0, range: 0, dig: false, scaffold: false }
+  expect: { status: failed, errorContains: "[NAVIGATION_STOPPED]" }
+goal:
+  kind: all
+  timeout: 45
+  goals:
+    - { kind: blockAt, pos: [1, -44, 0], block: weeping_vines }
+    - { kind: blockAt, pos: [1, -45, 0], block: air }
+    - { kind: blockAt, pos: [1, -59, 0], block: lava }
+    - { kind: reach, who: Actor, pos: [0.5, -40, 0.5], radius: 0.75 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion, who: Actor }

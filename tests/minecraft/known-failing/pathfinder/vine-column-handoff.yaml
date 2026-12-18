@@ -1,6 +1,6 @@
 template: ../../templates/flat-single-action-no-regen.yaml
 
-tags: [known-failing, regression]
+tags: [known-failing, regression, vine-course]
 description: >-
   Ride a vine column that ends mid-descent, hand off to the column that picks up a block
   over, and leave that column part-way down onto a side ledge, over a floor of lava. The
