@@ -30,6 +30,8 @@ export const smeltCheckpointSchema = z.strictObject({ phase, requested: count, p
   outputItem: z.string().nullable(), furnaceOutput: count, fuelInserted: count,
   furnaceInput: count, furnaceFuel: count, cookProgress: count.nullable(), fuelProgress: count.nullable(),
   stalledForMs: count });
+export const fishCheckpointSchema = z.strictObject({ phase, requested: count, landed: count, failed: count,
+  casts: count, water: position, shore: position });
 export const barterCheckpointSchema = z.strictObject({ phase, gained: count, requested: count, goldOffers: count, goldSpent: count, goldBudget: count });
 export const equipCheckpointSchema = z.strictObject({ phase, completed: count, requested: count, equipment: equipmentSlotsSchema });
 export const dropCheckpointSchema = z.strictObject({ phase, freeSlots: count,
@@ -42,7 +44,9 @@ export const bucketCheckpointSchema = z.strictObject({ phase, held: z.string().n
   targetBlock: z.string().nullable(), used: z.boolean(), obsidianFormed: count, cobblestoneFormed: count });
 export const exploreCheckpointSchema = z.strictObject({ phase, expandedChunks: count, requested: count, enteredBiome: position.nullable() });
 export const strongholdCheckpointSchema = z.strictObject({ phase, throwIds: z.array(z.string()),
-  estimate: z.strictObject({ x: count, z: count }).nullable(), confirmed: z.boolean() });
+  estimate: z.strictObject({ x: count, z: count }).nullable(), confirmed: z.boolean(), overWater: z.boolean().optional() });
+export const tunnelToCheckpointSchema = z.strictObject({ phase, target: position, mouth: position.nullable(),
+  segments: count, descent: count, touchedWater: z.boolean(), touchedLava: z.boolean() });
 export const portalCheckpointSchema = z.strictObject({ phase, block: z.string().nullable(),
   filledSockets: count.optional(), portalCells: count.optional(), requiredPortalCells: count.optional() });
 export const sleepCheckpointSchema = z.strictObject({ phase, asleep: z.boolean(), timeOfDay: count });

@@ -8,6 +8,7 @@ import { botFixture, registry } from "../../test-support/bot.js";
 import { createRequire } from "node:module";
 import { sleepOutcomes } from "./contract.js";
 import { executeSleep, formatSleepResult } from "./sleep.js";
+import { personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
 
 const loadChunk = createRequire(import.meta.url)("prismarine-chunk") as typeof import("prismarine-chunk").default;
 
@@ -154,6 +155,9 @@ test("sets respawn point during daytime when night sleep is unavailable", async 
   assert.equal(result.status, "succeeded");
   assert.equal(activated, true);
   assert.equal(result.sleep?.respawnSet, true);
+  // The daytime click is recorded as personal respawn evidence, the same as a night
+  // sleep, so the portal-entry guard reads it.
+  assert.deepEqual(personalRespawnObservation(bot)?.position, { x: 2, y: 64, z: 0 });
   assert.equal(result.sleep?.morning, false);
   assert.equal(result.sleep?.asleep, false);
   assert.equal(result.sleep?.timeOfDay, 6000);
@@ -204,6 +208,8 @@ test("does not claim a daytime respawn point when activation is rejected", async
 
   assert.equal(result.status, "failed");
   assert.equal(result.sleep?.respawnSet, false);
+  // A refused interaction records nothing, so the guard keeps reading no personal respawn.
+  assert.equal(personalRespawnObservation(bot), null);
   if (result.status === "failed") {
     assert.equal(result.error, sleepOutcomes.respawnRejected("server refused interaction"));
   }

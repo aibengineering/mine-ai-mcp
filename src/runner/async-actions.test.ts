@@ -7,7 +7,7 @@ import { defineAction, actionResultSchema } from "../actions/action.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { deferred } from "../test-support/async.js";
 import { ActionRunner } from "./action-runner.js";
-import { AsyncActions, ExecutionStore } from "./async-actions.js";
+import { AsyncActions, ExecutionStore, type UnretrievedResult } from "./async-actions.js";
 
 function fixture() {
   const gate = deferred();
@@ -206,4 +206,41 @@ test("retained storage recovers unread results and interrupts unfinished work wi
   assert.equal(latest.status().awaitingResult, null);
   assert.equal(latest.submit(f.action, {}, { submission_id: "durable" }, 2).state, "accepted");
   assert.equal(f.attempts(), 1);
+});
+
+test("a settlement the caller never retrieves is reported to the host, and retrieval clears it", async (t) => {
+  const data = temporaryBotData({ botId: "AsyncBot", closeAfter: t });
+  const store = new ExecutionStore(data, "AsyncBot");
+  const f = fixture();
+  const reported: UnretrievedResult[][] = [];
+  // The host registers one reporter; every change to the unretrieved set is
+  // pushed to it so a supervisor that outlives the runtime still knows the debt.
+  const service = new AsyncActions(f.runner, f.runner.run, store, (unretrieved) => { reported.push(unretrieved); });
+  const accepted = service.submit(f.action, {}, { submission_id: "orphan" }, 1);
+  assert.equal(accepted.state, "accepted"); if (accepted.state !== "accepted") return;
+  f.finish();
+  await service.settled();
+  // Settled but unretrieved: the debt is announced before any caller waits.
+  assert.deepEqual(reported.at(-1), [{ actionId: accepted.actionId, action: "work" }]);
+  const result = await service.wait(accepted.actionId, 0);
+  assert.equal(result.state, "settled");
+  // Retrieval clears the debt, so a later failure names nothing.
+  assert.deepEqual(reported.at(-1), []);
+});
+
+test("a restarted runtime announces the orphans it recovered from storage", async (t) => {
+  const data = temporaryBotData({ botId: "AsyncBot", closeAfter: t });
+  const store = new ExecutionStore(data, "AsyncBot");
+  const f = fixture();
+  const first = new AsyncActions(f.runner, f.runner.run, store);
+  const accepted = first.submit(f.action, {}, { submission_id: "orphan" }, 1);
+  assert.equal(accepted.state, "accepted"); if (accepted.state !== "accepted") return;
+  f.finish();
+  await first.settled();
+  // A fresh runtime over the same storage reconciles the unread settlement and
+  // announces it at construction, so the supervisor learns of it without a call.
+  const reported: UnretrievedResult[][] = [];
+  const restarted = new AsyncActions(new ActionRunner(), f.runner.run, store, (unretrieved) => { reported.push(unretrieved); });
+  assert.deepEqual(reported, [[{ actionId: accepted.actionId, action: "work" }]]);
+  assert.equal(restarted.status().awaitingResult?.actionId, accepted.actionId);
 });

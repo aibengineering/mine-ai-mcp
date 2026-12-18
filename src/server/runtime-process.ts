@@ -1,4 +1,4 @@
-import { reportRuntimeLiveness } from "./runtime-liveness.js";
+import { reportRuntimeLiveness, reportUnretrievedResults } from "./runtime-liveness.js";
 import type { RuntimeBootstrap } from "./host.js";
 
 // This private entrypoint can only be booted by the package's supervising host.
@@ -11,7 +11,10 @@ try {
   // Our parent serializes this typed bootstrap; it is not a public input boundary.
   const { source, configuration }: RuntimeBootstrap = JSON.parse(process.argv[2]!);
   const { startRuntimeHost } = await import("./runtime-host.js");
-  const host = await startRuntimeHost(source, { ...configuration, listenHost: "127.0.0.1", listenPort: 0 });
+  // The third argument keeps its default; the fourth reports every settlement
+  // no caller retrieved, so a supervisor watching this process can name the
+  // orphaned result if it dies before the result is collected.
+  const host = await startRuntimeHost(source, { ...configuration, listenHost: "127.0.0.1", listenPort: 0 }, undefined, reportUnretrievedResults);
   const requestStop = (failure?: unknown) => {
     if (failure !== undefined) reportFailure(failure);
     void host.close().catch(reportFailure);

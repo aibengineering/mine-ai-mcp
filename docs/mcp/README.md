@@ -92,6 +92,10 @@ delayed supervisor is visible alongside a missing runtime heartbeat.
 
 `GET /diagnostics/runtime` reads the supervisor's latest activity and heartbeat
 without depending on the bot's event loop. It remains available after failure.
+Both it and the 503 body also name the settled result the runtime left
+unretrieved as `unretrievedActionId` (nested under `runtime` in the 503 body),
+so a probe sees that debt while the runtime still works and not only in the
+failure envelope.
 `/health` also reports `minecraft.frontier.pendingChunks` for queued chunk scans.
 Host incident retention uses the same five-day / 64 MiB defaults as runtime
 incidents. The receipt reports a write failure if the artifact cannot be saved.

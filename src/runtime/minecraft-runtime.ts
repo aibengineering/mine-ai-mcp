@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { type Action, type ActionOutput, type ActionResult, actionSqlQueries, createActions, StrongholdEyeFlights } from "../actions/index.js";
-import { AsyncActions, ExecutionStore } from "../runner/async-actions.js";
+import { AsyncActions, ExecutionStore, type UnretrievedResult } from "../runner/async-actions.js";
 import {
   readRequestIncidents,
   recordIncident,
@@ -28,7 +28,7 @@ import {
 import { observeIncidents } from "../diagnostics/incident-observer.js";
 import { INCIDENT_HISTORY_MS, type IncidentProvenance } from "../diagnostics/incident-recorder.js";
 import { ExecutionScope, observeExecution } from "../execution/execution-scope.js";
-import { createNavigationRuntime, type NavigationRuntime } from "../navigation/index.js";
+import { createNavigationRuntime, type NavigationRuntime, type SearchLimits } from "../navigation/index.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner } from "../runner/action-runner.js";
 import { attachIdleWaterControl } from "../survival/baseline/idle-water.js";
@@ -67,7 +67,19 @@ export interface MinecraftRuntimeOptions {
    * the bot kept full speed behind its shield.
    */
   readonly vanillaItemUseMovement?: boolean;
+  /**
+   * Operator-set inline search budgets every route starts from, below any a
+   * caller sets for its own goal. Unset, routes keep the engine's defaults.
+   */
+  readonly searchLimits?: SearchLimits;
   readonly onDisconnect?: (reason: string) => void;
+  /**
+   * Called with the full set of settled results no caller has retrieved, on
+   * every change — recovery at startup, settlement, and retrieval. The
+   * supervising host turns this into an IPC report so a runtime death can still
+   * name the result the caller is owed. In-process callers omit it.
+   */
+  readonly onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void;
   /** A replacement receives the same perception, footing and budgets as every reflex. */
   readonly createCombatController?: typeof createCombatController;
   /** Optional field replacement for controlled navigation comparisons. */
@@ -171,6 +183,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
     private readonly connectionLost: (reason: string) => void,
     private readonly combat: CombatController,
     private readonly survival: SurvivalObserver,
+    onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void,
   ) {
     this.#bot = bot;
     this.#botData = botData;
@@ -203,7 +216,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
         survival: { ...status, request: output.request ?? status.request },
       };
     };
-    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username));
+    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username), onUnretrievedChange);
   }
 
   readRequestIncidents(requestId: number): IncidentReference[] {
@@ -325,7 +338,7 @@ export async function createMinecraftRuntime(
   bot.physics.itemUseSlowdown = options.vanillaItemUseMovement === true;
   resources.defer(() => { bot.physics.itemUseSlowdown = itemUseSlowdown; });
   const reflexes = resources.use(new ReflexDriver(bot, runner));
-  const navigation = resources.use(createNavigationRuntime(bot));
+  const navigation = resources.use(createNavigationRuntime(bot, options.searchLimits));
   installMinecraftKnowledge(botData, bot.registry);
   const frontier = resources.use(attachSessionFrontier(bot, botData));
   const perception = resources.use(new CombatPerception(bot));
@@ -488,5 +501,6 @@ export async function createMinecraftRuntime(
     connectionLost,
     combat,
     survival,
+    options.onUnretrievedChange,
   );
 }
