@@ -122,6 +122,30 @@ function destination(cell: { x: number; y: number; z: number }): ActiveGoal {
   return goal;
 }
 
+test("search can cross a hanging column but cannot commit a full or partial route ending there", () => {
+  const world = flatWorld();
+  const vine = { stateId: 7, collisionShapes: [], traits: { empty: true, climbable: true } } as const;
+  for (const y of [62, 63]) world.load({ x: 5, y, z: 0 }, vine);
+  world.load({ x: 6, y: 62, z: 0 }, { stateId: 1 });
+  const catalogue = stubCatalogue(state => {
+    const x = state.node.feet.x;
+    return x < 6 ? [graphMovement(state, x + 1, 0, 1)] : [];
+  });
+  function run(target: number, maximumRadius: number) {
+    return new IncrementalSearch({
+      id: "cross-column", start: planningStart(ORIGIN), goal: destination({ ...ORIGIN, x: target }),
+      limits: { maximumRadius }, now: () => 0,
+      context: { world, policy: createMovementPolicy(), player: WELL_FED, catalogue },
+    }).advance({ maximumExpansions: 20, maximumMilliseconds: Infinity });
+  }
+  const across = expect(run(6, 6), "complete");
+  assert.deepEqual(across.plan.steps.map(step => step.to.x), [1, 2, 3, 4, 5, 6]);
+  for (const target of [5, 6]) {
+    const capped = run(target, 5);
+    assert.ok(capped.kind === "limit" || (capped.kind === "segment_ready" && capped.plan.end.x < 5));
+  }
+});
+
 test("a radius keeps every route that stays inside it, and a useful prefix of one that cannot", () => {
   // A branch that leaves the radius must not discard the valid route beside it.
   const detour = searchOver(

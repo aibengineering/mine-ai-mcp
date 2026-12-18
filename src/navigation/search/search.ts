@@ -27,6 +27,7 @@
 import type { ResolvedGoal } from "../goals/goal.js";
 import type { PlannedStep, RoutePlan } from "../movements/movement.js";
 import { blockKey, packKey } from "../world/world.js";
+import { isClimbable, isSafeSupport } from "../world/block-geometry.js";
 import { ArrivalFrontier } from "./arrival-frontier.js";
 import { NodeStore } from "./node-store.js";
 import { OpenSet } from "./open-set.js";
@@ -252,6 +253,15 @@ function reconstructStep(options: SearchOptions, store: NodeStore, node: number)
   return null;
 }
 
+/** An ungrounded climb is a place to pass through, even when the goal
+ * overlaps it. Stopping the controls there lets gravity choose the exit. */
+function inTransit(options: SearchOptions, state: PlanningState): boolean {
+  const { x, y, z } = state.node.feet;
+  const floor = state.overlay.blockAt(options.context.world, x, y - 1, z);
+  return isClimbable(floor) ||
+    (!isSafeSupport(floor) && isClimbable(state.overlay.blockAt(options.context.world, x, y, z)));
+}
+
 function buildPlan(
   options: SearchOptions,
   store: NodeStore,
@@ -270,6 +280,11 @@ function buildPlan(
     if (step === null) break;
     steps.push(step);
     endpoint = item;
+  }
+  // Reconstruction can cut a route if the exit changed during search.
+  while (steps.length && inTransit(options, store.state[endpoint]!)) {
+    steps.pop();
+    endpoint = store.parent[endpoint]!;
   }
   if (route.length > 0 && steps.length === 0) return null;
   const dependencies = new Set<number>();
@@ -412,13 +427,14 @@ export class IncrementalSearch {
       if (store.finish[current] === null && !this.#arrivals.isLive(current)) continue;
       this.#visited += 1;
       expanded += 1;
-      this.#noteClosest(current);
+      const hanging = inTransit(this.#options, store.state[current]!);
+      if (!hanging) this.#noteClosest(current);
       if (
-        store.finish[current] ||
+        !hanging && (store.finish[current] ||
         this.#goal.isSatisfied(
           store.state[current]!.node,
           store.state[current]!.overlay.view(this.#options.context.world),
-        )
+        ))
       ) {
         return this.#finish(() => {
           const plan = buildPlan(this.#options, store, current, this.#visited, true);
@@ -433,7 +449,7 @@ export class IncrementalSearch {
       }
       const limit = this.#limitReached();
       if (limit) return limit;
-      this.#expand(current);
+      this.#expand(current, hanging);
     }
     return this.#finish(() =>
       this.#open.size
@@ -559,13 +575,13 @@ export class IncrementalSearch {
   }
 
   /** Ask the catalogue for every transition out of `current`; queue the ones that improve on a known arrival. */
-  #expand(current: number): void {
+  #expand(current: number, hanging: boolean): void {
     const { context } = this.#options;
     const store = this.#store;
     const state = store.state[current]!;
     const depth = store.depth[current]! + 1;
     const digContext = digContextAt(this.#options, state);
-    const finish = this.#goal.finish?.(state, context, digContext);
+    const finish = hanging ? undefined : this.#goal.finish?.(state, context, digContext);
     if (finish && this.#withinRadius(finish.to.x, finish.to.y, finish.to.z)) {
       const cost = store.cost[current]! + finish.cost;
       // A terminal excavation changes the world without changing feet. It
@@ -604,6 +620,10 @@ export class IncrementalSearch {
       const heuristic = this.#goal.heuristic(arrival.node);
       const node = store.add(key, arrival, cost, heuristic, cost + heuristic, depth, current, null);
       this.#arrivals.keep(node);
+      this.#open.push(node);
+      // Still expand this node, but never hand a partial route to the
+      // executor until the search has found an exit as well.
+      if (inTransit(this.#options, arrival)) continue;
       if (
         this.#goal.isSatisfied(arrival.node, arrival.overlay.view(this.#options.context.world)) &&
         (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)
@@ -611,7 +631,6 @@ export class IncrementalSearch {
         this.#bestGoal = node;
       }
       this.#candidates.consider(node);
-      this.#open.push(node);
     }
   }
 

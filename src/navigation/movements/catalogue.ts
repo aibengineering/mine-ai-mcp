@@ -57,7 +57,7 @@ import {
   packKey,
 } from "../world/world.js";
 import type { PlannedStep } from "./movement.js";
-import type { DigContext, MovementPolicy, ScaffoldSelection } from "./policy.js";
+import { DEFAULT_TICKS, type DigContext, type MovementPolicy, type ScaffoldSelection } from "./policy.js";
 
 import type { StepField } from "../step-field.js";
 import { type StanceSight, priceExcavation, releasesLava, stanceSight } from "./excavation.js";
@@ -549,8 +549,11 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     if (bucketDrop && (isSolid(landingBlock) || isLiquid(landingBlock))) return;
     if (!buried && landingFeet !== NO_CELL && landingHead !== NO_CELL && safeLanding) {
       if (bucketDrop && !waterableLanding(context.view, { x, y: landingY, z })) return;
+      const sliding = isClimbable(context.feetCell) &&
+        (isClimbable(context.support) || !isSafeSupport(context.support));
       out
         .open(bucketDrop ? "bucket_drop" : "drop", x, landingY, z)
+        .tickScale(sliding && !bucketDrop ? releaseTicks(distance) / DEFAULT_TICKS.drop : 1)
         .cell(a.feet)
         .cell(a.head)
         .cell(landingFeet)
@@ -771,13 +774,16 @@ function climb(context: MovementGenerationContext, out: MovementCandidates): voi
   const below = context.support;
   const overClimbable = below.kind === "loaded" && below.traits.climbable;
   if (!insideClimbable && !overClimbable) return;
-  if (overClimbable || insideClimbable) {
+  if (overClimbable) {
     const feet = prepareCell(x, y - 1, z, context);
     if (feet !== NO_CELL)
       out
         .open("climb", x, y - 1, z)
         .cell(feet)
+        .tickScale(SLIDE_TICKS / DEFAULT_TICKS.climb)
         .offer();
+  } else if (insideClimbable && !isSafeSupport(below)) {
+    releaseBelow(context, out);
   }
   if (!insideClimbable) return;
   const feet = prepareCell(x, y + 1, z, context);
@@ -789,6 +795,53 @@ function climb(context: MovementGenerationContext, out: MovementCandidates): voi
     .cell(feet)
     .cell(head)
     .offer();
+}
+
+// Entry is observed when feet cross a cell boundary. Budget the rest of
+// that cell at the slide speed, then gravity and drag after losing contact.
+const SLIDE_TICKS = Math.ceil(1 / 0.15);
+function releaseTicks(distance: number): number {
+  let ticks = SLIDE_TICKS;
+  let speed = 0.15;
+  for (let remaining = distance; remaining > 0; speed = (speed + 0.08) * 0.98) {
+    remaining -= speed;
+    ticks++;
+  }
+  return ticks;
+}
+
+/** Only a landing is a successor. Never queue an air cell that gives
+ * the next step a fresh fall allowance. A deeper landing needs a loaded
+ * open surface and another source block beneath it for the body to sink. */
+function releaseBelow(context: MovementGenerationContext, out: MovementCandidates): void {
+  const { x, y, z } = context.state.node.feet;
+  const { maximumDrop, allowSwimming } = context.policy;
+  // Only look for a source pool within the tested range. A larger dry
+  // allowance must still be honoured if the caller explicitly chooses it.
+  const limit = allowSwimming ? Math.max(8, maximumDrop) : maximumDrop;
+  for (let distance = 1; distance <= limit; distance++) {
+    const at = y - distance;
+    const body = look(context, x, at, z);
+    if (body.kind !== "loaded" || body.traits.damaging || body.collisionShapes.length > 0) return;
+    const floor = look(context, x, at - 1, z);
+    const pool = isWater(body);
+    if (pool) {
+      if (!allowSwimming || !body.traits.liquidSource || body.traits.waterlogged ||
+          floor.kind !== "loaded" || !isWater(floor) || !floor.traits.liquidSource ||
+          floor.traits.waterlogged || floor.collisionShapes.length > 0 ||
+          waterOccupancy(context.view.blockAt, x, at, z) !== "surface") return;
+    } else {
+      if (!isDry(body) || !isPassable(body) || isClimbable(body)) return;
+      if (!isStandableTop(floor)) continue;
+      if (distance > maximumDrop || !isSafeSupport(floor)) return;
+    }
+    const feet = prepareCell(x, at, z, context);
+    if (feet === NO_CELL) return;
+    out.open("drop", x, at, z).cell(feet)
+      .tickScale((releaseTicks(distance) + (pool ? DEFAULT_TICKS.swim : 0)) / DEFAULT_TICKS.drop)
+      .hazard(distance).offer();
+    return;
+  }
 }
 
 /** Rise to a breathable surface from either a pickup hole or open ocean. */

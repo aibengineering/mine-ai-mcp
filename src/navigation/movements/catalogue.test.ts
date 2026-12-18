@@ -788,6 +788,66 @@ test("the cell over a vine is walkable and offers a climb down into the vine", (
 
 const VINE = { stateId: 7, collisionShapes: [], traits: { empty: true, climbable: true } } as const;
 
+function hangingTip(distance: number) {
+  const world = new MemoryWorld();
+  world.load(ORIGIN, VINE);
+  world.load({ ...ORIGIN, y: 64 }, VINE);
+  for (let y = 62; y >= 63 - distance; y--) world.load({ ...ORIGIN, y }, AIR);
+  return world;
+}
+
+function tipExits(world: MemoryWorld, policy: GenerateOptions["policy"] = {}) {
+  return generateFrom(world, ORIGIN, { onGround: false, policy })
+    .filter(({ to }) => to.y < ORIGIN.y && to.x === 0 && to.z === 0);
+}
+
+test("a tip release prices the entire fall and tracks every cell to the floor", () => {
+  for (const [distance, ticks] of [[1, 11], [2, 13], [3, 15]] as const) {
+    const world = hangingTip(distance);
+    world.load({ ...ORIGIN, y: 62 - distance }, SOLID);
+    const exits = tipExits(world);
+    assert.equal(exits.length, 1);
+    const { step } = exits[0]!;
+    assert.equal(step.kind, "drop");
+    assert.deepEqual(step.validArrivals, [{ ...ORIGIN, y: 63 - distance }]);
+    assert.equal(step.cost.expectedTicks, ticks);
+    assert.equal(step.cost.hazardPenalty, distance);
+    const tracked = new Set(step.preconditions.map(({ position }) => position.y));
+    for (let y = 63; y >= 62 - distance; y--) assert.ok(tracked.has(y));
+    assert.deepEqual(tipExits(world, { maximumDrop: distance - 1 }), []);
+  }
+});
+
+test("no air foothold over an unknown, obstructed, damaging or distant landing", () => {
+  const world = hangingTip(4);
+  assert.deepEqual(tipExits(world), []);
+  world.load({ ...ORIGIN, y: 58 }, SOLID);
+  assert.deepEqual(tipExits(world), []);
+  world.load({ ...ORIGIN, y: 59 }, SOLID);
+  for (const block of [LAVA, FENCE, { stateId: 15, traits: { damaging: true } }]) {
+    world.load({ ...ORIGIN, y: 61 }, block);
+    assert.deepEqual(tipExits(world), []);
+  }
+});
+
+test("a deep release needs swimming and two unobstructed water sources", () => {
+  const world = hangingTip(8);
+  world.load({ ...ORIGIN, y: 55 }, water(true));
+  for (const below of [SOLID, LAVA, water(false)]) {
+    world.load({ ...ORIGIN, y: 54 }, below);
+    assert.deepEqual(tipExits(world), []);
+  }
+  world.load({ ...ORIGIN, y: 54 }, water(true));
+  assert.deepEqual(tipExits(world, { allowSwimming: false }), []);
+  const exits = tipExits(world);
+  assert.equal(exits.length, 1);
+  assert.equal(exits[0]!.step.to.y, 55);
+  assert.equal(exits[0]!.step.cost.expectedTicks, 31);
+  assert.ok(exits[0]!.step.preconditions.some(({ position }) => position.y === 54));
+  world.load({ ...ORIGIN, y: 55 }, water(false));
+  assert.deepEqual(tipExits(world), []);
+});
+
 /**
  * A climbable is support to hang in, never a pad to land on.
  *
