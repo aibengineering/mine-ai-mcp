@@ -43,9 +43,12 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
     closeScenarioBot: () => h.server.stop(),
   }));
 } else {
-  test("catalog launches reach the first action and proof launches refuse unusable inputs at both rates", async () => {
-  for (const kind of ["bucket/raised-step-fall-rescue", "dragon/supported-staging"]) for (const rate of [20, 10]) {
-    for (const proof of [false, true, ...(kind.startsWith("dragon") ? ["corrupt"] : [])]) {
+  // One test per launch: a launch loads the whole host module graph in a fresh process (~3.5 s with the checkout on
+  // /mnt/c, ~0.3 s on WSL's disk), so ten launches in one test passed the 30 s hang limit there; each keeps that limit.
+  const launches = ["bucket/raised-step-fall-rescue", "dragon/supported-staging"].flatMap(kind => [20, 10].flatMap(rate =>
+    [false, true, ...(kind.startsWith("dragon") ? ["corrupt" as const] : [])].map(proof => ({ kind, rate, proof }))));
+  for (const { kind, rate, proof } of launches) {
+    test(`${kind} at ${rate} tps: ${proof === false ? "the catalog launch reaches the first action" : `the ${proof === "corrupt" ? "corrupt-manifest" : "proof"} launch refuses unusable inputs`}`, async () => {
       await using root = await mkdtempDisposable("/dev/shm/regression-launch-");
       const artifacts = path.join(root.path, "artifacts"); mkdirSync(artifacts);
       const corrupt = path.join(root.path, "manifest.json"); writeFileSync(corrupt, "{");
@@ -66,9 +69,8 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
           assert.ok(record.error.includes(answer.detail!.split("; duration")[0]!));
         } else assert.equal(existsSync(negative), false);
       } finally { await child.stop("launch control complete"); }
-    }
+    });
   }
-  });
 
   /** Catalog scenes (`scenarios/`, recursive) whose client driver reads a private input, found from the files, never typed. */
   async function privateInputScenes(): Promise<string[]> {
@@ -83,10 +85,13 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
     return picked;
   }
 
-  test("every catalog scene with a private-input driver runs without its inputs", async () => {
-    const scenes = await privateInputScenes();
-    assert.ok(scenes.length > 0, "no catalog scene reads a private input: the list is empty");
-    for (const file of scenes) {
+  // Found at collection, so each scene is its own test with its own limit; the scan reads every scene file and is no launch.
+  const privateScenes = await privateInputScenes();
+  test("some catalog scene has a driver that reads a private input", () => {
+    assert.ok(privateScenes.length > 0, "no catalog scene reads a private input: the list is empty");
+  });
+  for (const file of privateScenes) {
+    test(`${file} runs without its private inputs`, async () => {
       const scene = await loadScenario(file);
       const rate = Number(scene.setup?.find(line => line.startsWith("tick rate"))?.split(" ").at(-1) ?? 20);
       await using root = await mkdtempDisposable("/dev/shm/regression-launch-");
@@ -99,6 +104,6 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
         assert.match(answer.detail ?? "", /FIRST_DRIVER_ACTION /u, `${file}: ${answer.detail}\n${logs.join("\n")}`);
         assert.doesNotMatch(answer.detail ?? "", /requires/u, file);
       } finally { await child.stop("launch control complete"); }
-    }
-  });
+    });
+  }
 }
