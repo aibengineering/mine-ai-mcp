@@ -22,7 +22,7 @@ export interface StayView extends Position {
   readonly tried: readonly StayTry[];
 }
 
-interface StayRecord extends StepRecord {
+interface StayRecord extends Omit<StepRecord, "skill"> {
   readonly objective: { readonly text: string; readonly startedAt: number };
   readonly skill: string;
   readonly inventoryUnchanged: boolean;

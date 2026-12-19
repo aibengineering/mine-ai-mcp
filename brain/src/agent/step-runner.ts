@@ -334,6 +334,8 @@ export class StepRunner {
         : result.status === "stopped"
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
           : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.goesOn !== undefined && { goesOn: result.goesOn }), ...(result.status === "done" && result.sendAgain && { sendAgain: result.sendAgain }), ...(result.site !== undefined && { site: result.site }) };
+    // The skill is the step's whatever its outcome: a label holds coordinates the model words anew at each resume (`workGoesOn`).
+    record = { ...record, skill: decision.step.skill };
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     const owed = this.host.relations?.trades.owed() ?? [];
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {

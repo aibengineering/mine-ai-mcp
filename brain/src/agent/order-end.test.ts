@@ -10,6 +10,7 @@ import { LlmMind } from "../llm-mind.ts";
 import type { Objective, StepRecord } from "../mind.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "../order-end-check.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
+import { applyBuilds, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import { ScriptedModel, scriptedMind } from "../testing-model.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import { clockUntil, journaledAgent, onClock, say, type Scope } from "./agent-fixtures.test.ts";
@@ -126,6 +127,30 @@ test("a step that failed is not checked: the check is asked of a step that ended
   await clockUntil(clock, () => finishedEvents(events).length === 1);
   assert.equal(check.requests.length, 0);
   assert.equal(action.requests.length, 2);
+}));
+
+// T38 (plan a8 T39): a level_area step that goes on (the zone around Tom has blocks left in other tiles), then the same
+// skill on a clear patch with other coordinates, ended done whole: the order counts as no longer going on, the check is asked.
+test("a step that went on is closed by a whole step of the same skill with another input: the check is asked and ends the order", onClock(async (clock, scope) => {
+  const runtime = levelingWorld();
+  for (const cell of ["-10,64,-10", "10,64,-10", "10,64,10"]) runtime.world.set(cell, "dirt");
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "level the ground around Tom" }, { say: "Done." });
+  const zone = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+  const patch = { step: { skill: "level_area", x1: 0, z1: 0, x2: 3, z2: 3, y: 64 } };
+  action.reply(zone, patch);
+  check.reply({ finished: true });
+  await clock.settle(agent.handle(say("Steve", "Ayla, level the ground around Tom")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  const steps = events.filter((event) => event.kind === "step");
+  assert.equal(steps.length, 2);
+  assert.ok(steps[0]?.kind === "step" && steps[0].goesOn !== undefined, "the first step goes on");
+  assert.ok(steps[1]?.kind === "step" && steps[1].outcome === "done" && steps[1].goesOn === undefined, "the second ends done whole");
+  assert.notEqual(steps[0]?.kind === "step" && steps[0].step, steps[1]?.kind === "step" && steps[1].step, "another label");
+  assert.equal(check.requests.length, 1, "asked once, after the whole step");
+  assert.equal(action.requests.length, 2, "no work call after the check's finished");
+  assert.equal(finishedEvents(events)[0]?.outcome, "done");
 }));
 
 /** The agent harness of the situation tests, over a mind with a check model; the action model is `tiers.action`. */

@@ -99,7 +99,8 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.equal(body.onAction, null);
 });
 
-test("a step's record keeps what its result says of the job and the site, and a death, a stall or a stop keeps neither", async () => {
+// The skill is the step's whatever its outcome (plan a8 T39: `workGoesOn` closes a step that went on by a later one of the same skill).
+test("a step's record keeps what its result says of the job and the site, and a death, a stall or a stop keeps neither; every record keeps the skill", async () => {
   const runtime = new FakeRuntime();
   const { runner } = stepRunnerFor(runtime);
   const snapshot = await runtime.status();
@@ -108,11 +109,11 @@ test("a step's record keeps what its result says of the job and the site, and a 
   const kept = async (run: Partial<Parameters<StepRunner["recordStep"]>[2]>) => {
     const record = await runner.recordStep(newWork({ text: "build a house", requester: null, purpose: "building" }), decision,
       { label: "build house", result: part, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null, ...run }, snapshot);
-    return { goesOn: record?.goesOn, site: record?.site };
+    return { goesOn: record?.goesOn, site: record?.site, skill: record?.skill };
   };
-  const neither = { goesOn: undefined, site: undefined };
-  assert.deepEqual(await kept({}), { goesOn: "stage 1", site: "0,64,2" });
-  assert.deepEqual(await kept({ result: { status: "failed", detail: "missing 1 oak_sign", site: "0,64,2" } }), { goesOn: undefined, site: "0,64,2" });
+  const neither = { goesOn: undefined, site: undefined, skill: "build" }; // a death or a stop is interrupted, a stall failed: the skill stays
+  assert.deepEqual(await kept({}), { goesOn: "stage 1", site: "0,64,2", skill: "build" });
+  assert.deepEqual(await kept({ result: { status: "failed", detail: "missing 1 oak_sign", site: "0,64,2" } }), { goesOn: undefined, site: "0,64,2", skill: "build" });
   assert.deepEqual(await kept({ died: "you died" }), neither);
   assert.deepEqual(await kept({ result: { status: "failed", detail: "cancelled", site: "0,64,2" }, stalled: "nothing gained" }), neither);
   assert.deepEqual(await kept({ result: { status: "stopped" } }), neither);

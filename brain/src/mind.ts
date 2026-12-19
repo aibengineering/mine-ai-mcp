@@ -210,6 +210,8 @@ export interface StepRecord {
   readonly goesOn?: string;
   readonly sendAgain?: true;
   readonly site?: string;
+  /** The skill the step ran; not shown to the model. */
+  readonly skill?: Step["skill"];
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */

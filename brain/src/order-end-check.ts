@@ -43,14 +43,20 @@ function stepsShown(steps: readonly StepRecord[]): readonly StepRecord[] {
 
 const endedDoneWhole = (step: StepRecord): boolean => step.outcome === "done" && step.goesOn === undefined;
 
+/** A later step that ended done whole closes an earlier one that went on when both ran the same skill; with no skill on either, the same label does. */
+const closes = (later: StepRecord, earlier: StepRecord): boolean => endedDoneWhole(later) && (later.skill !== undefined && earlier.skill !== undefined ? later.skill === earlier.skill : later.step === earlier.step);
+
 /**
  * Whether the work still goes on: among the steps shown to the check, one says more of it is left (`goesOn`) and no later
- * step with the same label ended done without saying so (Lena#250: a house with "stages 3-3 of 4" built, then a fetch,
- * was called finished; plan a7 T30). The check's "finished" ends no order while this holds.
+ * step of the same skill ended done without saying so (Lena#250: a house with "stages 3-3 of 4" built, then a fetch,
+ * was called finished; plan a7 T30). A label holds coordinates and options the model words anew at each resume, so the
+ * skill decides (T38: a wall that went on at "10 70 -14" and finished at "9 70 -14" held its order open for three more
+ * walls; plan a8 T39); a step with no skill, or a later one with none, is closed by the same label. The check's "finished"
+ * ends no order while this holds.
  */
 export function workGoesOn(steps: readonly StepRecord[]): boolean {
   const shown = stepsShown(steps);
-  return shown.some((step, index) => step.goesOn !== undefined && !shown.slice(index + 1).some((later) => later.step === step.step && endedDoneWhole(later)));
+  return shown.some((step, index) => step.goesOn !== undefined && !shown.slice(index + 1).some((later) => closes(later, step)));
 }
 
 /** The numbered steps; every one stays at every level, so the numbers a reply gives do not move. */

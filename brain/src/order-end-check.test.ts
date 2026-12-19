@@ -139,6 +139,31 @@ test("workGoesOn: a step that goes on holds the order open until the same label 
   assert.equal(workGoesOn([...lena, stepOf("build a house", "done", "stage 4 is left")]), true, "the later one goes on too");
 });
 
+// T38: the build of "build another one right next to it" went on at "10 70 -14" and finished at "9 70 -14": a label holds
+// coordinates the model words anew at each resume, so the skill closes the step that went on (plan a8 T39).
+const skilled = (skill: StepRecord["skill"], step: string, outcome: StepRecord["outcome"], goesOn?: string): StepRecord => ({ ...stepOf(step, outcome, goesOn), skill });
+const wallGoesOn = skilled("build", "build the stone-wall wall at 10 70 -14", "done", "stage 1");
+const fetched = skilled("get_items", "get 8 cobblestone", "done");
+const wallWhole = skilled("build", "build the stone-wall wall at 9 70 -14", "done");
+
+test("workGoesOn: a step that goes on is closed by a later whole step of the same skill, whatever its label", () => {
+  assert.equal(workGoesOn([wallGoesOn, fetched, wallWhole]), false, "the same skill ended done whole with another label");
+  assert.equal(workGoesOn([wallGoesOn, fetched, { ...wallWhole, outcome: "failed" }]), true, "the later build failed");
+  assert.equal(workGoesOn([wallGoesOn, fetched, { ...wallWhole, outcome: "interrupted" }]), true, "the later build was interrupted");
+  assert.equal(workGoesOn([wallGoesOn, fetched, { ...wallWhole, goesOn: "stage 2" }]), true, "the later build goes on too");
+  assert.equal(workGoesOn([wallGoesOn, fetched, skilled("get_items", "get 2 sand", "done")]), true, "another skill done whole closes nothing");
+  const leveled = skilled("level_area", "level 1 2 to 3 4 at y 64", "done", "tile 1,2");
+  assert.equal(workGoesOn([wallGoesOn, leveled, wallWhole]), true, "the build is closed, the level_area still goes on");
+  assert.equal(workGoesOn([wallGoesOn, leveled, wallWhole, skilled("level_area", "level 5 6 to 7 8 at y 64", "done")]), false, "both closed by their own skill");
+});
+
+test("workGoesOn: when either step has no skill, the same label closes it, as before", () => {
+  const plain = stepOf("build a house", "done", "stage 4 is left"); // the label cases with no skill at all: the test above
+  assert.equal(workGoesOn([{ ...plain, skill: "build" }, stepOf("build a house at 1 2 3", "done")]), true, "the earlier has a skill, the later none: another label");
+  assert.equal(workGoesOn([{ ...plain, skill: "build" }, stepOf("build a house", "done")]), false, "the earlier has a skill, the later none: the same label");
+  assert.equal(workGoesOn([plain, { ...stepOf("build a house at 1 2 3", "done"), skill: "build" }]), true, "the later has a skill, the earlier none: another label");
+});
+
 test("workGoesOn looks only at the last 20 steps: a goesOn older than the 20 shown holds nothing", () => {
   const later = (count: number): StepRecord[] => Array.from({ length: count }, (_, index) => stepOf(`get ${index + 1} sand`, "done"));
   assert.equal(workGoesOn([stepOf("build a house", "done", "stage 4 is left"), ...later(20)]), false, "the goesOn is the 21st from the last");
