@@ -466,10 +466,16 @@ preparation or runtime-configuration hooks. Add capabilities to this contract
 only when a real fixture needs them. Shared connection, recording and cleanup
 stay in the host.
 
-Mine Labs starts each Minecraft 1.21.4 server with Java 21: `$JAVA_HOME/bin/java`
-when `JAVA_HOME` is set, otherwise `java` on `PATH`. If the default Java is
-older, point `JAVA_HOME` at a Java 21 installation for the command. The viewer
-build below uses the same rule.
+Mine Labs uses Pumpkin and its PumpkinVia plugin by default. The client stays
+on 1.21.4. The first headless run downloads both pinned releases and verifies
+their checksums. Each trial gets a fresh world. The local Bun patch carries
+the backend changes until the Mine Labs dependency is updated.
+
+Append `--backend vanilla` to compare any run with vanilla 1.21.4, or set
+`MINE_LABS_BACKEND=vanilla`. Results identify the server and never silently
+fall back. Confirm gameplay differences on vanilla before treating them as
+bot regressions. Vanilla and the viewer build require Java 21 via `JAVA_HOME`
+or `PATH`. The Tailscale script selects vanilla because Pumpkin is loopback only.
 
 ## Two tiers and the known-failing folder
 
@@ -483,6 +489,9 @@ more than about five minutes.
 - `bun run scenarios:full`: every fixture under `scenarios/` once, `slow` ones
   included.
 - `bun run scenarios:known-failing`: every fixture under `known-failing/` once.
+- `bun run scenarios:all` runs both folders once, including slow cases. It keeps
+  up to 200 trial directories. Known failures count toward the exit status.
+- `bun run scenarios:vanilla` runs the fast tier once on vanilla.
 
 The suite runs on machines people are using at the same time. So every script
 runs one trial at a time, and Mine Labs lowers itself, each Minecraft server and

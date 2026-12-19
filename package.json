@@ -37,9 +37,11 @@
     "scenarios": "bunx --bun mine-labs run tests/minecraft/scenarios --skip-tag slow --repeat forever",
     "scenarios:once": "bunx --bun mine-labs run tests/minecraft/scenarios --skip-tag slow --repeat 1",
     "scenarios:full": "bunx --bun mine-labs run tests/minecraft/scenarios --repeat 1",
+    "scenarios:all": "bunx --bun mine-labs run tests/minecraft/scenarios tests/minecraft/known-failing --repeat 1 --keep-runs 200",
+    "scenarios:vanilla": "bunx --bun mine-labs run tests/minecraft/scenarios --backend vanilla --skip-tag slow --repeat 1",
     "scenarios:known-failing": "bunx --bun mine-labs run tests/minecraft/known-failing --repeat 1",
     "scenarios:spectator": "bun tests/minecraft/build-spectator-mods.ts && bunx --bun mine-labs run tests/minecraft/scenarios --spectator",
-    "scenarios:tailscale": "bun tests/minecraft/build-spectator-mods.ts && bunx --bun mine-labs run tests/minecraft/scenarios --tailscale"
+    "scenarios:tailscale": "bun tests/minecraft/build-spectator-mods.ts && bunx --bun mine-labs run tests/minecraft/scenarios --backend vanilla --tailscale"
   },
   "engines": {
     "node": ">=24.15.0",
@@ -64,6 +66,9 @@
     "mine-labs": "github:aibengineering/mine-labs#ca5868a58024483de4cb7d1a7a7c3c7d906b33fe",
     "tsx": "^4.23.1",
     "typescript": "^6.0.3"
+  },
+  "patchedDependencies": {
+    "mine-labs@github:aibengineering/mine-labs#ca5868a": "patches/mine-labs-pumpkin.patch"
   },
   "overrides": {
     "minecraft-data": "https://github.com/aibengineering/node-minecraft-data/releases/download/mine-ai-c932f743/minecraft-data-3.116.0.tgz",

@@ -26,6 +26,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "mine-labs@github:aibengineering/mine-labs#ca5868a": "patches/mine-labs-pumpkin.patch",
+  },
   "overrides": {
     "minecraft-data": "https://github.com/aibengineering/node-minecraft-data/releases/download/mine-ai-c932f743/minecraft-data-3.116.0.tgz",
     "mineflayer": "github:aibengineering/mineflayer#85136409eb7bc9080cd15ce7c5c0438a50ba94f9",

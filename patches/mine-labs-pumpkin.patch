@@ -1,0 +1,982 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index 8b96933..8339b1c 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,3 +1,4 @@
++import { serverBackend } from "./server/backend.js";
+ import { existsSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { Command } from "commander";
+@@ -72,6 +73,7 @@ export async function main(argv: string[]): Promise<void> {
+     .option("-j, --jobs <n>", "parallel scenario workers", positiveInteger, 1)
+     .option("-r, --repeat <n>", "number of suite passes, or forever", repeatCount, 1)
+     .option("--isolated", "always create fresh worlds instead of using safe resets")
++    .option("--backend <name>", "pumpkin (default) or vanilla; overrides MINE_LABS_BACKEND")
+     .option("-p, --port <port>", "preferred server port", portNumber)
+     .option("-o, --out <dir>", "session evidence root", ".mine-labs")
+     .option("--ui-port <port>", "client control API port (default: automatic, or 25578 with --tailscale)", portNumber)
+@@ -94,7 +96,7 @@ export async function main(argv: string[]): Promise<void> {
+       try {
+         if (opts.spectator || opts.tailscale || files.length === 0) {
+           const clientRoot = command.getOptionValueSource("out") === "default" ? resolve(".mine-labs/open") : resolve(opts.out);
+-          await openLab({ paths: files.length ? files : ["scenarios"], rootDir: clientRoot,
++          await openLab({ backend: serverBackend(opts.backend), paths: files.length ? files : ["scenarios"], rootDir: clientRoot,
+             preferPort: opts.port, uiPort: opts.uiPort, jobs: opts.jobs, isolated: opts.isolated,
+             repeat: command.getOptionValueSource("repeat") === "cli" ? opts.repeat : undefined,
+             keepRuns: opts.keepRuns, tailscale: opts.tailscale, tagFilter,
+@@ -102,7 +104,7 @@ export async function main(argv: string[]): Promise<void> {
+         } else {
+           const catalog = await loadRunCatalog(files, undefined, tagFilter);
+           reportTagFilter(catalog, tagFilter, log);
+-          const summary = await runSession({ scenarios: catalog.scenarios, rootDir: resolve(opts.out),
++          const summary = await runSession({ backend: serverBackend(opts.backend), scenarios: catalog.scenarios, rootDir: resolve(opts.out),
+             jobs: opts.jobs, cycles: opts.repeat, isolated: opts.isolated, keepRuns: opts.keepRuns,
+             preferPort: opts.port, delayMs: 0, controller, log,
+             onResult: (result, context) => { printResult(result); console.log("results: " + join(context.runDir, "results.json")); },
+@@ -123,6 +125,7 @@ export async function main(argv: string[]): Promise<void> {
+     .option("-j, --jobs <n>", "maximum concurrent clients per shared world", positiveInteger, 4)
+     .option("-r, --repeat <n>", "repeat the suite in fresh worlds", positiveInteger, 1)
+     .option("--isolated", "use one fresh server per attempt for replay or a throughput comparison")
++    .option("--backend <name>", "pumpkin (default) or vanilla; overrides MINE_LABS_BACKEND")
+     .option("-p, --port <port>", "preferred server port", portNumber)
+     .option("-o, --out <dir>", "verification evidence root", ".mine-labs/verification")
+     .option("--normal-priority", "run servers and clients at normal CPU priority instead of below normal")
+@@ -136,6 +139,7 @@ export async function main(argv: string[]): Promise<void> {
+         const scenarios = catalog.scenarios.map(entry => entry.scenario);
+         const rootDir = join(resolve(opts.out), new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-"));
+         const summary = await runVerification({
++          backend: serverBackend(opts.backend),
+           scenarios, rootDir, mode: opts.isolated ? "isolated" : "shared", jobs: opts.jobs,
+           repeat: opts.repeat, preferPort: opts.port, signal: controller.signal, log: makeLog("verify"),
+         });
+@@ -171,8 +175,9 @@ export async function main(argv: string[]): Promise<void> {
+ 
+   program
+     .command("doctor")
+-    .description("check the server's Java against Minecraft's requirement and show the Bun version")
++    .description("show the default backend, Bun version and optional vanilla Java runtime")
+     .action(() => {
++      console.log(`Backend: ${serverBackend()} (Java is required for vanilla and the managed spectator)`);
+       // The same java the server is launched with, so JAVA_HOME counts here too.
+       const java = javaExecutable();
+       const detected = readJavaVersion(java);
+diff --git a/src/index.ts b/src/index.ts
+index 7f0cb7e..e2dbc96 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -9,6 +9,7 @@
+  * in-game control API.
+  */
+ 
++export { serverBackend, type Backend } from "./server/backend.js";
+ export { loadScenario, ScenarioError } from "./scenario/loader.js";
+ export { loadRunCatalog } from "./scenario/catalog.js";
+ export { runScenario, type RunOptions, type RunResult } from "./trial/run.js";
+diff --git a/src/player/prepare.ts b/src/player/prepare.ts
+index 04db921..1c5c334 100644
+--- a/src/player/prepare.ts
++++ b/src/player/prepare.ts
+@@ -26,6 +26,8 @@ const EQUIPMENT_SLOTS = {
+ 
+ export interface PlayerCommandHost {
+   command(command: string): Promise<string>;
++  syncFreshEquipment?(name: string, slots: string[]): Promise<void>;
++  enterDimension?(name: string, dimension: Dimension, teleport: string): Promise<void>;
+ }
+ 
+ export interface PreparePlayerForTrialOptions {
+@@ -46,10 +48,20 @@ export async function preparePlayerForTrial(options: PreparePlayerForTrialOption
+   const { commands, player } = options;
+   if (options.resetReusablePlayer) await resetReusablePlayer(commands, player.name);
+   // Equip first so a main-hand declaration cannot overwrite an inventory grant.
+-  for (const [slot, item] of Object.entries(player.equipment ?? {})) {
++  const equipment = Object.entries(player.equipment ?? {});
++  const syncHotbar = !options.resetReusablePlayer && !!commands.syncFreshEquipment;
++  // The main hand shares the hotbar. Synchronize armour before populating it.
++  for (const [slot, item] of equipment) {
++    if (syncHotbar && slot === "mainhand") continue;
+     const target = EQUIPMENT_SLOTS[slot as keyof typeof EQUIPMENT_SLOTS];
+     await commands.command(`item replace entity ${player.name} ${target} with ${itemStack(item)} 1`);
+   }
++  if (syncHotbar && equipment.length) {
++    await commands.syncFreshEquipment?.(player.name, Object.keys(player.equipment ?? {}));
++  }
++  if (syncHotbar && player.equipment?.mainhand) {
++    await commands.command(`item replace entity ${player.name} weapon.mainhand with ${itemStack(player.equipment.mainhand)} 1`);
++  }
+   for (const stack of player.inventory) {
+     await commands.command(`give ${player.name} ${itemStack(stack.item)} ${stack.count}`);
+ 
+@@ -67,6 +79,12 @@ export async function preparePlayerForTrial(options: PreparePlayerForTrialOption
+     await arrangeVitals(commands, player, options.wait ?? delay);
+     return;
+   }
++  if (teleport && options.dimension && options.dimension !== "overworld" && commands.enterDimension &&
++      (player.health !== undefined || player.food !== undefined || player.saturation !== undefined)) {
++    await commands.enterDimension(player.name, options.dimension, teleport);
++    await arrangeVitals(commands, player, options.wait ?? delay);
++    return;
++  }
+   // Before the teleport: for a moment after a change of dimension the player
+   // is in neither level, and a command aimed at it then finds nobody.
+   await arrangeVitals(commands, player, options.wait ?? delay);
+@@ -89,7 +107,9 @@ async function arrangeVitals(
+ ): Promise<void> {
+   const wounded = player.health !== undefined && player.health < 20;
+   const hungry = player.food !== undefined || player.saturation !== undefined;
+-  if (!wounded && !hungry) return;
++  // An explicitly requested full-health start still needs a fresh health
++  // packet for clients observing setup after their initial spawn.
++  if (player.health === undefined && !hungry) return;
+   await settleEffects(commands, player.name, wait);
+   if (hungry) await arrangeHunger(commands, player, wait);
+   if (wounded) await damageUntilApplied(commands, player.name, 20 - player.health!, wait);
+diff --git a/src/server/backend.ts b/src/server/backend.ts
+new file mode 100644
+index 0000000..b4d9bfc
+--- /dev/null
++++ b/src/server/backend.ts
+@@ -0,0 +1,6 @@
++export type Backend = "pumpkin" | "vanilla";
++
++export function serverBackend(value = process.env.MINE_LABS_BACKEND ?? "pumpkin"): Backend {
++  if (value === "pumpkin" || value === "vanilla") return value;
++  throw new Error(`Unknown server backend '${value}'. Choose pumpkin or vanilla.`);
++}
+diff --git a/src/server/pumpkin-console.ts b/src/server/pumpkin-console.ts
+new file mode 100644
+index 0000000..10495dc
+--- /dev/null
++++ b/src/server/pumpkin-console.ts
+@@ -0,0 +1,273 @@
++import { createInterface } from "node:readline";
++import type { Readable, Writable } from "node:stream";
++import type { Dimension, EntityScope } from "../scenario/schema.js";
++import { inDimension, resourceId } from "../util/minecraft.js";
++import type { Rcon } from "./rcon.js";
++import { delay } from "../util/fs.js";
++
++const rules: Record<string, string> = {
++  commandModificationBlockLimit: "max_block_modifications",
++  sendCommandFeedback: "send_command_feedback",
++  doDaylightCycle: "advance_time",
++  doMobSpawning: "spawn_mobs",
++  keepInventory: "keep_inventory",
++  naturalRegeneration: "natural_health_regeneration",
++  randomTickSpeed: "random_tick_speed",
++  doWeatherCycle: "advance_weather",
++  playersSleepingPercentage: "players_sleeping_percentage",
++  spawnRadius: "respawn_radius",
++};
++
++export function pumpkinCommand(command: string): string {
++  return command.replace(/^\//, "").replace(/^gamerule (\w+) (\S+)$/, (_, name: string, value: string) => {
++    if (name === "doFireTick")
++      return "gamerule minecraft:fire_spread_radius_around_player " + (value === "false" ? "0" : "128");
++    return "gamerule minecraft:" + (rules[name] ?? name) + " " + value;
++  });
++}
++
++// Only known confirmations may advance setup. A syntax error mixed in with
++// successful output must still fail the trial.
++const confirmations = [
++  /^(Reset random sequence |Set the target tick rate to |Game rule .* is now set to|Set minecraft:\S+ to \d+ tick)/,
++  /^(Successfully filled|Changed the block at|Marked \d+ chunks|Changed the biome|Modified (?:entity|block) data)/,
++  /^(Set the time to|The difficulty has been set to|Set the world spawn point to|Set the difficulty to)/,
++  /^(Summoned new |Killed |Replaced |Teleported |Gave |Applied effect |Added tag |Removed tag )/,
++  /^(Created new objective |Set \S+ for |Added \d+ to |Test passed|Successfully changed )/,
++  /^(The game is frozen|The game is running normally|Reloading!)$/,
++];
++
++// The second list response delimits a list request. Other commands need only one.
++// A timeout invalidates the stream, since late output cannot be safely reassigned.
++export class PumpkinConsole implements Omit<Rcon, "connect"> {
++  private queue = Promise.resolve();
++  private failure?: Error;
++  private receive?: (line: string) => void;
++  private reject?: (error: Error) => void;
++
++  constructor(
++    private input: Writable,
++    output: Readable,
++    log: (line: string) => void,
++  ) {
++    const lines = createInterface({ input: output, crlfDelay: Infinity });
++    lines.on("line", (line) => {
++      const clean = line.replace(/\x1b\[[0-9;]*m/g, "");
++      if (/^\d\d:\d\d:\d\d\s/.test(clean) || !this.receive) log("[pumpkin] " + clean);
++      else this.receive(clean);
++    });
++    lines.once("close", () => this.fail(new Error("Pumpkin console closed")));
++    input.on("error", (e) => this.fail(e));
++    output.on("error", (e) => this.fail(e));
++  }
++
++  fail(error: Error): void {
++    this.failure ??= error;
++    this.reject?.(error);
++  }
++  async close(): Promise<void> {
++    this.fail(new Error("Pumpkin console stopped"));
++    this.input.end();
++  }
++  command(cmd: string): Promise<string> {
++    if (/[\r\n\0]/.test(cmd)) return Promise.reject(new Error("Invalid multiline console command"));
++    const result = this.queue.then(() => this.request(pumpkinCommand(cmd)));
++    this.queue = result.then(
++      () => {},
++      () => {},
++    );
++    return result;
++  }
++  private async request(cmd: string): Promise<string> {
++    if (this.failure) throw this.failure;
++    if (cmd === "stop") {
++      this.input.write("stop\n");
++      return "";
++    }
++    const timer = setTimeout(() => this.fail(new Error("Pumpkin timed out: " + cmd)), 30_000);
++    try {
++      return await new Promise<string>((resolve, reject) => {
++        let markers = cmd === "list" ? 2 : 1;
++        const lines: string[] = [];
++        this.reject = reject;
++        this.receive = (line) => {
++          if (/^There are \d+ of a max of \d+ players online/.test(line) && --markers === 0) {
++            resolve(lines.join("\n").trim());
++          } else lines.push(line);
++        };
++        this.input.write(cmd + "\nlist\n");
++      });
++    } finally {
++      clearTimeout(timer);
++      this.reject = this.receive = undefined;
++    }
++  }
++
++  async executeChecked(cmd: string, options: { acceptedNoOp?: RegExp } = {}): Promise<string> {
++    const deadline = Date.now() + 12_000;
++    let out = await this.command(cmd);
++    // Forceload registers tickets before Pumpkin has generated the chunks.
++    // A refused operation made no changes. Never retry ambiguous successes.
++    while (out === "That position is not loaded" && Date.now() < deadline) {
++      await delay(100);
++      out = await this.command(cmd);
++    }
++    if (options.acceptedNoOp?.test(out)) return out;
++    // Pumpkin can already have placed the other half of a door or bed.
++    // Require the exact requested block state before accepting a no-op.
++    const placement = cmd.match(/^(.*\b)?setblock (-?\d+ -?\d+ -?\d+ \S+)$/);
++    if (
++      placement &&
++      out === "Could not set the block" &&
++      (await this.matches((placement[1] ?? "") + "execute if block " + placement[2]))
++    )
++      return out;
++    if (out && out.split("\n").every((line) => confirmations.some((pattern) => pattern.test(line)))) return out;
++    throw new Error(`Pumpkin setup failed: ${cmd} → ${out || "no confirmation"}`);
++  }
++
++  // Pumpkin 0.3 emits both a raw equipment slot (36..40) and the correct
++  // window slot (5..8 or 45). Refresh only the corresponding empty hotbar
++  // slots on a new player, before granting main-hand or inventory items.
++  async syncFreshEquipment(name: string, slots: string[]): Promise<void> {
++    const hotbar = ["feet", "legs", "chest", "head", "offhand"];
++    for (const slot of slots) {
++      const index = hotbar.indexOf(slot);
++      if (index >= 0) await this.executeChecked(`item replace entity ${name} hotbar.${index} with air`);
++    }
++  }
++
++  private async matches(cmd: string): Promise<number> {
++    const result = await this.command(cmd);
++    if (/^Test failed\b/.test(result)) return 0;
++    const passed = result.match(/^Test passed(?:\. Count: (\d+))?$/);
++    if (!passed) throw new Error(`Pumpkin query failed: ${cmd} → ${result}`);
++    return Number(passed[1] ?? 1);
++  }
++  async countEntities(type: string, scope: EntityScope = {}, dimension: Dimension = "overworld"): Promise<number> {
++    const filters = ["type=" + resourceId(type)];
++    if (scope.tag) filters.push("tag=" + scope.tag);
++    if (scope.near) filters.push("distance=.." + scope.near.radius);
++    const prefix = scope.near ? "execute positioned " + scope.near.pos.join(" ") : "execute";
++    const test = prefix + " if entity @e[" + filters.join(",") + "]";
++    return this.matches(scope.near ? inDimension(dimension, test) : test);
++  }
++  async blockMatches(
++    pos: readonly [number, number, number],
++    block: string,
++    dimension: Dimension = "overworld",
++  ): Promise<boolean> {
++    return (
++      (await this.matches(inDimension(dimension, "execute if block " + pos.join(" ") + " " + resourceId(block)))) > 0
++    );
++  }
++  async playerOnline(name: string): Promise<boolean> {
++    return (await this.matches("execute if entity @a[name=" + name + "]")) > 0;
++  }
++  private async position(name: string): Promise<[number, number, number]> {
++    const out = await this.command("data get entity " + name + " Pos");
++    const xyz = out
++      .match(/\[([^\]]+)\]$/)?.[1]
++      ?.split(",")
++      .map((x) => Number(x.trim().replace(/[dD]$/, "")));
++    if (!xyz || xyz.length !== 3 || !xyz.every(Number.isFinite)) throw new Error("Invalid player position: " + out);
++    return [xyz[0]!, xyz[1]!, xyz[2]!];
++  }
++  async playerWithin(name: string, pos: readonly [number, number, number], radius: number): Promise<boolean> {
++    const [x, y, z] = await this.position(name);
++    return Math.hypot(x - pos[0], y - pos[1], z - pos[2]) <= radius;
++  }
++  async playerWithinHorizontalRadius(name: string, x: number, z: number, radius: number): Promise<boolean> {
++    const [px, , pz] = await this.position(name);
++    return Math.hypot(px - x, pz - z) <= radius;
++  }
++  async playerFarFromEntities(name: string, type: string, distance: number): Promise<boolean> {
++    return (
++      (await this.matches(
++        "execute at " + name + " if entity @e[type=" + resourceId(type) + ",distance=.." + distance + "]",
++      )) === 0
++    );
++  }
++  async playerHealth(name: string): Promise<number> {
++    const out = await this.command("data get entity " + name + " Health");
++    const m = out.match(/:\s*(\d+(?:\.\d+)?)[fF]?$/);
++    if (!m) throw new Error("Invalid player health: " + out);
++    return Number(m[1]);
++  }
++  async countPlayerItems(name: string, item: string): Promise<number> {
++    const out = await this.command("data get entity " + name + " Inventory");
++    return inventoryCount(out, resourceId(item));
++  }
++  // The pinned Pumpkin release accepts deathCount objectives but leaves them
++  // at zero after respawn. Each trial has a fresh player, so a death location
++  // is conclusive. The survive goal only distinguishes zero from nonzero.
++  private readonly dead = new Set<string>();
++  async preparePlayerMetrics(name: string): Promise<void> {
++    if (await this.playerDeaths(name)) throw new Error(name + " died during setup");
++  }
++  async playerDeaths(name: string): Promise<number> {
++    if (this.dead.has(name)) return 1;
++    // During a dimension change the player briefly belongs to neither level.
++    // An absent entity says nothing about survival. Re-read or fail closed.
++    const query = "data get entity " + name + " LastDeathLocation";
++    const deadline = Date.now() + 5_000;
++    let out = await this.command(query);
++    while (out === "No entity was found" && Date.now() < deadline) {
++      await delay(100);
++      out = await this.command(query);
++    }
++    if (out === "Found no elements matching LastDeathLocation") return 0;
++    if (!out.startsWith(name + " has the following entity data: {") || !out.includes("pos:")) {
++      throw new Error("Invalid death location: " + out);
++    }
++    this.dead.add(name);
++    return 1;
++  }
++
++  // Pumpkin recreates the player at full health during a dimension change.
++  // Provision vitals only once the new body is visible to console commands.
++  async enterDimension(name: string, dimension: Dimension, teleport: string): Promise<void> {
++    await this.executeChecked(teleport);
++    const deadline = Date.now() + 10_000;
++    do {
++      const current = await this.command("data get entity " + name + " Dimension");
++      if (current.endsWith('"' + resourceId(dimension) + '"')) return;
++      await delay(100);
++    } while (Date.now() < deadline);
++    throw new Error(name + " did not arrive in " + dimension);
++  }
++}
++
++// Split only at the outermost item boundary; nested components may also have ids.
++export function inventoryCount(output: string, target: string): number {
++  const list = output.match(/entity data:\s*\[([\s\S]*)\]$/)?.[1];
++  if (list === undefined) throw new Error("Invalid Pumpkin inventory: " + output);
++  let depth = 0,
++    text = "",
++    quote = "",
++    escaped = false,
++    total = 0;
++  for (const ch of list) {
++    if (quote) {
++      if (depth === 1) text += ch;
++      if (escaped) escaped = false;
++      else if (ch === "\\") escaped = true;
++      else if (ch === quote) quote = "";
++    } else if (ch === '"' || ch === "'") {
++      quote = ch;
++      if (depth === 1) text += ch;
++    } else if (ch === "{" || ch === "[") depth++;
++    else if (ch === "}" || ch === "]") {
++      if (--depth === 0) {
++        const id = text.match(/(?:^|,)\s*"?id"?\s*:\s*["']?([\w:./-]+)/)?.[1];
++        const count = text.match(/(?:^|,)\s*"?[Cc]ount"?\s*:\s*(\d+)/)?.[1];
++        if (!id || !count) throw new Error("Invalid Pumpkin item: " + text);
++        if (resourceId(id) === target) total += Number(count);
++        text = "";
++      }
++    } else if (depth === 1) text += ch;
++    else if (depth === 0 && !/[,\s]/.test(ch)) throw new Error("Invalid inventory list");
++  }
++  if (depth || quote) throw new Error("Incomplete inventory response");
++  return total;
++}
+diff --git a/src/server/pumpkin.ts b/src/server/pumpkin.ts
+new file mode 100644
+index 0000000..0fb3dd1
+--- /dev/null
++++ b/src/server/pumpkin.ts
+@@ -0,0 +1,154 @@
++import { createHash, randomUUID } from "node:crypto";
++import { copyFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
++import { join, resolve } from "node:path";
++import { mineLabsHome, writeTextFile, errorCode } from "../util/fs.js";
++import type { ServerConfig } from "./server.js";
++
++const release = "0.3.0+26.4-26.70";
++const plugin = "v0.1.0-beta.1";
++const checksums: Record<string, string> = {
++  "pumpkin-X64-Windows.exe": "ad006e79c42ce080fab60cf88704b7a740981d85ad6c57e56ba91a7e26d022d2",
++  "pumpkin-X64-Linux": "2faa9a85fe88d8d11769e2d9fd470ca16a649e9d96ca4efbc4be7f8ca9751739",
++  "pumpkin-ARM64-Windows.exe": "c9cda62736b3d4a3e99f0f7a048dde1f44c67ee0c2072fb344eca20442329172",
++  "pumpkin-ARM64-Linux": "efc452c70f00671ea88db0ebb44d357ed977217578fd5500c4ceb9b56d81f155",
++  "pumpkin-ARM64-macOS": "ba76f70e864276bd841d472d328af48af127dfbf22448253d1733726a3d40844",
++  "pumpkinvia.wasm": "262c125545298f33800cfd0840e315bfd11624f758541254cff0a9cc6f3df94b",
++};
++const prepared = new Map<string, Promise<string>>();
++
++async function install(
++  dir: string,
++  name: string,
++  repo: string,
++  tag: string,
++  log: (s: string) => void,
++): Promise<string> {
++  const file = join(dir, name);
++  const digest = checksums[name];
++  if (!digest) throw new Error(`Unsupported Pumpkin build ${name}. Use --backend vanilla.`);
++  function verify(bytes: Uint8Array): void {
++    if (createHash("sha256").update(bytes).digest("hex") !== digest) {
++      throw new Error(`Pumpkin checksum mismatch for ${file}. Check the cached file before retrying.`);
++    }
++  }
++  try {
++    verify(await readFile(file));
++    return file;
++  } catch (e) {
++    if (errorCode(e) !== "ENOENT") throw e;
++  }
++  await mkdir(dir, { recursive: true });
++  log(`Fetching ${repo} ${tag} (${name})`);
++  const response = await fetch(`https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${name}`, {
++    signal: AbortSignal.timeout(120_000),
++  });
++  if (!response.ok) throw new Error(`Cannot download ${name}: HTTP ${response.status}`);
++  const bytes = new Uint8Array(await response.arrayBuffer());
++  verify(bytes);
++  const tmp = file + "." + randomUUID();
++  try {
++    await writeFile(tmp, bytes, { flag: "wx", mode: 0o700 });
++    try {
++      await link(tmp, file);
++    } catch (e) {
++      if (errorCode(e) !== "EEXIST") throw e;
++      verify(await readFile(file));
++    }
++  } finally {
++    await rm(tmp, { force: true });
++  }
++  return file;
++}
++
++export async function pumpkinRuntime(log: (line: string) => void): Promise<{ executable: string; wasm: string }> {
++  const arch = process.arch.toUpperCase();
++  const os = { win32: "Windows.exe", linux: "Linux", darwin: "macOS" }[process.platform as string];
++  const dir = resolve(mineLabsHome(), "pumpkin", release, plugin);
++  function asset(name: string, repo: string, tag: string): Promise<string> {
++    const key = join(dir, name);
++    const active = prepared.get(key);
++    if (active) return active;
++    const request = install(dir, name, repo, tag, log).catch((e) => {
++      prepared.delete(key);
++      throw e;
++    });
++    prepared.set(key, request);
++    return request;
++  }
++  const executable = await asset(`pumpkin-${arch}-${os}`, "Pumpkin-MC/Pumpkin", release);
++  const wasm = await asset("pumpkinvia.wasm", "iuaiti/pumpkinvia", plugin);
++  return { executable, wasm };
++}
++
++export function pumpkinConfig(cfg: ServerConfig): string {
++  if (cfg.host !== "127.0.0.1")
++    throw new Error("Pumpkin requires loopback for offline translation. Use --backend vanilla for remote sessions.");
++  const packs = ["vanilla", "file/mine_labs_scenario"];
++  if (cfg.worldType === "flat") packs.push("file/mine_labs_flat");
++  return `initial_enabled_packs = ${JSON.stringify(packs)}
++${cfg.seed === undefined ? "" : "seed = " + JSON.stringify(String(cfg.seed))}
++default_gamemode = "Survival"
++spawn_protection = 0
++allow_flight = true
++allow_chat_reports = false
++[networking.java]
++enabled = true
++address = "127.0.0.1:${cfg.gamePort}"
++online_mode = false
++encryption = false
++view_distance = 8
++simulation_distance = 8
++max_players = ${cfg.maxPlayers ?? 10}
++[networking.bedrock]
++enabled = false
++[networking.lan_broadcast]
++enabled = false
++[networking.query]
++enabled = false
++[networking.management]
++enabled = false
++[telemetry]
++enabled = false
++[update_checker]
++enabled = false
++[player_data]
++save_player_data = false
++[plugins]
++loopback_only = true
++inherit_env = false
++`;
++}
++
++export async function configurePumpkin(root: string, cfg: ServerConfig, wasm: string): Promise<void> {
++  await writeTextFile(join(root, "pumpkin.toml"), pumpkinConfig(cfg));
++  await mkdir(join(root, "plugins"), { recursive: true });
++  await copyFile(wasm, join(root, "plugins", "pumpkinvia.wasm"));
++  if (cfg.worldType !== "flat") return;
++  const pack = join(cfg.worldDir, "datapacks", "mine_labs_flat");
++  await writeTextFile(
++    join(pack, "pack.mcmeta"),
++    JSON.stringify({
++      pack: {
++        pack_format: 61,
++        min_format: 61,
++        max_format: 200,
++        description: "Mine Labs classic flat",
++      },
++    }),
++  );
++  const settings = {
++    biome: "minecraft:plains",
++    lakes: false,
++    features: false,
++    structure_overrides: [],
++    layers: [
++      { block: "minecraft:bedrock", height: 1 },
++      { block: "minecraft:dirt", height: 2 },
++      { block: "minecraft:grass_block", height: 1 },
++    ],
++  };
++  await writeTextFile(
++    join(pack, "data", "minecraft", "dimension", "overworld.json"),
++    JSON.stringify({ type: "minecraft:overworld", generator: { type: "minecraft:flat", settings } }),
++  );
++}
+diff --git a/src/server/server.ts b/src/server/server.ts
+index 5f02562..99d94ae 100644
+--- a/src/server/server.ts
++++ b/src/server/server.ts
+@@ -1,22 +1,12 @@
+ /**
+- * Own one real Minecraft server: fetch it, configure it, start it, stop it.
+- *
+- * Mine Labs tests against genuine vanilla Minecraft rather than a simulation,
+- * because the whole value of the harness is that a client which passes here
+- * would pass against the real game. That decision makes this module
+- * responsible for a lot of unglamorous reality: downloading the right server
+- * jar from Mojang and caching it per version, generating `server.properties`
+- * and `eula.txt`, seeding `ops.json` so named humans can join, leasing a free
+- * game/RCON port pair, and waiting for a server that takes tens of seconds to
+- * boot.
+- *
+- * Shutdown gets disproportionate attention on purpose. A Minecraft server that
+- * refuses to stop holds its world files and its ports, which would break the
+- * *next* trial rather than this one, so `stop()` escalates from a polite RCON
+- * `stop` through SIGKILL and gives up its handles rather than ever blocking
+- * forever.
++ * Own one isolated server, its port lease and its command channel.
++ * Pumpkin uses the child process console. Vanilla uses RCON. Both must
++ * release their world and ports even when startup or shutdown fails.
+  */
+ 
++import { serverBackend, type Backend } from "./backend.js";
++import { configurePumpkin, pumpkinRuntime } from "./pumpkin.js";
++import { PumpkinConsole } from "./pumpkin-console.js";
+ import { spawn } from "node:child_process";
+ import type { ChildProcess } from "node:child_process";
+ import { link, mkdir, rm, writeFile } from "node:fs/promises";
+@@ -112,7 +102,8 @@ export function playerSlots(players: number, operators: number): number {
+ }
+ 
+ export class MinecraftServer {
+-  rcon?: Rcon;
++  rcon?: Omit<Rcon, "connect">;
++  get backend(): Backend { return this.wasm ? "pumpkin" : "vanilla"; }
+   private proc?: ChildProcess;
+   private spawnFailure?: Error;
+   /** Set when the JVM refused the jar as too new for it; replaces the bare exit code. */
+@@ -120,9 +111,10 @@ export class MinecraftServer {
+ 
+   constructor(
+     private cfg: ServerConfig,
+-    private jar: string,
++    private executable: string,
+     private log: (s: string) => void,
+     private ports: PortPairLease,
++    private wasm?: string,
+   ) {}
+ 
+   get worldDir(): string {
+@@ -147,6 +139,7 @@ export class MinecraftServer {
+   }
+ 
+   static async create(opts: {
++    backend?: Backend;
+     version: string;
+     root: string;
+     log: (s: string) => void;
+@@ -165,7 +158,8 @@ export class MinecraftServer {
+     const operators = [...defaultOperatorProfiles(), ...(opts.spectatorNames ?? []).map((name): OperatorProfile => ({
+       name, uuid: offlinePlayerUuid(name), level: 2, bypassesPlayerLimit: true,
+     }))];
+-    await linkServerRuntime(opts.root, opts.version);
++    const backend = serverBackend(opts.backend);
++    if (backend === "vanilla") await linkServerRuntime(opts.root, opts.version);
+     const host = opts.host ?? "127.0.0.1";
+     const ports = await reserveFreePortPair(opts.preferPort ?? 25565, host);
+     const cfg: ServerConfig = {
+@@ -182,6 +176,10 @@ export class MinecraftServer {
+       operators,
+     };
+     try {
++      if (backend === "pumpkin") {
++        const runtime = await pumpkinRuntime(opts.log);
++        return new MinecraftServer(cfg, runtime.executable, opts.log, ports, runtime.wasm);
++      }
+       const jar = await ensureServerJar(opts.version, opts.log);
+       return new MinecraftServer(cfg, jar, opts.log, ports);
+     } catch (error) {
+@@ -241,10 +239,32 @@ export class MinecraftServer {
+     signal?.throwIfAborted();
+     const root = join(this.cfg.worldDir, "..");
+     await mkdir(root, { recursive: true });
++    if (this.wasm) {
++      await configurePumpkin(root, this.cfg, this.wasm);
++      this.log(`starting Pumpkin 26.4 + PumpkinVia on ${this.host}:${this.gamePort}`);
++      const proc = spawn(this.executable, [], {
++        cwd: root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
++        env: { ...process.env, RAYON_NUM_THREADS: "2", TOKIO_WORKER_THREADS: "2" },
++      });
++      this.proc = proc;
++      registerManagedChild(proc);
++      const channel = new PumpkinConsole(proc.stdin, proc.stdout, this.log);
++      this.rcon = channel;
++      proc.stderr.on("data", data => this.log("[pumpkin] " + String(data).trimEnd()));
++      proc.once("error", error => channel.fail(error));
++      const cancel = () => channel.fail(new Error("Pumpkin start cancelled"));
++      signal?.addEventListener("abort", cancel, { once: true });
++      try {
++        signal?.throwIfAborted();
++        await channel.command("list");
++        this.log("server ready");
++      } finally { signal?.removeEventListener("abort", cancel); }
++      return;
++    }
+     await this.writeConfig();
+     const java = javaExecutable();
+     this.log(`starting ${this.cfg.version} server on ${this.cfg.host}:${this.cfg.gamePort} (rcon :${this.cfg.rconPort})`);
+-    this.proc = spawn(java, ["-Xms512M", "-Xmx2G", "-jar", this.jar, "nogui"], {
++    this.proc = spawn(java, ["-Xms512M", "-Xmx2G", "-jar", this.executable, "nogui"], {
+       cwd: root,
+       stdio: ["ignore", "pipe", "pipe"],
+       windowsHide: true,
+diff --git a/src/session/run.ts b/src/session/run.ts
+index cbd0147..8cda1d0 100644
+--- a/src/session/run.ts
++++ b/src/session/run.ts
+@@ -1,3 +1,4 @@
++import { serverBackend, type Backend } from "../server/backend.js";
+ /**
+  * Run a session: cycle a catalog of scenarios through one or more workers
+  * until the requested bound, a stop, or an abort.
+@@ -42,6 +43,7 @@ export interface ScenarioSummary {
+ }
+ 
+ export interface SessionOptions {
++  backend?: Backend;
+   scenarios: SessionScenario[];
+   rootDir: string;
+   /** Read at each world's creation, so a remote spectator's name can arrive after the session starts. */
+@@ -108,6 +110,7 @@ export interface SessionSummary {
+ 
+ /** Cycle scenarios until the requested bound or abort signal is reached. */
+ export async function runSession(options: SessionOptions): Promise<SessionSummary> {
++  options = { ...options, backend: serverBackend(options.backend) };
+   if (options.scenarios.length === 0) throw new Error("session requires at least one scenario");
+   if (options.scenarios.some(({ scenario }) => scenario.verification && !Array.isArray(scenario.players[0]?.pos))) {
+     throw new Error("Expand verification locations with loadRunCatalog before running a session");
+diff --git a/src/session/verification.ts b/src/session/verification.ts
+index 7852ea7..92f390f 100644
+--- a/src/session/verification.ts
++++ b/src/session/verification.ts
+@@ -1,3 +1,4 @@
++import { serverBackend, type Backend } from "../server/backend.js";
+ /** Natural-world verification: compatible, separated attempts share a fresh world. */
+ import { mkdir, writeFile } from "node:fs/promises";
+ import { dirname, join } from "node:path";
+@@ -15,6 +16,7 @@ type VerificationAttempt = Scenario & {
+ };
+ 
+ export interface VerificationOptions {
++  backend?: Backend;
+   scenarios: Scenario[];
+   /** A new invocation directory; existing evidence is never overwritten. */
+   rootDir: string;
+@@ -129,7 +131,8 @@ export async function runVerification(options: VerificationOptions): Promise<Ver
+     await writeFile(join(runDir, "scenario.json"), JSON.stringify(scenario, null, 2));
+     const result = await withRunLog(runDir, (message) => options.log(`[${scenario.name}/${id}] ${message}`), (log) => server
+       ? runVerificationTrial({ scenario, runDir, server, log, signal: options.signal })
+-      : runScenario({ scenario, runDir, log, signal: options.signal, preferPort: options.preferPort }));
++      : runScenario({ backend: options.backend, scenario, runDir, log, signal: options.signal, preferPort: options.preferPort }));
++    result.backend = serverBackend(options.backend);
+     await writeRunResult(runDir, result);
+     if (!server) await compactIsolatedRun(runDir);
+     summary.results.push(result);
+@@ -157,7 +160,7 @@ export async function runVerification(options: VerificationOptions): Promise<Ver
+         const first = batch[0]!;
+         const serverDir = join(options.rootDir, "servers", String(++summary.servers));
+         const server = await MinecraftServer.create({
+-          version: first.minecraft.version, root: serverDir, log: options.log,
++          backend: options.backend, version: first.minecraft.version, root: serverDir, log: options.log,
+           worldType: "default", seed: first.world.seed, preferPort: options.preferPort,
+           structures: first.world.structures,
+           maxPlayers: batch.length + 1,
+diff --git a/src/session/worker.ts b/src/session/worker.ts
+index f880228..954405a 100644
+--- a/src/session/worker.ts
++++ b/src/session/worker.ts
+@@ -1,8 +1,9 @@
++import { writeDatapack } from "../scenario/compile.js";
+ /** One worker owns one world; reports outlive replacement and never own that world. */
+ import { join } from "node:path";
+ import { randomUUID } from "node:crypto";
+ import { MinecraftServer, prepareWorldDir } from "../server/server.js";
+-import { runScenarioTrial, type RunResult, type ScenarioTrialOptions } from "../trial/run.js";
++import { runScenarioTrial, withoutTickWork, type RunResult, type ScenarioTrialOptions } from "../trial/run.js";
+ import { describeGoal } from "../trial/goals.js";
+ import { compactIsolatedRun, writeRunResult } from "../report/artifacts.js";
+ import { withRunLog } from "../report/run-log.js";
+@@ -41,7 +42,7 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+    * error, only a reason to replace the server.
+    */
+   const acquireWorld = async (scenario: Scenario, reusable: boolean, log: (message: string) => void,
+-    prepare: (message: string) => void, signal?: AbortSignal): Promise<HeldWorld> => {
++    prepare: (message: string) => void, signal?: AbortSignal, standby = false): Promise<HeldWorld> => {
+     const key = worldCompatibilityKey(scenario);
+     signal?.throwIfAborted();
+     // A server sized for an earlier, smaller scenario would turn this one's
+@@ -61,13 +62,14 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+     if (!held) {
+       prepare(`Preparing ${scenario.name}: ${scenario.world.type} world`);
+       const server = await MinecraftServer.create({
+-        version: scenario.minecraft.version, root, log: message => currentLog(message),
++        backend: options.backend, version: scenario.minecraft.version, root, log: message => currentLog(message),
+         host: options.host, preferPort: options.preferPort, worldType: scenario.world.type,
+         seed: scenario.world.seed, structures: scenario.world.structures,
+         players: scenario.players.length, spectatorNames: username ? [username] : [],
+       });
+       held = { server, key, id: `worker-${workerIndex + 1}-world-${randomUUID()}` };
+       await prepareWorldDir(server.worldDir);
++      if (server.backend === "pumpkin") await writeDatapack(standby ? withoutTickWork(scenario) : scenario, server.worldDir);
+       await server.start(signal);
+     }
+     return held;
+@@ -75,7 +77,7 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+   const execute = async ({ scenario }: SessionScenario, context: TrialContext, signal?: AbortSignal,
+     preparation?: Pick<ScenarioTrialOptions, "onWorldPrepared" | "holdPreparedWorld">): Promise<RunResult> => {
+     const startedAt = Date.now();
+-    const reusable = !options.isolated && canResetScenario(scenario);
++    const reusable = options.backend === "vanilla" && !options.isolated && canResetScenario(scenario);
+     return withRunLog(context.runDir, options.log, async log => {
+       currentLog = log;
+       try {
+@@ -85,7 +87,7 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+         };
+         let result: RunResult;
+         try {
+-          const current = await acquireWorld(scenario, reusable, log, prepare, signal);
++          const current = await acquireWorld(scenario, reusable, log, prepare, signal, preparation?.holdPreparedWorld);
+           result = await runScenarioTrial({
+             scenario, server: current.server, runDir: context.runDir, log,
+             waitForSpectator: Boolean(username), signal, startedAt, reuseServer: reusable,
+@@ -111,6 +113,7 @@ export function createSessionWorker(options: SessionOptions, workerIndex: number
+             elapsedMs: Date.now() - startedAt, goal: { state: "pending", detail },
+             goalText: describeGoal(scenario.goal), error: detail };
+         }
++        result.backend = options.backend;
+         result.scenario = context.scenario;
+         await writeRunResult(context.runDir, result);
+         return result;
+diff --git a/src/trial/run.ts b/src/trial/run.ts
+index e3014c9..792d77d 100644
+--- a/src/trial/run.ts
++++ b/src/trial/run.ts
+@@ -1,3 +1,4 @@
++import { serverBackend, type Backend } from "../server/backend.js";
+ /**
+  * Run one scenario as a measured trial and decide what happened.
+  *
+@@ -46,6 +47,7 @@ import { launchScenarioClient, type ScenarioClientProcess } from "../client/proc
+ import type { ClientCompletion } from "../client/protocol.js";
+ 
+ export interface RunResult {
++  backend?: Backend;
+   /** Reproducible input and execution class, also retained for shared-world trials. */
+   verification?: { seed: number | string; players: Scenario["players"]; radius: number };
+   scenario: string;
+@@ -75,6 +77,7 @@ export interface RunResult {
+ }
+ 
+ export interface RunOptions {
++  backend?: Backend;
+   onGoalProgress?: (goal: GoalResult) => void;
+   scenario: Scenario;
+   runDir: string;
+@@ -151,7 +154,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+   const startedAt = Date.now();
+   try {
+     const server = await MinecraftServer.create({
+-      version: opts.scenario.minecraft.version,
++      backend: opts.backend, version: opts.scenario.minecraft.version,
+       root: opts.runDir,
+       log: opts.log,
+       preferPort: opts.preferPort,
+@@ -165,7 +168,8 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+     // server that never started — into a reported result rather than a throw.
+     try {
+       await prepareWorldDir(server.worldDir);
+-      await server.start();
++      if (server.backend === "pumpkin") await writeDatapack(opts.scenario, server.worldDir);
++      await server.start(opts.signal);
+       return await runScenarioTrial({
+         runDir: opts.runDir,
+         scenario: opts.scenario,
+@@ -180,6 +184,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+     }
+   } catch (error) {
+     const result = emptyResult(opts.scenario, startedAt);
++    result.backend = serverBackend(opts.backend);
+     result.outcome = "error";
+     result.error = error instanceof Error ? error.message : String(error);
+     result.elapsedMs = Date.now() - startedAt;
+@@ -194,6 +199,7 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+   const startedAt = opts.startedAt ?? Date.now();
+   const result = emptyResult(scenario, startedAt);
+   result.gamePort = server.gamePort;
++  result.backend = server.backend;
+   const clients = createTrialClientState();
+   let clientsPrepared = false;
+   // Armed before the world is arranged, so a human who is already connected —
+@@ -224,7 +230,14 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+     );
+     try {
+       await waitForClientPhase(Promise.resolve(opts.onWorldPrepared?.()), opts.signal, "trial cancelled while world was prepared");
++      // A fed player can heal while the other clients are still joining.
++      // Pumpkin trials own a fresh world so this cannot affect another trial.
++      const deferHealing = server.backend === "pumpkin" &&
++        scenario.world.gamerules.naturalRegeneration !== false &&
++        scenario.players.some(player => player.health !== undefined && player.health < 20);
++      if (deferHealing) await server.rcon!.executeChecked("gamerule naturalRegeneration false");
+       await connectScenarioClients({ ...opts, clients });
++      if (deferHealing) await server.rcon!.executeChecked("gamerule naturalRegeneration true");
+     } finally {
+       await releaseArena();
+     }
+@@ -366,14 +379,16 @@ async function connectScenarioClients(
+   }
+ 
+   for (const client of clients.processes.values()) client.arranged();
+-  for (const [name, client] of clients.processes) {
++  // All timers are armed together. Observe every rejection immediately, even
++  // if another player fails first and the trial starts tearing down.
++  await Promise.all(Array.from(clients.processes, async ([name, client]) => {
+     await waitForClientPhase(
+       client.prepared,
+       opts.signal,
+       `trial cancelled before client '${name}' observed its arrangement`,
+     );
+     log(`client '${name}' prepared`);
+-  }
++  }));
+ }
+ 
+ function recordClientCompletion(
+@@ -563,8 +578,11 @@ async function arrangeScenario(
+   // before this trial's schedule is loaded. Unchecked: a fresh world has none.
+   if (scenario.schedule.length > 0) await rcon.command(DISARM_SCHEDULE);
+   // A standby's tick commands must not run during setup or the selection wait.
+-  await writeDatapack(holdPreparedWorld ? withoutTickWork(scenario) : scenario, server.worldDir);
+-  await rcon.command("reload");
++  // Pumpkin loads its enabled packs during world creation.
++  if (server.backend !== "pumpkin") {
++    await writeDatapack(holdPreparedWorld ? withoutTickWork(scenario) : scenario, server.worldDir);
++    await rcon.command("reload");
++  }
+   const { setup, region } = compileScenario(scenario);
+   const regions = region ? [region] : [];
+   const pinned = await pinRegions(rcon, regions, log);
+@@ -587,7 +605,7 @@ async function arrangeScenario(
+ }
+ 
+ /** The scenario with nothing for its datapack to do: no tick commands, no schedule. */
+-function withoutTickWork(scenario: Scenario): Scenario {
++export function withoutTickWork(scenario: Scenario): Scenario {
+   return { ...scenario, tick: [], schedule: [] };
+ }
+ 
+diff --git a/src/ui/open.ts b/src/ui/open.ts
+index ac7897c..3bf9413 100644
+--- a/src/ui/open.ts
++++ b/src/ui/open.ts
+@@ -1,3 +1,4 @@
++import { serverBackend, type Backend } from "../server/backend.js";
+ import { resolve } from "node:path";
+ import { mkdir } from "node:fs/promises";
+ import { describeTagFilter, loadRunCatalog, type TagFilter } from "../scenario/catalog.js";
+@@ -18,6 +19,7 @@ import { collectSpectatorSetup, spectatorSetupKey } from "./spectator-mods.js";
+  * phone launcher, to connect with the Mine Labs mod.
+  */
+ export async function openLab(options: {
++  backend?: Backend;
+   paths: string[]; rootDir: string; uiPort?: number; preferPort?: number;
+   jobs?: number; isolated?: boolean; repeat?: number; keepRuns?: number;
+   tailscale?: boolean;
+@@ -25,6 +27,9 @@ export async function openLab(options: {
+   tagFilter?: TagFilter;
+   signal?: AbortSignal; log: (message: string) => void;
+ }): Promise<void> {
++  if (options.tailscale && serverBackend(options.backend) === "pumpkin") {
++    throw new Error("Pumpkin is loopback only. Use --backend vanilla with --tailscale.");
++  }
+   const catalog = await loadRunCatalog(options.paths, SPECTATOR_USERNAME, options.tagFilter);
+   if (options.tagFilter?.tags?.length || options.tagFilter?.skipTags?.length) {
+     options.log(`${describeTagFilter(options.tagFilter)}: ${catalog.scenarios.length} scenarios selected, ${catalog.filtered} filtered out`);
+@@ -97,7 +102,7 @@ export async function openLab(options: {
+       void client.closed.catch((error: unknown) => { clientFailure = error; }).finally(stop);
+     }
+     await runSession({
+-      scenarios: catalog.scenarios, rootDir, spectator, host,
++      backend: options.backend, scenarios: catalog.scenarios, rootDir, spectator, host,
+       jobs: options.jobs, maxJobs, isolated: options.isolated, keepRuns: options.keepRuns,
+       controller, observer: ui, log: options.log, preferPort: options.preferPort, delayMs: 0,
+     });
