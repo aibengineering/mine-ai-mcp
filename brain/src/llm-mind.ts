@@ -13,9 +13,9 @@ import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./ac
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, MessageTypeHold, SendBack } from "./chat-reply-checks.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, SendBack } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, conversationGoingOn, describeConversation, knownByEarlierExplore, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
+import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./preference-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
@@ -145,10 +145,7 @@ export class LlmMind implements Mind {
     if (!open && (namesSomeoneElse(input) || conversationGoingOn(input) !== null || othersChatting(input).length > 0)) return { ...leftAlone(), asked: false };
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
-    // Its first reading, when that left her out: a repaired reply keeps it (live 2026-10-04: "nice work today, thanks
-    // Vex", read as spoken to Vex, was sent back for answering it, and came back as spoken to the speaker, which let
-    // it through).
-    let firstReading: readonly string[] | null = null;
+    const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
     let capSentBack = false;
     const typeHold = new MessageTypeHold();
     const called = calledOthers(input);
@@ -176,12 +173,11 @@ export class LlmMind implements Mind {
       // The model's own reading, held to both ways: a line it says is for others only is never taken on or answered
       // (live 2026-10-03: lines to "Opus" were taken as orders by both characters), and a line for her is never
       // dropped (she may still answer it with silence).
-      // Sent back once already: held to its first reading, the line is not hers and is left alone.
-      if (firstReading !== null && reply.route !== "ignore") return { to: firstReading, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
-      if (reply.route !== "ignore" && !speaksTo(to, input.persona.username)) {
-        firstReading ??= to;
-        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which is not you: "route" must be "ignore"`);
-      }
+      // A complaint read as someone else's stays one when the reply comes back as spoken to her.
+      const speaksToHer = speaksTo(to, input.persona.username);
+      if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
+      const notHers = listenerHold.check(reply.route, to, speaksToHer);
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {

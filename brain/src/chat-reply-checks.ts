@@ -16,7 +16,7 @@ export function typeSendBack(route: Route, type: MessageType | undefined): strin
 }
 
 /**
- * The type of a reply sent back for not being a request, held for the rest of the line as `firstReading` holds
+ * The type of a reply sent back for not being a request, held for the rest of the line as {@link ListenerHold} holds
  * `spoken_to`: retyped "request" after being told why, it is the live failure's shape and takes no order (C3).
  */
 export class MessageTypeHold {
@@ -33,6 +33,38 @@ export class MessageTypeHold {
     if (notARequest === null) return;
     this.held = type ?? null;
     throw new SendBack(notARequest);
+  }
+
+  /** Holds that type without throwing: the reply goes back for another reason, and {@link check} never saw it. */
+  note(route: Route, type: MessageType | undefined): void {
+    if ((route === "act" || route === "later") && typeSendBack(route, type) !== null) this.held = type ?? null;
+  }
+}
+
+/**
+ * The first reading of a reply that answered a line it read as spoken to others only: sent back once, then held. A
+ * corrected reply is dropped all the same (live 2026-10-04: "nice work today, thanks Vex", read as spoken to Vex, came
+ * back as spoken to the speaker, which let it through), unless the line may well be hers and the reply now names her
+ * (live 2026-12-19: "Ayla, give Steve 1 bread", read as spoken to Steve, came back right and was dropped).
+ */
+export class ListenerHold {
+  private first: readonly string[] | null = null;
+
+  /** `callsHer` and `mayBeHers`: what the line's names and punctuation say (`chat-addressing.ts`). */
+  constructor(private readonly self: string, private readonly line: { readonly callsHer: boolean; readonly mayBeHers: boolean }) {}
+
+  /** The held reading when this reply may not be answered, null when it may; throws {@link SendBack} the first time. */
+  check(route: Route, to: readonly string[], speaksToHer: boolean): readonly string[] | null {
+    if (route === "ignore") return null;
+    if (this.first !== null) {
+      const namesHer = to.some((name) => name.toLowerCase() === this.self.toLowerCase());
+      return this.line.mayBeHers && namesHer ? null : this.first;
+    }
+    if (speaksToHer) return null;
+    this.first = to;
+    throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, ${this.line.callsHer
+      ? "but the message calls you by name: it speaks to you, about whoever else it names"
+      : `which is not you: "route" must be "ignore"`}`);
   }
 }
 

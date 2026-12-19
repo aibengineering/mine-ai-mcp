@@ -107,6 +107,40 @@ export function calledOthers(input: ChatInput): string[] {
   return herself || !(message.addressed || namesWord(message.message, persona.username)) ? [] : called;
 }
 
+/**
+ * Whether the message calls her outright (ADR-017 point 7): her name, opening the message or a sentence, followed by
+ * optional spaces and `,` or `:`, or `@name` anywhere. Stricter than {@link calledNames}: "go help Ayla, Steve" does not.
+ */
+export function callsHer({ message: { message: text }, persona: { username: self } }: ChatInput): boolean {
+  for (let at = 0; at < text.length; at += 1) {
+    if (!nameAt(text, at, self)) continue;
+    if (text[at - 1] === "@") return true;
+    const opens = /(?:^|[.!?\n])\s*$/u.test(text.slice(0, at));
+    if (opens && /^\s*[,:]/u.test(text.slice(at + self.length))) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the message may well be hers though a first reading left her out: it calls her ({@link callsHer}), opens with her
+ * name ("ayla give Steve bread", not "Ayla's house ..."), calls her before it names anyone else ("hey Ayla, ...", not "tell
+ * Steve to ask Ayla, she ..."), or is a whisper.
+ */
+export function mayBeHers(input: ChatInput): boolean {
+  const { message, persona: { username: self } } = input;
+  if (message.channel === "whisper" || callsHer(input)) return true;
+  const text = message.message.trimStart();
+  const names = knownNamesOf(input);
+  for (let at = 0; at < text.length; at += 1) {
+    if (!names.some((name) => nameAt(text, at, name))) continue;
+    // The first name in the line decides.
+    if (!nameAt(text, at, self)) return false;
+    const after = text.slice(at + self.length);
+    return at === 0 ? !/^['’]/u.test(after) : /^\s*[,:]/u.test(after);
+  }
+  return false;
+}
+
 /** The names the chat tier knows: hers, players online, speakers and `to` names in the history, and the configured ones. */
 function knownNamesOf(input: ChatInput): string[] {
   const unnamed = ["everyone", "unclear", "you"];
