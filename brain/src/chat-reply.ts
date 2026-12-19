@@ -1,7 +1,7 @@
 // The chat tier's reply: its JSON schema, who it speaks to, the decision a checked reply stands for, and the prompt's "type" bullet.
 import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
-import { namesSomeoneElse } from "./chat-addressing.ts";
+import { othersNamed } from "./chat-addressing.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
 
 export const chatReplySchema = z.object({
@@ -90,7 +90,8 @@ export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly 
 /**
  * A request with where it happens written by the code, not the model: where the speaker stands (or that she cannot see
  * them), or where she stands. Any other place is the request's own words. An order that names another player ("give Steve 2
- * oak_log") is told where "here" is instead: "where Tom stands" sent the gift to Tom (live 2026-12-19, 2 of 6).
+ * oak_log") is told where "here" is instead: "where Tom stands" sent the gift to Tom (live 2026-12-19, 2 of 6); without "not
+ * where Steve is", a wall asked for "here" went to Steve.
  */
 function withPlace(request: string, place: Place | undefined, input: ChatInput): string {
   const { x, y, z } = input.snapshot.position;
@@ -100,7 +101,9 @@ function withPlace(request: string, place: Place | undefined, input: ChatInput):
   const at = speaker?.position;
   if (at === undefined || at === null) return `${request} (where ${input.message.username} is; you cannot see them from here)`;
   const spot = `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}`;
-  return namesSomeoneElse(input, request) ? `${request} (${input.message.username} said this at ${spot}: "here" is there)` : `${request} (at ${spot}, where ${input.message.username} stands)`;
+  const others = othersNamed(input, request);
+  if (others.length === 0) return `${request} (at ${spot}, where ${input.message.username} stands)`;
+  return `${request} (${input.message.username} said this at ${spot}: "here" is there, not where ${others.join(" or ")} is)`;
 }
 
 /** The chat prompt's "type" bullet: the four kinds of message, so only a request is taken on (spec 2026-11-18-complaint-not-order A). */

@@ -90,16 +90,18 @@ async function requestOf(input: ChatInput, request: string, place = "speaker"): 
   return (await mind.chat(input, signal)).request;
 }
 
-const SAID_HERE = `(Tom said this at 103 64 -40: "here" is there)`;
+const saidHere = (others: string): string => `(Tom said this at 103 64 -40: "here" is there, not where ${others} is)`;
 const STANDS_HERE = "(at 103 64 -40, where Tom stands)";
 
-// Live 2026-12-19: "give Steve 2 oak_log (at 43 71 5, where Tom stands)" went to Tom, 2 of 6 gifts.
+// Live 2026-12-19: "give Steve 2 oak_log (at 43 71 5, where Tom stands)" went to Tom, 2 of 6 gifts; a note that does not
+// say whose place "here" is not sent "build Steve a wall here" to Steve.
 test("an order that names another player says where \"here\" is, not where the asker stands", async () => {
   for (const request of ["give Steve 1 bread", "give steve 1 bread", "bring Steve to Tom"]) {
-    assert.equal(await requestOf(heard("Ayla, do it"), request), `${request} ${SAID_HERE}`);
+    assert.equal(await requestOf(heard("Ayla, do it"), request), `${request} ${saidHere("Steve")}`);
   }
   const remembered = { ...heard("Ayla, do it"), history: [{ speaker: "Bob", text: "bye" }] };
-  assert.equal(await requestOf(remembered, "give Bob 1 bread"), `give Bob 1 bread ${SAID_HERE}`, "a player known from the chat only");
+  assert.equal(await requestOf(remembered, "give Bob 1 bread"), `give Bob 1 bread ${saidHere("Bob")}`, "a player known from the chat only");
+  assert.match(await requestOf(remembered, "give Steve and Bob 1 bread"), /: "here" is there, not where (?:Steve or Bob|Bob or Steve) is\)$/u, "two other players");
 });
 
 test("an order that names no other player keeps the place note, whatever the message named", async () => {

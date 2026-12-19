@@ -204,10 +204,15 @@ export function describeConversation(input: ChatInput, now = Date.now()): string
   return facts.length === 0 ? "" : `About this message:\n${facts.map((fact) => `- ${fact}`).join("\n")}`;
 }
 
-/** Whether the message, or `text` in its place, names as a word a known name other than hers and the speaker's (see {@link knownNamesOf}). */
-export function namesSomeoneElse(input: ChatInput, text = input.message.message): boolean {
+/** The known names other than hers and the speaker's that `text` holds as words (see {@link knownNamesOf}). */
+export function othersNamed(input: ChatInput, text: string): string[] {
   const [speaker, self] = [input.message.username.toLowerCase(), input.persona.username.toLowerCase()];
-  return knownNamesOf(input).some((name) => ![speaker, self].includes(name.toLowerCase()) && namesWord(text, name));
+  return knownNamesOf(input).filter((name) => ![speaker, self].includes(name.toLowerCase()) && namesWord(text, name));
+}
+
+/** Whether the message names someone other than her and its speaker (see {@link othersNamed}). */
+export function namesSomeoneElse(input: ChatInput): boolean {
+  return othersNamed(input, input.message.message).length > 0;
 }
 
 /**
