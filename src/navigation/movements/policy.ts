@@ -100,7 +100,7 @@ export interface MovementPolicy {
   decidePlace(x: number, y: number, z: number, world: WorldView): PolicyDecision;
 }
 
-const DEFAULT_TICKS: Readonly<Record<MovementKind, number>> = Object.freeze({
+export const DEFAULT_TICKS: Readonly<Record<MovementKind, number>> = Object.freeze({
   walk: 5,
   sprint: 4,
   step_up: 8,

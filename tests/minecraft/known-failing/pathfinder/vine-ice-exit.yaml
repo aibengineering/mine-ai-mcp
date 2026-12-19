@@ -1,0 +1,35 @@
+template: ../../templates/flat-single-action-no-regen.yaml
+tags: [known-failing, regression, vine-course]
+description: >-
+  On ice the first approach overshoots the stop by a cell.
+  Exit onto a short ice shelf above lava. Coast to a stop on the ice, then walk back to the near end.
+reset:
+  - "fill -8 -60 -6 8 -35 6 air"
+geometry:
+  - fill: { block: stone, from: [-5, -41, -1], to: [0, -41, 1] }
+  - setblock: { block: nether_wart_block, at: [1, -37, 0] }
+  - fill: { block: weeping_vines_plant, from: [1, -47, 0], to: [1, -38, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [1, -48, 0] }
+  - fill: { block: stone, from: [-8, -60, -6], to: [8, -60, 6] }
+  - fill: { block: lava, from: [-7, -59, -5], to: [7, -59, 5] }
+  - fill: { block: ice, from: [2, -45, -1], to: [4, -45, 1] }
+players:
+  - { name: Actor, pos: [0.5, -40, 0.5] }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pathfinder-course.ts]
+params:
+  legs:
+    - { target: [3, -44, 0], range: 0, settleTicks: 20, label: "Reach the lower shelf" }
+    - { target: [2, -44, 0], range: 0, settleTicks: 20, label: "Stop at the near edge" }
+goal:
+  kind: all
+  timeout: 50
+  goals:
+    - { kind: blockAt, pos: [1, -48, 0], block: weeping_vines }
+    - { kind: blockAt, pos: [2, -45, 0], block: ice }
+    - { kind: reach, who: Actor, pos: [2.5, -44, 0.5], radius: 0.75 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: completion, who: Actor }

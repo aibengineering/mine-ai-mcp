@@ -1,0 +1,42 @@
+template: ../../templates/flat-single-action-no-regen.yaml
+tags: [regression, vine-safety]
+description: >-
+  Inspect the downward exit offered at each of three weeping vine tips.
+  One air cell separates the tip from lava, a magma block or stone.
+  The observer stays on the platform. Only the stone exit is safe.
+reset:
+  - "fill -6 -55 -6 9 -38 6 air"
+geometry:
+  - fill: { block: stone, from: [-2, -45, 2], to: [8, -45, 4] }
+  - fill: { block: nether_wart_block, from: [0, -41, 0], to: [6, -41, 0] }
+  - fill: { block: weeping_vines_plant, from: [0, -43, 0], to: [0, -42, 0] }
+  - fill: { block: weeping_vines_plant, from: [3, -43, 0], to: [3, -42, 0] }
+  - fill: { block: weeping_vines_plant, from: [6, -43, 0], to: [6, -42, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [0, -44, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [3, -44, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [6, -44, 0] }
+  - fill: { block: stone, from: [-1, -47, -1], to: [1, -46, 1] }
+  - setblock: { block: lava, at: [0, -46, 0] }
+  - setblock: { block: magma_block, at: [3, -46, 0] }
+  - setblock: { block: stone, at: [6, -46, 0] }
+players:
+  - name: Actor
+    pos: [3.5, -44, 3.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [vine-tip-client.ts]
+params:
+  tips:
+    - { x: 0, floor: lava, allow: false }
+    - { x: 3, floor: magma_block, allow: false }
+    - { x: 6, floor: stone, allow: true }
+goal:
+  kind: all
+  timeout: 30
+  goals:
+    - { kind: blockAt, pos: [0, -46, 0], block: lava }
+    - { kind: blockAt, pos: [3, -46, 0], block: magma_block }
+    - { kind: blockAt, pos: [6, -46, 0], block: stone }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion, who: Actor }
