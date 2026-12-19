@@ -7,6 +7,7 @@ import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import { madeSoFar } from "./made-so-far.ts";
+import { askOrderCheck, orderCheckDue } from "./order-end.ts";
 import type { WorkCall } from "./work-call.ts";
 import { stageWorkValidation, type Work } from "./work.ts";
 
@@ -35,7 +36,9 @@ export interface DecideStepHost {
 /**
  * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
  * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping, a night or bedtime
- * question is open (no call made), or one stopped the call (nothing counted).
+ * question is open (no call made), or one stopped the call (nothing counted). After an order's finished step the turn holds
+ * the order check (`order-end.ts`) instead of the work call: its "finished" is a `done` decision, its "goes on" is null and
+ * the loop turns to the work call on a fresh status (plan 2026-12-10-order-completion-a8 T37).
  */
 export async function decideStep(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<WorkDecision | null> {
   const { persona, mind, log } = host.options;
@@ -44,9 +47,14 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
   const validation = stageWorkValidation(work);
   const call = host.beginCall();
   try {
+    const signal = AbortSignal.any([host.runSignal(), call.signal]);
+    // After an order's finished step the check asks first: a turn holds the check or the work call, never both. "Goes on"
+    // turns the loop, and the work call then decides on a fresh status (`agent.ts` `advance`); a night question or a stop
+    // ends the check as it ends a work call (the catch below), and `advance` ends the order on its `done` as on the model's own.
+    if (orderCheckDue(host, work)) return await askOrderCheck(host, work, signal);
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, AbortSignal.any([host.runSignal(), call.signal]));
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

@@ -35,6 +35,10 @@ export interface Work {
   taken: number;
   badReplies: number;
   sentBacks: number;
+  /** The last step the order check said goes on, or failed on: asked once per step. */
+  checked: StepRecord | null;
+  /** Order checks in a row with the model away, on the same step. */
+  checkAway: number;
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
   step: AbortController | null;
   /** The step running now and its controller, for the monitor and the situation events (null when none runs). */
@@ -112,7 +116,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, startInventory: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, startInventory: null };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

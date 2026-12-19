@@ -155,9 +155,12 @@ function createMinds(
   localizedChat: LocalizedChat | undefined,
 ): LlmMind[] {
   return personas.map((persona, index) => {
+    // The order check (plan 2026-12-10-order-completion-a8 T37) asks the action model, tracked once.
+    const action = queue.track(createModel(persona, "action", overrides.action), persona.id);
     const models = {
       chat: queue.track(createModel(persona, "chat", overrides.chat), persona.id),
-      action: queue.track(createModel(persona, "action", overrides.action), persona.id),
+      action,
+      check: action,
       planner: queue.track(createModel(persona, "planner", overrides.planner), persona.id),
     };
     console.log(`[${persona.id}] models: chat ${models.chat.name}, action ${models.action.name}, planner ${models.planner.name}`);

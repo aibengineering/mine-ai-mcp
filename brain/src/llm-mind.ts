@@ -23,6 +23,8 @@ import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
+import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderCheckAnswer, type OrderCheckInput } from "./order-end-check.ts";
+import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
 import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
@@ -67,6 +69,8 @@ export interface TierModels {
   readonly chat: ChatModel;
   readonly action: ChatModel;
   readonly planner: ChatModel;
+  /** The order check (plan 2026-12-10-order-completion-a8 T37); absent: no check. */
+  readonly check?: ChatModel;
 }
 
 /** What the server's Localized Chat mod does to talk, when the brain is told it runs (`MC_LOCALIZED_CHAT`). */
@@ -78,19 +82,6 @@ export interface LocalizedChat {
 }
 
 const workReplySchema = z.object({ thought: z.string().default(""), step: z.unknown().optional(), done: z.string().optional(), give_up: z.string().optional() });
-// "for" is the kind of work the objective is for (spec 2026-10-09-activity-draw); one we do not know is no purpose.
-const goalReplySchema = z.object({ objective: z.string().trim().min(1), for: z.string().optional() });
-const narrateReplySchema = z.object({ say: z.string().default("") });
-const openingReplySchema = z.object({
-  open: z.boolean(),
-  to: z.union([z.string(), z.array(z.string())]).default([]),
-  topic: z.string().default(""),
-  length: z.enum(["short", "medium", "long"]).default("short"),
-  say: z.string().default(""),
-  asks_of: z.unknown().optional(),
-  asks_what: z.unknown().optional(),
-});
-const gistReplySchema = z.object({ gist: z.string().default(""), partners: z.unknown().optional() });
 
 /** A {@link Mind} backed by chat models answering in JSON, one per tier. */
 export class LlmMind implements Mind {
@@ -99,6 +90,14 @@ export class LlmMind implements Mind {
 
   /** What each model has shown about its tokens and window: the budget of its next call is fitted to it. */
   private readonly calibration = new ModelCalibration();
+
+  get checksOrders(): boolean { return this.models.check !== undefined; }
+
+  async checkOrder(input: OrderCheckInput, signal: AbortSignal): Promise<OrderCheckAnswer> {
+    const { check } = this.models;
+    if (check === undefined) throw new Error("no check model");
+    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
+  }
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;

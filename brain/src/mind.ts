@@ -10,6 +10,7 @@ import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { Opportunity } from "./opportunities.ts";
+import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
 import type { Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { ItemCount } from "./relations/types.ts";
@@ -445,6 +446,10 @@ export interface Mind {
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
   /** Work tier (action model): the next step towards an objective, seeing what the last steps did. */
   next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision>;
+  /** Whether a check model is set: with none, `checkOrder` is never asked (plan 2026-12-10-order-completion-a8 T37). */
+  readonly checksOrders: boolean;
+  /** Check tier (action model): after an order's finished step, whether every part of the order is done; throws with no check model. */
+  checkOrder(input: OrderCheckInput, signal: AbortSignal): Promise<OrderCheckAnswer>;
   /** Goal tier (planner model): the next concrete objective towards the character's own goal. */
   chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective>;
   /** Chat tier: one in-character line about an order (how it ended, or what it does now); empty means say nothing. */
