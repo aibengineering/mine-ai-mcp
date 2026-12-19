@@ -1,0 +1,13 @@
+4:06:25 AM run client 'Actor': plan 3 walk@1,-40,0:5/5 climb@1,-41,0:7/7 climb@1,-42,0:7/7 climb@1,-43,0:7/7 climb@1,-44,0:7/7 drop@1,-45,0:11/12
+4:06:26 AM run client 'Actor': step_started 30 drop
+4:06:27 AM run client 'Actor': step_completed 40 drop
+PASS  1/vine-pad-short  21.3s
+4:06:34 AM run client 'Actor': plan 1 walk@1,-40,0:5/5 climb@1,-41,0:7/7 climb@1,-42,0:7/7 climb@1,-43,0:7/7 climb@1,-44,0:7/7 drop@1,-47,0:15/18
+4:06:35 AM run client 'Actor': step_started 28 drop
+4:06:36 AM run client 'Actor': step_completed 42 drop
+PASS  2/vine-pad-three  9.6s
+PASS  3/vine-unsafe-drop  5.9s
+PASS  4/vine-tip-exits  4.5s
+4:06:56 AM run client 'Actor' reported succeeded: jump=true phase=landed first contact=3.720 -46.000 0.500 0.165 -0.078 -0.000 end=(4.078593874057963, -46, 0.49999999999970124) health=20
+PASS  5/vine-input-boost  7.8s
+session: 5/5 passed, 0 failed, 0 cancelled

@@ -1,5 +1,12 @@
 # Mine AI MCP
 
+> **Archived Pumpkin experiment · 19 December 2026.** Keep using main for vanilla 1.21.4.
+> Revisit after the suite runs on a matching modern vanilla release.
+> Read the [findings](https://github.com/aibengineering/mine-ai-mcp/blob/main/docs/experiments/pumpkin-26.4/README.md)
+> and the [Mine Labs archive](https://github.com/aibengineering/mine-labs/tree/archive/revisit-pumpkin-26.4).
+> The [early vine spike](spike/README.md) used a separate checkout at `907c405`.
+> The full suite used the patched dependency at `cfb97e9`.
+
 Batteries-included MCP runtime for letting AI play Minecraft.
 Mine AI MCP provides external AI agents with reliable, observable tools to
 inspect, navigate, and act in Minecraft. Every tool reports what was directly

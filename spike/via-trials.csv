@@ -1,0 +1,10 @@
+fixture,vanilla,pumpkin_viaproxy,pumpkin_pumpkinvia,pumpkinvia_runtime_ms,goal
+vine-pad-short,pass,pass,pass,3048,all(6) passed
+vine-pad-three,pass,pass,pass,3355,all(6) passed
+vine-unsafe-drop,pass,pass,pass,1141,all(6) passed
+vine-tip-exits,pass,pass,pass,122,all(5) passed
+vine-input-boost,pass,pass,pass,3326,all(4) passed
+vine-ledge-exit,pass,pass,pass,3045,all(6) passed
+vine-water-release,pass,pass,pass,6654,all(6) passed
+vine-side-lava,pass,pass,pass,154,all(6) passed
+vine-input-coast,fail,fail,fail,2788,"all failed: Actor failed: jump=false phase=air first contact=none end=(2.966263902885587, -59.4152235697962, 0.499999999"

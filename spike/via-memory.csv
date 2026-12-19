@@ -1,0 +1,4 @@
+config,process,active_samples,private_resident_active_median_MiB,private_resident_active_peak_MiB,private_resident_run_peak_MiB,working_set_active_median_MiB,working_set_active_peak_MiB,working_set_run_peak_MiB,private_commit_active_median_MiB,private_commit_active_peak_MiB,private_commit_run_peak_MiB
+vanilla8,vanilla,54,761.2,781.7,799.7,788.7,809.3,827.3,836.6,855.2,873.8
+pumpkin8,pumpkin+proxy,55,660.2,688.2,688.2,738.6,766.6,766.6,733.2,762.2,762.2
+pumpkinvia8,pumpkin+wasm,56,178.2,187.3,203.3,239.5,248.2,263.6,186.7,195.9,209.1

@@ -1,0 +1,21 @@
+3:21:13 PM run client 'Actor': step_started 27 drop
+3:21:14 PM run client 'Actor': step_completed 37 drop
+PASS  1/vine-pad-short  13.1s
+3:21:20 PM run client 'Actor': step_started 27 drop
+3:21:21 PM run client 'Actor': step_completed 41 drop
+PASS  2/vine-pad-three  6.9s
+PASS  3/vine-unsafe-drop  4.4s
+PASS  4/vine-tip-exits  3.5s
+3:21:36 PM run client 'Actor' reported succeeded: jump=true phase=landed first contact=3.720 -46.000 0.500 0.165 -0.078 -0.000 end=(4.078593874057963, -46, 0.49999999999970124) health=20
+PASS  5/vine-input-boost  6.5s
+session: 5/5 passed, 0 failed, 0 cancelled
+3:21:57 PM run client 'Actor': step_started 8 drop
+3:21:58 PM run client 'Actor': step_completed 21 drop
+PASS  1/vine-ledge-exit  11.8s
+3:22:05 PM run client 'Actor': step_started 27 drop
+3:22:06 PM run client 'Actor': step_completed 58 drop
+PASS  2/vine-water-release  10.2s
+PASS  3/vine-side-lava  3.6s
+3:22:20 PM run client 'Actor' reported failed: jump=false phase=air first contact=none end=(2.966263902885587, -59.4152235697962, 0.4999999999997774) health=20
+FAIL  4/vine-input-coast  6.0s
+session: 3/4 passed, 1 failed, 0 cancelled

@@ -1,0 +1,53 @@
+PROBE pin forceload add -1 -1 1 1 => Marked 4 chunks in minecraft:overworld from [-1, -1] to [0, 0] to be force loaded
+TRACE false | EndVisitor has the following entity data: "minecraft:overworld" | Test passed
+PROBE change execute if loaded 0 -59 0 => Test passed
+PROBE change execute if block 0 -59 0 minecraft:end_portal => Test failed
+PROBE change execute in minecraft:overworld if block 0 -59 0 minecraft:end_portal => Test failed
+PROBE change execute if block 0 -59 0 minecraft:air => Test passed
+PROBE change execute if block 0 -60 0 minecraft:lava => Test passed
+PROBE change data get block 0 -59 0 => The target block is not a block entity
+PROBE change forceload query 0 0 => Chunk at [0, 0] in minecraft:overworld is marked for force loading
+client 'EndVisitor': activate_portal succeeded in 4123 ms; Activated the end portal.; Portal cells: 0 → 9.; Filled sockets: 2 → 12 of 12.
+client 'EndVisitor': activate_portal succeeded in 1 ms; The portal was already active.; Portal cells: 9 → 9.; Filled sockets: 12 → 12 of 12.
+TRACE true | EndVisitor has the following entity data: "minecraft:overworld" | Test passed
+PROBE change execute if loaded 0 -59 0 => Test passed
+PROBE change execute if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE change execute in minecraft:overworld if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE change execute if block 0 -59 0 minecraft:air => Test failed
+PROBE change execute if block 0 -60 0 minecraft:lava => Test passed
+PROBE change data get block 0 -59 0 => 0, -59, 0 has the following block data: {id: "minecraft:end_portal", x: 0, y: -59, z: 0}
+PROBE change forceload query 0 0 => Chunk at [0, 0] in minecraft:overworld is marked for force loading
+TRACE true | EndVisitor has the following entity data: "minecraft:the_end" | Test passed
+PROBE change execute if loaded 0 -59 0 => Test passed
+PROBE change execute if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE change execute in minecraft:overworld if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE change execute if block 0 -59 0 minecraft:air => Test failed
+PROBE change execute if block 0 -60 0 minecraft:lava => Test passed
+PROBE change data get block 0 -59 0 => 0, -59, 0 has the following block data: {id: "minecraft:end_portal", x: 0, y: -59, z: 0}
+PROBE change forceload query 0 0 => Chunk at [0, 0] in minecraft:overworld is marked for force loading
+client 'EndVisitor' reported succeeded: Activated from inside the opening; refused unknown and distant respawns; crossed after a near bed and walked in the End.; duration 14084 ms
+RESULT pass all(4) passed
+PROBE after execute if loaded 0 -59 0 => Test passed
+PROBE after execute if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE after execute in minecraft:overworld if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE after execute if block 0 -59 0 minecraft:air => Test failed
+PROBE after execute if block 0 -60 0 minecraft:lava => Test passed
+PROBE after data get block 0 -59 0 => 0, -59, 0 has the following block data: {id: "minecraft:end_portal", x: 0, y: -59, z: 0}
+PROBE after forceload query 0 0 => Chunk at [0, 0] in minecraft:overworld is marked for force loading
+PROBE force forceload add -1 -1 1 1 => Marked 4 chunks in minecraft:overworld from [-1, -1] to [0, 0] to be force loaded
+PROBE loaded execute if loaded 0 -59 0 => Test passed
+PROBE loaded execute if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE loaded execute in minecraft:overworld if block 0 -59 0 minecraft:end_portal => Test passed
+PROBE loaded execute if block 0 -59 0 minecraft:air => Test failed
+PROBE loaded execute if block 0 -60 0 minecraft:lava => Test passed
+PROBE loaded data get block 0 -59 0 => 0, -59, 0 has the following block data: {id: "minecraft:end_portal", x: 0, y: -59, z: 0}
+PROBE loaded forceload query 0 0 => Chunk at [0, 0] in minecraft:overworld is marked for force loading
+CHECK -1,-1 true
+CHECK -1,0 true
+CHECK -1,1 true
+CHECK 0,-1 true
+CHECK 0,0 true
+CHECK 0,1 true
+CHECK 1,-1 true
+CHECK 1,0 true
+CHECK 1,1 true

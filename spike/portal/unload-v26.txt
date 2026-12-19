@@ -1,0 +1,25 @@
+PROBE permit There are 1 whitelisted player(s): EndVisitor
+PROBE pin forceload add 512 512 => Marked chunk [32, 32] in minecraft:overworld to be force loaded
+PROBE before setblock 512 -59 512 minecraft:stone => Changed the block at 512, -59, 512
+PROBE before execute if loaded 512 -59 512 => Test passed
+PROBE before execute if block 512 -59 512 minecraft:stone => Test passed
+PROBE before execute if block 512 -59 512 minecraft:air => Test failed
+PROBE before data get block 512 -59 512 => The target block is not a block entity
+PROBE release forceload remove 512 512 => Unmarked chunk [32, 32] in minecraft:overworld for force loading
+PROBE 200 execute if loaded 512 -59 512 => Test failed
+PROBE 200 execute if block 512 -59 512 minecraft:stone => That position is not loaded
+PROBE 200 execute if block 512 -59 512 minecraft:air => That position is not loaded
+PROBE 200 data get block 512 -59 512 => That position is not loaded
+PROBE 1000 execute if loaded 512 -59 512 => Test failed
+PROBE 1000 execute if block 512 -59 512 minecraft:stone => That position is not loaded
+PROBE 1000 execute if block 512 -59 512 minecraft:air => That position is not loaded
+PROBE 1000 data get block 512 -59 512 => That position is not loaded
+PROBE 3000 execute if loaded 512 -59 512 => Test failed
+PROBE 3000 execute if block 512 -59 512 minecraft:stone => That position is not loaded
+PROBE 3000 execute if block 512 -59 512 minecraft:air => That position is not loaded
+PROBE 3000 data get block 512 -59 512 => That position is not loaded
+PROBE pin forceload add 512 512 => Marked chunk [32, 32] in minecraft:overworld to be force loaded
+PROBE reloaded execute if loaded 512 -59 512 => Test passed
+PROBE reloaded execute if block 512 -59 512 minecraft:stone => Test passed
+PROBE reloaded execute if block 512 -59 512 minecraft:air => Test failed
+PROBE reloaded data get block 512 -59 512 => The target block is not a block entity
