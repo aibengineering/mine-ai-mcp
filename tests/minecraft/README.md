@@ -1,5 +1,8 @@
 # Minecraft scenarios
 
+The [Pumpkin 26.4 experiment](../../docs/experiments/pumpkin-26.4/README.md)
+records why the suite still uses vanilla 1.21.4 and when to revisit that decision.
+
 Each fixture owns three things: the world and player arrangement, the action
 request, and the expected outcome.
 

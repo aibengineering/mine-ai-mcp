@@ -1,0 +1,154 @@
+case,suite,vanilla,pumpkin,slow,checks
+barter/ground-first,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+collect/cast-obsidian@1,Standard,pass,fail,True,
+collect/cast-obsidian@3,Standard,pass,fail,True,
+collect/netherrack-bank,Standard,pass,timeout,False,Pumpkin repeat timeout
+combat/basalt-crossfire-traverse,Standard,pass,fail,False,Pumpkin before setup retry error | Pumpkin repeat fail
+combat/blaze-fire-idle,Standard,pass,fail,False,Pumpkin repeat fail
+combat/bow-range,Standard,pass,fail,False,Pumpkin repeat pass
+combat/cover-crossing-hunt,Standard,pass,fail,False,Pumpkin repeat fail
+combat/cover-fights,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+combat/creeper-navigation,Standard,pass,fail,False,Pumpkin repeat fail
+combat/dragon-perch-enderman-contact,Standard,pass,fail,True,Pumpkin before setup retry error
+combat/ender-dragon-fight,Standard,pass,timeout,True,Pumpkin before setup retry error
+combat/ender-dragon-post-crystal-replay,Standard,pass,fail,True,
+combat/enderman-hunt,Standard,pass,fail,False,Pumpkin repeat fail
+combat/fireball-deflection,Standard,pass,fail,False,Pumpkin repeat fail
+combat/idle-melee-reflex,Standard,pass,fail,False,Pumpkin repeat fail
+combat/skeleton-crossfire-navigation,Standard,pass,fail,False,Pumpkin repeat fail
+combat/withdraw-navigation,Standard,pass,fail,False,Pumpkin repeat pass
+combat/wounded-hide,Standard,pass,fail,False,Pumpkin repeat fail
+combat/wounded-ranged-shelter,Standard,pass,fail,False,Pumpkin repeat fail
+craft/recipe-chains,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+hunt/awkward-quarry,Standard,pass,fail,False,Pumpkin repeat pass
+hunt/fortress-rod-and-exit,Standard,pass,timeout,False,Pumpkin before setup retry error | Pumpkin repeat timeout
+hunt/pasture-sequence,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+hunt/skeleton-hunts,Standard,pass,fail,False,Pumpkin repeat fail
+hunt/warped-forest-pearls,Standard,pass,fail,True,
+hunt/wild-animal-and-receipts,Standard,pass,fail,False,Pumpkin repeat fail
+pathfinder/basalt-deltas-traverse,Standard,pass,fail,False,Pumpkin before setup retry error | Pumpkin repeat fail
+pathfinder/underwater-course,Standard,pass,fail,False,Pumpkin repeat fail
+pathfinder/water-course,Standard,pass,fail,False,Pumpkin repeat fail
+portal/end-portal-course,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+portal/nether-round-trip,Standard,pass,fail,False,Earlier vanilla control pass | Pumpkin repeat fail
+progression/progression-to-diamond@3,Standard,pass,fail,True,
+survival/death-recovery,Standard,pass,fail,False,Pumpkin repeat fail
+survival/dragon-landing-idle-escape,Standard,pass,fail,True,
+survival/eating-reflex,Standard,pass,fail,False,Pumpkin repeat fail
+survival/end-knockback-water-landing,Standard,pass,fail,True,Pumpkin before setup retry error
+survival/fire-reflex,Standard,pass,fail,False,Pumpkin repeat fail
+survival/nether-idle-survival,Standard,pass,fail,False,Pumpkin before setup retry error | Pumpkin repeat fail
+combat/end-crystals-pillar-then-staircase,Known failing,pass,fail,True,Pumpkin before setup retry error
+combat/ender-dragon-first-entry,Known failing,pass,fail,True,
+combat/skeleton-arena-crossfire,Known failing,pass,timeout,False,
+survival/lava-escapes,Known failing,pass,fail,False,
+combat/end-crystals-staircase,Standard,fail,fail,True,Pumpkin before setup retry error
+hunt/basalt-magma-cream,Standard,fail,timeout,False,Pumpkin before setup retry error | Vanilla repeat fail | Pumpkin repeat timeout
+combat/basalt-crossfire-wounded,Known failing,fail,fail,False,
+combat/busy-smelt-interrupted,Known failing,fail,fail,False,
+combat/ender-dragon-bow,Known failing,timeout,error,True,Pumpkin before setup retry error
+combat/full-night-request,Known failing,fail,fail,True,
+combat/navigation-side-bridge,Known failing,timeout,fail,False,
+drop/disposal-hole-tunnel,Known failing,fail,fail,False,
+hunt/basalt-magma-cream-islands,Known failing,fail,timeout,False,Pumpkin before setup retry error
+hunt/fortress-rod-and-exit-run14,Known failing,fail,fail,True,
+hunt/fortress-spawner-rods,Known failing,fail,fail,True,
+pathfinder/vine-column-handoff,Known failing,fail,fail,False,
+pathfinder/vine-ice-exit,Known failing,fail,fail,False,
+pathfinder/vine-input-coast,Known failing,fail,fail,False,
+pathfinder/vine-ledge-gap,Known failing,fail,fail,False,
+sleep/bed-exit-after-waking,Known failing,fail,fail,False,
+bucket/fill-flowing,Standard,pass,pass,False,
+bucket/water-sources-course,Standard,pass,pass,False,Earlier vanilla control pass
+build/enclosures,Standard,pass,pass,False,
+build/portals-through-leaves,Standard,pass,pass,False,
+collect/cast-obsidian@2,Standard,pass,pass,True,
+collect/coal-under-sand,Standard,pass,pass,False,
+collect/deep-diamond-descent,Standard,pass,pass,False,
+collect/dirt-sealed-in-bedrock,Standard,pass,pass,False,
+collect/exact-collection-preservation,Standard,pass,pass,False,
+collect/inventory-fills-during-collection,Standard,pass,pass,False,
+collect/iron-around-lava,Standard,pass,pass,False,
+collect/mixed-resource-site,Standard,pass,pass,False,
+collect/mixed-sand,Standard,pass,pass,False,
+collect/mixed-trees,Standard,pass,pass,False,
+collect/nether-gravel-overhang,Standard,pass,pass,False,Pumpkin before setup retry error
+collect/obsidian-by-exploring,Standard,pass,pass,False,
+collect/obsidian-hazards,Standard,pass,pass,False,
+collect/obsidian-in-rock,Standard,pass,pass,False,
+collect/obsidian-scoop-before-mining,Standard,pass,pass,False,
+collect/ocean-sand-shaft,Standard,pass,pass,False,
+collect/ore-return-deposit,Standard,pass,pass,False,
+collect/parkour-ore-gap,Standard,pass,pass,False,
+collect/sand-single,Standard,pass,pass,False,
+collect/underwater-sand,Standard,pass,pass,False,
+collect/waterfall-oak,Standard,pass,pass,False,
+collect/wet-mining-site,Standard,pass,pass,False,
+combat/busy-work-interrupted,Standard,pass,pass,False,
+combat/creeper-reflex,Standard,pass,pass,False,
+combat/creeper-rocky-crossfire,Standard,pass,pass,False,
+combat/end-crystals-every-method,Standard,pass,pass,True,Pumpkin before setup retry error
+combat/evade,Standard,pass,pass,False,
+combat/fortress-wounded,Standard,pass,pass,False,Pumpkin before setup retry error
+combat/idle-ranged-reflex,Standard,pass,pass,False,
+combat/knockback-ledge,Standard,pass,pass,False,
+combat/navigation-handoff,Standard,pass,pass,False,
+combat/neutral-bystanders,Standard,pass,pass,False,
+combat/night-hostile-haul,Standard,pass,pass,False,
+combat/raised-shield-movement,Standard,pass,pass,False,
+combat/wounded-navigation,Standard,pass,pass,False,
+craft/workshop,Standard,pass,pass,False,
+drop/disposal-hole-bedrock,Standard,pass,pass,False,
+drop/disposal-holes,Standard,pass,pass,False,
+explore/biome-search,Standard,pass,pass,False,Pumpkin before setup retry error
+explore/lava-shore-preference,Standard,pass,pass,False,
+explore/locate-stronghold,Standard,pass,pass,False,Vanilla before setup retry error
+explore/necessary-lava-bridge,Standard,pass,pass,False,
+hunt/arrow-hunt-spends-no-arrows,Standard,pass,pass,False,
+hunt/blaze-rods,Standard,pass,pass,False,
+hunt/cows-under-mixed-hostiles,Standard,pass,pass,False,
+hunt/spawner-camp,Standard,pass,pass,False,
+pathfinder/bucket-drop-route,Standard,pass,pass,False,
+pathfinder/cave-excavation-course,Standard,pass,pass,False,
+pathfinder/climbing-course,Standard,pass,pass,False,
+pathfinder/doorway-course,Standard,pass,pass,False,
+pathfinder/dripstone-stances,Standard,pass,pass,False,
+pathfinder/flowing-lava-course,Standard,pass,pass,False,
+pathfinder/gauntlet-lava-parkour,Standard,pass,pass,False,
+pathfinder/generated-long-haul,Standard,pass,pass,False,
+pathfinder/hostile-lane-choice,Standard,pass,pass,False,
+pathfinder/item-pickup-course,Standard,pass,pass,False,
+pathfinder/lava-containment,Standard,pass,pass,False,
+pathfinder/long-underwater-exit,Standard,pass,pass,False,
+pathfinder/movement-course,Standard,pass,pass,False,
+pathfinder/navigation-refusals,Standard,pass,pass,False,Pumpkin before setup retry error
+pathfinder/obsidian-lava-approach,Standard,pass,pass,False,
+pathfinder/obstacle-course-scaffolding,Standard,pass,pass,False,
+pathfinder/open-cavern-breakthrough,Standard,pass,pass,False,
+pathfinder/pillar-descent-over-lava,Standard,pass,pass,False,
+pathfinder/scaffold-course,Standard,pass,pass,False,
+pathfinder/vine-chasm-parkour,Standard,pass,pass,False,
+pathfinder/vine-exit-return,Standard,pass,pass,False,
+pathfinder/vine-input-boost,Standard,pass,pass,False,
+pathfinder/vine-ledge-exit,Standard,pass,pass,False,
+pathfinder/vine-magma-stop,Standard,pass,pass,False,
+pathfinder/vine-pad-short,Standard,pass,pass,False,Earlier vanilla control pass
+pathfinder/vine-pad-three,Standard,pass,pass,False,
+pathfinder/vine-pad-two,Standard,pass,pass,False,
+pathfinder/vine-side-lava,Standard,pass,pass,False,
+pathfinder/vine-side-stone,Standard,pass,pass,False,
+pathfinder/vine-tip-exits,Standard,pass,pass,False,
+pathfinder/vine-tip-short,Standard,pass,pass,False,
+pathfinder/vine-tip-three,Standard,pass,pass,False,
+pathfinder/vine-tip-two,Standard,pass,pass,False,
+pathfinder/vine-unsafe-drop,Standard,pass,pass,False,
+pathfinder/vine-water-release,Standard,pass,pass,False,
+progression/progression-to-diamond@1,Standard,pass,pass,True,
+progression/progression-to-diamond@2,Standard,pass,pass,True,
+progression/tool-tier-progression,Standard,pass,pass,False,
+sleep/bed-lifecycle,Standard,pass,pass,False,
+storage/full-inventory-storage,Standard,pass,pass,False,
+survival/breath-escapes,Standard,pass,pass,False,
+survival/bucket-fall-saves,Standard,pass,pass,False,
+survival/knocked-in-walk,Standard,pass,pass,False,
+pathfinder/flowing-lava-dig-release,Known failing,pass,pass,False,
