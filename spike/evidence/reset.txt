@@ -1,0 +1,22 @@
+RESULT input-coast {"scenario":"vine-input-coast","outcome":"fail","elapsedMs":9240,"goal":{"state":"failed","detail":"all failed: Actor failed: jump=false phase=air first con
+2026-12-19T04:24:29.944Z client 'Actor': motion 1 0.598 -40.000 0.500 0.054 -0.078 -0.000 ground 20
+2026-12-19T04:24:31.262Z client 'Actor': step_started 27 drop
+2026-12-19T04:24:31.770Z client 'Actor': step_completed 37 drop
+RESULT pad-short {"scenario":"vine-pad-short","outcome":"pass","elapsedMs":9341,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1,-44
+2026-12-19T04:24:39.274Z client 'Actor': motion 1 0.598 -40.000 0.500 0.054 -0.078 -0.000 ground 20
+2026-12-19T04:24:40.593Z client 'Actor': step_started 27 drop
+2026-12-19T04:24:41.304Z client 'Actor': step_completed 41 drop
+RESULT pad-three {"scenario":"vine-pad-three","outcome":"pass","elapsedMs":9634,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1,-44
+2026-12-19T04:24:48.935Z client 'Actor': motion 1 0.500 -40.000 0.500 0.000 -0.078 0.000 ground 20
+RESULT unsafe-drop {"scenario":"vine-unsafe-drop","outcome":"pass","elapsedMs":7420,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1
+RESULT tip-exits {"scenario":"vine-tip-exits","outcome":"pass","elapsedMs":6442,"goal":{"state":"passed","detail":"all(5) passed","children":[{"state":"passed","detail":"0,-46
+RESULT input-boost {"scenario":"vine-input-boost","outcome":"pass","elapsedMs":9569,"goal":{"state":"passed","detail":"all(4) passed","children":[{"state":"passed","detail":"1
+2026-12-19T04:25:12.437Z client 'Actor': motion 1 0.598 -40.000 0.500 0.054 -0.078 -0.000 ground 20
+2026-12-19T04:25:12.743Z client 'Actor': step_started 7 drop
+2026-12-19T04:25:13.402Z client 'Actor': step_completed 20 drop
+RESULT ledge-exit {"scenario":"vine-ledge-exit","outcome":"pass","elapsedMs":9337,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1,-
+2026-12-19T04:25:21.832Z client 'Actor': motion 1 0.598 -40.000 0.500 0.054 -0.078 -0.000 ground 20
+2026-12-19T04:25:23.148Z client 'Actor': step_started 27 drop
+2026-12-19T04:25:24.725Z client 'Actor': step_completed 58 drop
+RESULT water-release {"scenario":"vine-water-release","outcome":"pass","elapsedMs":12964,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detai
+RESULT side-lava {"scenario":"vine-side-lava","outcome":"pass","elapsedMs":6429,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1,-44

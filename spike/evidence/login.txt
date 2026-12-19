@@ -1,0 +1,5 @@
+35565 kicked "{\"translate\":\"multiplayer.disconnect.outdated_client\",\"with\":[{\"text\":\"26.4\"}]}"
+35565 end differentVersionError
+35567 login
+35567 spawn Vec3 {
+35567 end disconnect.quitting

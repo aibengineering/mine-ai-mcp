@@ -1,0 +1,27 @@
+default_gamemode = "Survival"
+spawn_protection = 0
+allow_flight = true
+allow_nether = false
+allow_end = false
+allow_chat_reports = false
+[networking.java]
+enabled = true
+address = "127.0.0.1:35565"
+online_mode = false
+encryption = false
+view_distance = 3
+simulation_distance = 3
+[networking.bedrock]
+enabled = false
+[networking.lan_broadcast]
+enabled = false
+[networking.query]
+enabled = false
+[networking.management]
+enabled = false
+[telemetry]
+enabled = false
+[update_checker]
+enabled = false
+[player_data]
+save_player_data = false

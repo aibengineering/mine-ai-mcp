@@ -1,0 +1,25 @@
+2026-12-19T04:26:01.300Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:01.594Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:01.898Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:02.200Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:02.493Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:02.797Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:03.100Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:03.394Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:03.696Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:03.990Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:04.285Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+RESULT input-coast {"scenario":"vine-input-coast","outcome":"fail","elapsedMs":9572,"goal":{"state":"failed","detail":"all failed: Actor failed: jump=false phase=air first contact=none end=(2.966263902885587, -59.4152235697962, 0.499999999999833) health=20","children":[{"state":"passed","detail":"1,-44,0 is weeping_vines"},{"state":"pending","detail":"Actor outside 2 blocks of target"},{"state":"passed","detail":"Actor health 20"},{"state":"failed","detail":"Actor failed: jump=false phase=air first contact=none end=(2.966263902885587, -59.4152235697962, 0.499999999999833) health=20"}]},"goalText":"ALL of:\n  weeping_vines at 1,-44,0\n  reach 5 -46 0.5 (r=2)\n  health ≥ 20\n  Actor reports successful completion","gamePort":35567,"runtimeMs":3030}
+2026-12-19T04:26:17.036Z client 'Actor': motion 1 0.598 -40.000 0.500 0.054 -0.078 -0.000 ground 20
+2026-12-19T04:26:17.057Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:17.390Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:17.717Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:18.043Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:18.379Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:18.708Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:19.034Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:19.368Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:19.703Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:20.038Z CMD data get entity Actor Health => Actor has the following entity data: 20f
+2026-12-19T04:26:20.050Z goal satisfied: all(6) passed
+RESULT pad-short {"scenario":"vine-pad-short","outcome":"pass","elapsedMs":9574,"goal":{"state":"passed","detail":"all(6) passed","children":[{"state":"passed","detail":"1,-44,0 is weeping_vines"},{"state":"passed","detail":"1,-46,0 is stone"},{"state":"passed","detail":"Actor within 0.75 blocks of target"},{"state":"passed","detail":"Actor health 20"},{"state":"passed","detail":"alive 3/1s"},{"state":"passed","detail":"Actor completed: Settle on the single stone pad: navigate succeeded in 1861 ms; Final Pathfinder node is 0.00 blocks from the target; requested range is 0 blocks in overworld.; Target: 1, -45, 0; Start: 0.50, -40.00, 0.50; End: 1.41, -45.00, 0.52; Pathfinder elapsed: 1857 ms; Scaffold stocks:; dirt: 0 → 0 (used 0); cobblestone: 0 → 0 (used 0); cobbled_deepslate: 0 → 0 (used 0); netherrack: 0 → 0 (used 0); basalt: 0 → 0 (used 0); end_stone: 0 → 0 (used 0); duration 2881 ms"}]},"goalText":"ALL of:\n  weeping_vines at 1,-44,0\n  stone at 1,-46,0\n  reach 1.5 -45 0.5 (r=0.75)\n  health ≥ 20\n  survive 1s\n  Actor reports successful completion","gamePort":35567,"runtimeMs":3052}
