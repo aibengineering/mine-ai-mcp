@@ -145,10 +145,10 @@ index 0000000..b4d9bfc
 +}
 diff --git a/src/server/pumpkin-console.ts b/src/server/pumpkin-console.ts
 new file mode 100644
-index 0000000..10495dc
+index 0000000..7b638af
 --- /dev/null
 +++ b/src/server/pumpkin-console.ts
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,274 @@
 +import { createInterface } from "node:readline";
 +import type { Readable, Writable } from "node:stream";
 +import type { Dimension, EntityScope } from "../scenario/schema.js";
@@ -180,6 +180,7 @@ index 0000000..10495dc
 +// Only known confirmations may advance setup. A syntax error mixed in with
 +// successful output must still fail the trial.
 +const confirmations = [
++  /^\d+ biome entry\/entries set between /,
 +  /^(Reset random sequence |Set the target tick rate to |Game rule .* is now set to|Set minecraft:\S+ to \d+ tick)/,
 +  /^(Successfully filled|Changed the block at|Marked \d+ chunks|Changed the biome|Modified (?:entity|block) data)/,
 +  /^(Set the time to|The difficulty has been set to|Set the world spawn point to|Set the difficulty to)/,
