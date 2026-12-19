@@ -83,6 +83,39 @@ test("a first reply that ignores the line stands, not sent back", async () => {
   assert.equal(chat.requests.length, 1);
 });
 
+/** The request the work tier gets from a reply of these words, read as happening where Tom speaks (or at `place`). */
+async function requestOf(input: ChatInput, request: string, place = "speaker"): Promise<string> {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ ...forHer, request, place });
+  return (await mind.chat(input, signal)).request;
+}
+
+const SAID_HERE = `(Tom said this at 103 64 -40: "here" is there)`;
+const STANDS_HERE = "(at 103 64 -40, where Tom stands)";
+
+// Live 2026-12-19: "give Steve 2 oak_log (at 43 71 5, where Tom stands)" went to Tom, 2 of 6 gifts.
+test("an order that names another player says where \"here\" is, not where the asker stands", async () => {
+  for (const request of ["give Steve 1 bread", "give steve 1 bread", "bring Steve to Tom"]) {
+    assert.equal(await requestOf(heard("Ayla, do it"), request), `${request} ${SAID_HERE}`);
+  }
+  const remembered = { ...heard("Ayla, do it"), history: [{ speaker: "Bob", text: "bye" }] };
+  assert.equal(await requestOf(remembered, "give Bob 1 bread"), `give Bob 1 bread ${SAID_HERE}`, "a player known from the chat only");
+});
+
+test("an order that names no other player keeps the place note, whatever the message named", async () => {
+  for (const request of ["build a small house", "find Stevenson", "give Tom 1 bread", "Ayla give 1 bread"]) {
+    assert.equal(await requestOf(heard("Thanks Steve. Ayla, do it"), request), `${request} ${STANDS_HERE}`);
+  }
+});
+
+test("an order that names another player keeps the other notes: the asker out of sight, her own place, none", async () => {
+  const input = heard("Ayla, give Steve 1 bread");
+  const unseen = { ...input, snapshot: { ...input.snapshot, players: input.snapshot.players.map((player) => player.username === "Tom" ? { ...player, position: null } : player) } };
+  assert.equal(await requestOf(unseen, "give Steve 1 bread"), "give Steve 1 bread (where Tom is; you cannot see them from here)");
+  assert.equal(await requestOf(input, "build Steve a house", "you"), "build Steve a house (at 0 64 0, where you stand)");
+  assert.equal(await requestOf(input, "give Steve 1 bread", "none"), "give Steve 1 bread");
+});
+
 test("callsHer: her name opening the message or a sentence before a comma or colon, or @name; mayBeHers adds the looser forms", () => {
   const cases: readonly (readonly [string, boolean, boolean])[] = [
     ["Ayla, get wood", true, true],
