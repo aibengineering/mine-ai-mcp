@@ -35,6 +35,19 @@ test("a fight that ended with the mark dropped says so, and a step with no stop_
   assert.deepEqual(runtime.submitted[0]!.input, { player: "Tom" });
 });
 
+test("a fight that began and ended partial or failed gives the runtime's error first, then the hits, the healths and that the mark stays", async () => {
+  for (const status of ["partial", "failed"] as const) {
+    const runtime = new FakeRuntime();
+    const error = "[FIGHT_TOO_HURT] Health 5 is below engage_min_health 12";
+    const fight = { ...EVIDENCE, outcome: "too_hurt", met: null, hitsLanded: 2, health: 5.000000953674316, targetHealth: 14.766666412353516, reason: error };
+    runtime.failNext.fight_player = { error, status, result: { fight } };
+    assert.deepEqual(await runStep(fightStep(), contextFor(runtime)), {
+      status: "failed",
+      detail: `${error}; fought Tom: hits landed 2, taken 1; your health 5, Tom's health 14.8; Tom stays marked: if they hit you, you hit back, until call_off_fight`,
+    });
+  }
+});
+
 // The walk up to a target refused as too far (plan 2026-12-05-pvp-by-relationship-w2-a3 T1).
 const FAR = "[FIGHT_TARGET_FAR] Tom is 14.8 blocks away: go to them first (go_to_player).";
 const calls = (runtime: FakeRuntime) => runtime.submitted.map((call) => call.tool);

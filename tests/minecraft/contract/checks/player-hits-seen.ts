@@ -196,6 +196,22 @@ async function deathAndRespawn(subject: ContractSubject, other: Other, target: E
   }
 }
 
+/** Runs `measure` with the other player joined and the bot's damage events recorded; both are undone however it ends. */
+async function withOther<Result>(subject: ContractSubject, measure: (other: Other, hits: DamageEvent[]) => Promise<Result>): Promise<Result> {
+  const hits: DamageEvent[] = [];
+  const onDamage = (event: DamageEvent) => void hits.push(event);
+  const client = subject.bot._client as unknown as PacketListening;
+  // registered after the join: a join that fails leaves no listener behind (nothing reads `hits` before the swing)
+  const other = await subject.joinPlayer(OTHER);
+  client.on("damage_event", onDamage);
+  try {
+    return await measure(other, hits);
+  } finally {
+    client.off("damage_event", onDamage);
+    await other.leave();
+  }
+}
+
 export const playerHitsSeen: ContractCheck = {
   name: "player-hits-seen",
   fixture: { cells: {}, carried: { stone_sword: 1 }, position: [0.5, -60, 0.5], difficulty: "normal", naturalRegeneration: false },
@@ -206,25 +222,13 @@ export const playerHitsSeen: ContractCheck = {
    */
   fakeTickRates: [20, 10],
   exclusive: "a second player joins the server and the bot fights it (natural regeneration off)",
-  async run(subject: ContractSubject) {
-    const { bot } = subject;
-    const hits: DamageEvent[] = [];
-    const onDamage = (event: DamageEvent) => void hits.push(event);
-    const client = bot._client as unknown as PacketListening;
-    // registered after the join: a join that fails leaves no listener behind (nothing reads `hits` before the swing)
-    const other = await subject.joinPlayer(OTHER);
-    client.on("damage_event", onDamage);
-    try {
-      const target = await setUpOther(subject, other);
-      const lag = await swingAt(subject, target, hits);
-      await otherHurtsBot(subject, target, hits);
-      await deathAndRespawn(subject, other, target);
-      return lag;
-    } finally {
-      client.off("damage_event", onDamage);
-      await other.leave();
-    }
-  },
+  run: (subject: ContractSubject) => withOther(subject, async (other, hits) => {
+    const target = await setUpOther(subject, other);
+    const lag = await swingAt(subject, target, hits);
+    await otherHurtsBot(subject, target, hits);
+    await deathAndRespawn(subject, other, target);
+    return lag;
+  }),
 };
 
 /**
@@ -238,27 +242,16 @@ export const playerHitsSeenPvpOff: ContractCheck = {
   withoutRuntime: true,
   waitsForFake: "the fake does not model pvp=false: it would hurt the player the bot attacks; the real server runs this check (plan 2026-12-05-pvp-by-relationship-w1 step 7)",
   exclusive: "a second player joins a server with pvp off and the bot attacks it",
-  async run(subject: ContractSubject) {
+  run: (subject: ContractSubject) => withOther(subject, async (other, hits) => {
     const { bot } = subject;
-    const hits: DamageEvent[] = [];
-    const onDamage = (event: DamageEvent) => void hits.push(event);
-    const client = bot._client as unknown as PacketListening;
-    // registered after the join: a join that fails leaves no listener behind (nothing reads `hits` before the swing)
-    const other = await subject.joinPlayer(OTHER);
-    client.on("damage_event", onDamage);
-    try {
-      const target = await setUpOther(subject, other);
-      hits.length = 0;
-      bot.attack(target);
-      await afterServerTicks(subject, NO_HIT_TICKS, "the no-hit window");
-      assert.equal(hits.some((event) => event.entityId === target.id), false, "a damage_event for the other with pvp off");
-      assert.equal(healthIfKnown(bot, target), OTHER_HEALTH_AFTER_SETUP, "the other's health metadata with pvp off");
-      const [health] = await createMeasureReader(subject).read([`run data get entity ${OTHER} Health`]);
-      assert.equal(health!.present, true, "the other's Health on the server");
-      assert.equal(health!.raw, OTHER_HEALTH_AFTER_SETUP, "the other's server health with pvp off");
-    } finally {
-      client.off("damage_event", onDamage);
-      await other.leave();
-    }
-  },
+    const target = await setUpOther(subject, other);
+    hits.length = 0;
+    bot.attack(target);
+    await afterServerTicks(subject, NO_HIT_TICKS, "the no-hit window");
+    assert.equal(hits.some((event) => event.entityId === target.id), false, "a damage_event for the other with pvp off");
+    assert.equal(healthIfKnown(bot, target), OTHER_HEALTH_AFTER_SETUP, "the other's health metadata with pvp off");
+    const [health] = await createMeasureReader(subject).read([`run data get entity ${OTHER} Health`]);
+    assert.equal(health!.present, true, "the other's Health on the server");
+    assert.equal(health!.raw, OTHER_HEALTH_AFTER_SETUP, "the other's server health with pvp off");
+  }),
 };

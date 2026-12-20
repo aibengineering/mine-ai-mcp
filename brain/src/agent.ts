@@ -163,8 +163,7 @@ export class Agent {
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
       fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
-      modelFailed: (error) => this.modelFailures.failed(error),
-      resetModelFailures: () => this.modelFailures.reset(),
+      modelFailed: (error) => this.modelFailures.failed(error), resetModelFailures: () => this.modelFailures.reset(),
       runSignal: () => this.runSignal,
       remember: (speaker, text) => this.remember(speaker, text),
       annotate: (line, to) => this.annotate(line, to),
@@ -176,9 +175,7 @@ export class Agent {
     this.tradeHost = {
       options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks,
       startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
-      lastFailed: () => this.lastFailed,
-      activity: () => this.activity,
-      runSignal: () => this.runSignal,
+      lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
       journalState: (step) => this.journalState(step),
       // A routine ends its own objective: the same as the model's own end.
       finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),

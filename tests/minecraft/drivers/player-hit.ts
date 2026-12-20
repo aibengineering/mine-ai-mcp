@@ -8,10 +8,10 @@ import type { ClientCompletion } from "mine-labs/client";
 import { z } from "zod";
 import { readRecentEventsResultSchema } from "../../../src/actions/read-recent-events/contract.ts";
 import { fightPlayerResultSchema } from "../../../src/actions/fight-player/contract.ts";
-import { entityHealth } from "../../../src/world/end-fight.ts";
 import { STALE_AGE_TICKS } from "../../../src/world/world-age.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { handOverRolesOf, type HandOverRoles } from "./hand-over-roles.ts";
+import { seenHealthOf, tellPlayer } from "./player-witness.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Server ticks the target is neither hit nor swung at after the actor's control hit (the unhit window). */
@@ -141,18 +141,12 @@ async function awaitServer(context: ScenarioContext, ticks: number, what: string
 
 /** Marks a phase to the target: a tellraw to its name, so only that player's client reads it. */
 function markPhase(bot: Bot, target: string, phase: string): void {
-  bot.chat(`/tellraw ${target} ${JSON.stringify({ text: `${MARK_PREFIX}${phase}` })}`);
+  tellPlayer(bot, target, `${MARK_PREFIX}${phase}`);
 }
 
 /** The bot's hurt by the target as a player's attack, or as thorns, by the target's name. */
 function hurtBy(bot: Bot, target: string, amount: number, type: "player_attack" | "thorns"): void {
   bot.chat(`/damage ${bot.username} ${amount} minecraft:${type} by ${target}`);
-}
-
-/** The target's health as the actor's client holds it (the health metadata), null while the client cannot see it. */
-function seenHealthOf(bot: Bot, target: string): number | null {
-  const entity = bot.players[target]?.entity;
-  return entity === undefined ? null : entityHealth(bot, entity);
 }
 
 /** Moves the target `dx` blocks east of the bot: the far end of a fight, or back into contact range. */
@@ -253,7 +247,7 @@ async function actMisattributed(context: ScenarioContext, roles: HandOverRoles):
     markPhase(bot, target, DONE);
   } finally {
     bot.off("entityDead", onDead);
-    if (!zombieDied) bot.chat("/kill @e[type=minecraft:zombie,sort=nearest,limit=1]");
+    if (!zombieDied) bot.chat("/execute at @s run kill @e[type=minecraft:zombie,distance=..16,sort=nearest,limit=1]");
   }
 }
 

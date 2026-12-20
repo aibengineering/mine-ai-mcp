@@ -181,7 +181,12 @@ export const stepSchema = z.discriminatedUnion("skill", [
 
 export type Step = z.infer<typeof stepSchema>;
 
-const nestedEnd = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() });
+const nestedText = { reason: z.string().optional(), summary: z.string().optional() };
+/** An end written as the step's skill, its text also under the same end's own key or not; the other end's key refuses it. */
+const nestedEnd = z.union([
+  z.object({ skill: z.literal("done"), done: z.string().optional(), give_up: z.undefined().optional(), ...nestedText }),
+  z.object({ skill: z.literal("give_up"), give_up: z.string().optional(), done: z.undefined().optional(), ...nestedText }),
+]);
 const keyedEnd = z.union([z.strictObject({ done: z.string() }), z.strictObject({ give_up: z.string() })]);
 
 /**
@@ -193,9 +198,7 @@ const keyedEnd = z.union([z.strictObject({ done: z.string() }), z.strictObject({
 export function endOfWorkReply(step: unknown, thought: string): { kind: "done"; summary: string } | { kind: "give_up"; reason: string } | null {
   const nested = nestedEnd.safeParse(step);
   if (nested.success) {
-    // A step that also carries an end key names two endings: refused, as a step with a skill and a done key is.
-    if (typeof step === "object" && step !== null && ("done" in step || "give_up" in step)) return null;
-    const text = nested.data.reason ?? nested.data.summary ?? thought;
+    const text = nested.data.done ?? nested.data.give_up ?? nested.data.reason ?? nested.data.summary ?? thought;
     return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
   }
   const keyed = keyedEnd.safeParse(step);

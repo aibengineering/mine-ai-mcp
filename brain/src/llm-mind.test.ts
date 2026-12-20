@@ -603,12 +603,16 @@ test("done or give_up written as the step's own key is read as what it says, its
   await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u);
 });
 
-test("a step naming the done skill and also carrying a done key is refused, not read as done", async () => {
+test("a step naming an end as its skill and as its key is read when both are the same end, and refused when they differ", async () => {
   const { mind, action } = scriptedMind();
   const work: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
-  const both = { step: { skill: "done", done: "x" } };
-  action.reply(both, both, both);
-  await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u);
+  action.reply({ step: { skill: "done", done: "carry on" } }, { step: { skill: "give_up", give_up: "no way" } });
+  assert.deepEqual(await mind.next(work, signal), { kind: "done", summary: "carry on" });
+  assert.deepEqual(await mind.next(work, signal), { kind: "give_up", reason: "no way" });
+  for (const step of [{ skill: "done", give_up: "x" }, { skill: "give_up", done: "x" }, { skill: "done", done: "x", give_up: "y" }, { skill: "done", done: 3 }]) {
+    action.reply({ step }, { step }, { step });
+    await assert.rejects(mind.next(work, signal), /LLM_BAD_REPLY/u, JSON.stringify(step));
+  }
 });
 
 /**

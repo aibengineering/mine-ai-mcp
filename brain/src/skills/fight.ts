@@ -17,13 +17,20 @@ const fightEvidenceSchema = z.object({
   marked: z.boolean(),
 });
 
-/** How the fight ended and what it left, in the words the runtime's result gives; empty when the runtime sent no evidence. */
-function fightDetail(player: string, result: Readonly<Record<string, unknown>> | undefined): string {
-  const parsed = fightEvidenceSchema.safeParse((result as { fight?: unknown } | undefined)?.fight);
-  if (!parsed.success) return `fought ${player}`;
-  const fight = parsed.data;
+type FightEvidence = z.infer<typeof fightEvidenceSchema>;
+
+/** The evidence of a fight that began; null when the runtime sent none (a refusal). */
+function evidenceOf(result: Readonly<Record<string, unknown>> | undefined): FightEvidence | null {
+  return fightEvidenceSchema.safeParse((result as { fight?: unknown } | undefined)?.fight).data ?? null;
+}
+
+/** A health as the prompts give it: at most one decimal (the server's is a float). */
+const healthWords = (health: number | null) => (health === null ? "unknown" : String(Number(health.toFixed(1))));
+
+/** What a fight that began left, however it ended: the hits, the healths and whether the mark stays. */
+function fightLeft(fight: FightEvidence): string {
   const mark = fight.marked ? `${fight.target} stays marked: if they hit you, you hit back, until call_off_fight` : `${fight.target} is no longer marked`;
-  return `fought ${fight.target}: hits landed ${fight.hitsLanded}, taken ${fight.hitsTaken}; your health ${fight.health}, ${fight.target}'s health ${fight.targetHealth ?? "unknown"}; ${mark}. How it ended: ${fight.reason}`;
+  return `fought ${fight.target}: hits landed ${fight.hitsLanded}, taken ${fight.hitsTaken}; your health ${healthWords(fight.health)}, ${fight.target}'s health ${healthWords(fight.targetHealth)}; ${mark}`;
 }
 
 /** How close the walk up to a target ends, as `go_to_player` stops (`follow.ts` `COME_RANGE`). */
@@ -81,8 +88,13 @@ export async function fightPlayer(context: SkillContext, step: Extract<Step, { s
     outcome = await fight();
   }
   if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status === "succeeded") return { status: "done", detail: `${walked}${fightDetail(step.player, outcome.result)}${opened}` };
-  return { status: "failed", detail: `${outcome.error ?? `fight_player ${outcome.status}`}${opened}` };
+  const fought = evidenceOf(outcome.result);
+  if (outcome.status === "succeeded") {
+    const ended = fought === null ? `fought ${step.player}` : `${fightLeft(fought)}. How it ended: ${fought.reason}`;
+    return { status: "done", detail: `${walked}${ended}${opened}` };
+  }
+  const left = fought === null ? "" : `; ${walked}${fightLeft(fought)}`;
+  return { status: "failed", detail: `${outcome.error ?? `fight_player ${outcome.status}`}${left}${opened}` };
 }
 
 /** Drops the mark on a player and ends the fight with them, if one runs. */

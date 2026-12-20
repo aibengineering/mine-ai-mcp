@@ -75,6 +75,31 @@ test("with no stop pending, 5 s of idle work make the literal number of status r
   } finally { await h.stop(); }
 });
 
+test("a pending stop of a sleep another event's answer chose over is read on the tick, and stops it once on land", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock, { noGain: { minutes: 5, sampleMs: GAIN_SAMPLE_MS } });
+  const work = ordinary(h);
+  const controller = new AbortController();
+  let aborts = 0;
+  controller.signal.addEventListener("abort", () => { aborts += 1; });
+  const swimming = { onGround: false, inWater: true, inLava: false };
+  h.runtime.snapshot = { ...h.runtime.snapshot, footing: swimming };
+  work.running = { step: { skill: "sleep" }, controller };
+  h.action.reply(HOME);
+  try {
+    await h.agent["situations"].raiseHits([{ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 }], Promise.resolve());
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    await flush();
+    await h.agent["situations"].poll();
+    await flush();
+    assert.equal(aborts, 0, "no stop in the water");
+    h.runtime.snapshot = { ...h.runtime.snapshot, footing: { onGround: true, inWater: false, inLava: false } };
+    for (let tick = 0; tick < 3; tick += 1) { await clock.advance(500); await h.agent["situations"].poll(); await flush(); }
+    assert.equal(aborts, 1);
+  } finally { work.running = null; await h.stop(); }
+});
+
 // Not `sleep`: a step another event's answer chose ends it (`endsForChoice`), so its stop is read.
 for (const skill of ["eat", "equip", "dig_shelter"] as const) test(`a pending stop during ${skill} makes no status read on the tick`, async () => {
   const clock = createFakeClock({ mode: "mocked" });

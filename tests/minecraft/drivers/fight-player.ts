@@ -9,9 +9,10 @@ import { TARGET_FARTHER_THAN_MIN_BLOCKS, callOffFightResultSchema, fightPlayerRe
 import { readRecentEventsResultSchema, type ReadRecentEventsResult } from "../../../src/actions/read-recent-events/contract.ts";
 import type { FightOutcome, StopWhenField } from "../../../src/bot-data/fight-vocabulary.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
-import { entityHealth } from "../../../src/world/end-fight.ts";
 import { STALE_AGE_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
 import type { ScenarioCall, ScenarioContext, ScenarioRun } from "../scenario.ts";
+import { handOverRolesOf } from "./hand-over-roles.ts";
+import { seenHealthOf, tellPlayer } from "./player-witness.ts";
 import { DRIVER_CLOCK_STOPPED_MS, waitServerTicks } from "./server-ticks.ts";
 import { pollWithinServerTicks } from "./toss-trace.ts";
 
@@ -92,29 +93,16 @@ const CALL_OFF_DAMAGE = 2;
 /** A stone sword's damage on an unarmored player at full swing strength (contract check `player-hits-seen`). */
 const STONE_SWORD_DAMAGE = 5;
 
+/** The two players' names in this run (a lane renames the players, so the YAML names their places). */
 interface Names {
   readonly actor: string;
   readonly target: string;
 }
 
-/** The actor and the target's names in this run (a lane renames the players, so the YAML names their places). */
-function namesOf(context: ScenarioContext, scenario: FightScenario): Names {
-  return { actor: nameAt(context, scenario.actor), target: nameAt(context, scenario.target) };
-}
-
-function nameAt(context: ScenarioContext, place: number): string {
-  const name = context.scenario.players[place]?.name;
-  if (name === undefined) throw new Error(`params name player ${place}, but the scenario declares ${context.scenario.players.length}`);
-  return name;
-}
-
 export const run: ScenarioRun = async (context) => {
   const scenario = fightScenarioSchema.parse(context.scenario.params);
-  if (context.username === undefined) throw new Error("The client host gave this driver no username.");
-  const names = namesOf(context, scenario);
-  if (context.username === names.actor) return fightAsActor(context, scenario, names);
-  if (context.username === names.target) return awaitAsTarget(context, scenario, names);
-  throw new Error(`${context.username} is neither ${names.actor} nor ${names.target}`);
+  const { giver: actor, receiver: target, isGiver: isActor } = handOverRolesOf(context, { giver: scenario.actor, receiver: scenario.target });
+  return (isActor ? fightAsActor : awaitAsTarget)(context, scenario, { actor, target });
 };
 
 /** The target's part: idle while the fight runs (the witnesses), or watch the quiet window of a call-off. */
@@ -129,13 +117,13 @@ async function awaitAsTarget(context: ScenarioContext, scenario: FightScenario, 
 /** The actor's part: wait for the target, run the scenario's fight, and always tell the target when the fight is over. */
 async function fightAsActor(context: ScenarioContext, scenario: FightScenario, names: Names): Promise<ClientCompletion> {
   try {
-    const loaded = await pollWithinServerTicks(context.bot, LOAD_BUDGET_TICKS, 1, async () => (healthOfPlayer(context.bot, names.target) !== undefined ? true : undefined));
+    const loaded = await pollWithinServerTicks(context.bot, LOAD_BUDGET_TICKS, 1, async () => (seenHealthOf(context.bot, names.target) !== null ? true : undefined));
     if ("ended" in loaded) return { status: "failed", detail: `${names.target} did not load near the bot with its health visible (${loaded.ended})` };
     if (scenario.scenario === "stop_on_distance") return await stopOnDistance(context, scenario, names);
     if (scenario.scenario === "stop_on_hits") return await stopOnHits(context, scenario, names);
     return await callOffNoHitBack(context, scenario, names);
   } finally {
-    tellTarget(context, names.target, WITNESS.fightOver);
+    tellPlayer(context.bot, names.target, WITNESS.fightOver);
   }
 }
 
@@ -207,10 +195,10 @@ async function callOffNoHitBack(context: ScenarioContext, scenario: CallOffNoHit
   const output = await fight;
   const problems = [...offProblems, ...fightProblems(output, { outcome: "called_off", marked: false })];
   const before = (await readEventPage(context)).readThroughEventId;
-  tellTarget(context, names.target, WITNESS.quietStart);
+  tellPlayer(context.bot, names.target, WITNESS.quietStart);
   context.bot.chat(`/damage ${names.actor} ${CALL_OFF_DAMAGE} minecraft:player_attack by ${names.target}`);
   const waited = await waitServerTicks(context.bot, scenario.quiet_ticks);
-  tellTarget(context, names.target, WITNESS.quietEnd);
+  tellPlayer(context.bot, names.target, WITNESS.quietEnd);
   if (waited === "stalled") problems.push("the server's clock stood still in the quiet window");
   const rows = hurtRowsSince(await readEventPage(context), before, names.target);
   if (rows.length !== 1) problems.push(`expected one hurt_by row from ${names.target} after the call-off, got ${rows.length}`);
@@ -272,30 +260,21 @@ async function startFightAfterHit(context: ScenarioContext, names: Names, stopWh
   return { fight, hit };
 }
 
-function healthOfPlayer(bot: Bot, username: string): number | undefined {
-  const entity = bot.players[username]?.entity;
-  return entity ? (entityHealth(bot, entity) ?? undefined) : undefined;
-}
-
 /** The player's health as a fight starts; throws when the bot cannot see it. */
 function visibleHealthOf(bot: Bot, username: string): number {
-  const health = healthOfPlayer(bot, username);
-  if (health === undefined) throw new Error(`${username}'s health is not visible to the bot`);
+  const health = seenHealthOf(bot, username);
+  if (health === null) throw new Error(`${username}'s health is not visible to the bot`);
   return health;
 }
 
 function hitLanded(bot: Bot, username: string, startHealth: number): boolean {
-  const health = healthOfPlayer(bot, username);
-  return health !== undefined && health < startHealth;
+  const health = seenHealthOf(bot, username);
+  return health !== null && health < startHealth;
 }
 
 function positionOf(bot: Bot): Vec {
   const { x, y, z } = bot.entity.position;
   return [x, y, z];
-}
-
-function tellTarget(context: ScenarioContext, target: string, word: string): void {
-  context.bot.chat(`/tellraw ${target} ${JSON.stringify({ text: word })}`);
 }
 
 /**

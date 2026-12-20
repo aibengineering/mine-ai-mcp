@@ -265,6 +265,56 @@ test("a hit by a new attacker is decided and pushed while an earlier hit's answe
   } finally { await h.stop(); }
 });
 
+/** How many hits the model has answered. */
+const hitsDecided = (h: ReturnType<typeof setup>) => h.situations().filter((event) => event.event === "decided" && event.situation === "hit").length;
+const hitWorks = (h: ReturnType<typeof setup>) => h.stack.filter((work) => work.situation?.info.kind === "hit").map((work) => work.situation!.info.hit!.attacker);
+
+// Review 2026-12-20 C-S1: a chase left one work per hit on the stack, each asked again later about a hit long past.
+test("each newer hit by the same player replaces their earlier one on the stack: 8 answered hits leave one, another player's stays", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.action.reply(FETCH, ...Array.from({ length: 20 }, () => HOME));
+  const hit = (attacker: string, at: number) => h.runtime.hurtEvents.push({ attacker, direct: null, kind: "player_attack", near: [], at });
+  try {
+    await h.start();
+    hit("Carl", 1);
+    await reaches(clock, () => hitsDecided(h) === 1);
+    for (let count = 1; count <= 8; count += 1) {
+      hit("Bob", count + 1);
+      await reaches(clock, () => hitsDecided(h) === count + 1);
+      await clock.advance(1_500);
+    }
+    assert.deepEqual(hitWorks(h), ["Carl", "Bob"]);
+    assert.equal(h.stack.at(-1)?.running?.step.skill, "go_to", "the newest answer runs");
+    const replaced = h.situations().filter((event) => event.event === "ended" && event.detail === "replaced by a newer hit by the same player");
+    assert.equal(replaced.length, 7);
+  } finally { await h.stop(); }
+});
+
+// Review 2026-12-20 C-S2: a dig is never stopped, so a fight planned for a hit at dusk ran at dawn with no model call.
+test("a hit answered while a dig_shelter runs drops its planned step: once the dig ends the model is asked again before any fight", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const goal = ordinary(h);
+  const controller = new AbortController();
+  goal.running = { step: { skill: "dig_shelter" }, controller };
+  h.action.reply(FIGHT_BOB, CARRY, FETCH);
+  try {
+    await h.agent["situations"].raiseHits([{ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 }], Promise.resolve());
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    assert.equal(controller.signal.aborted, false, "the dig goes on");
+    assert.equal(h.stack.at(-1)?.planned, null);
+    goal.running = null;
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    assert.equal(h.runtime.submitted.some((call) => call.tool === "fight_player"), false);
+    assert.match(JSON.stringify(h.action.requests[1]), /Bob hit you/u);
+  } finally { await h.stop(); }
+});
+
 // Plan w2-a3 T3 (F2, the 7.6 min): a fight back planned for a hit is stale once a newer situation is pushed above it.
 // The night is answered first (its own planned step), then the hit's later view is the one model call, before any fight.
 test("a planned fight back waits for a model call after a night answer above it: no fight runs before that call, and carry on ends the hit", async () => {
