@@ -489,7 +489,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
     { bot, botData, reflexes, runner, protectedRegions, frontier, navigation, strongholdEyeFlights, foes, perception, fightEvents, combat },
     { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
-  attachBodyReflexes(bot, reflexes, navigation, runner, combat, footingRecovery, () => footingClaim.owned(), resources);
+  attachBodyReflexes({ bot, reflexes, navigation, runner, combat, footing: footingRecovery, footingClaimed: () => footingClaim.owned() }, resources);
   const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception, { footingRecovery, footingClaim }));
   // The one place that holds both the navigation runtime and combat's live view of who is a threat, so the one place that
   // can join them: prices and vetoes (`hostile-routing.ts`).

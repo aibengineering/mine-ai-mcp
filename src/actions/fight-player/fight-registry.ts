@@ -70,8 +70,8 @@ export class FightRegistry {
     const onDamage = (packet: VictimAndCause) => {
       if (packet.entityId === undefined || !this.#noDamage.has(packet.entityId)) return;
       const cause = damageSourceEntity(bot, packet.sourceCauseId ?? 0)?.entity;
-      // The bot's own swing is the fight that found no damage; only another player's proves players can be hurt.
-      if (cause?.type === "player" && cause.id !== bot.entity.id) this.clearNoDamage(packet.entityId);
+      // The bot counts as a player here: a swing of its own that hurt no one is never announced, so this one did.
+      if (cause?.type === "player") this.clearNoDamage(packet.entityId);
     };
     const onGone: BotEvents["entityGone"] = (entity) => this.clearNoDamage(entity.id);
     bot._client.on("damage_event", onDamage);

@@ -67,6 +67,23 @@ test("a player who leaves while tracked is untracked, and joining again under it
   assert.equal(otherPlayers.isTracked(oldId), false);
 });
 
+for (const tps of [20, 10]) test(`a player killed by a hit dies as one killed by the server: gone, then back under its id, whole and able to move (${tps} tps)`, async () => {
+  const harness = createFakeBot({ server: { ticksPerSecond: tps } });
+  const { bot, clock, combat } = harness;
+  const player = harness.otherPlayers.join("Watched", bot.entity.position.offset(2, 0, 0));
+  const playerId = entityOf(bot)!.id;
+  combat.hurt(playerId, bot.entity.id, 20);
+  assert.equal(entityOf(bot), null, "the dead player's entity is gone");
+  await clock.advance(4_000);
+  assert.equal(entityOf(bot)?.id, playerId, "the player's id after its respawn");
+  const spot = bot.entity.position.offset(3, 0, 0);
+  player.moveTo(spot);
+  await clock.advance(100);
+  assert.deepEqual(entityOf(bot)?.position, spot);
+  combat.hurt(playerId, bot.entity.id, 2);
+  assert.notEqual(entityOf(bot), null, "a new life takes a hit at full health");
+});
+
 test("a creature spawned while a player is dead takes its own id, and the player comes back under the id it died with", async () => {
   const { harness, player } = withPlayer();
   const { bot, clock, otherPlayers } = harness;

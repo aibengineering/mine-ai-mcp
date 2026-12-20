@@ -41,7 +41,7 @@ test("a no-damage record is read back by the entity it was made for and by no ot
   assert.equal(registry.noDamage(bystanderId), null);
 });
 
-test("a player seen hurting the recorded player clears the record; a mob, the bot itself and another victim do not", async () => {
+test("a player seen hurting the recorded player clears the record; a mob and another victim do not", async () => {
   const { harness, registry, rivalId, bystanderId } = registryFixture();
   const zombie = harness.entities.spawn({ name: "zombie", position: new Vec3(0, 64, 3) });
   registry.recordNoDamage(rivalId, COUNTS);
@@ -54,11 +54,11 @@ test("a player seen hurting the recorded player clears the record; a mob, the bo
   assert.equal(registry.noDamage(rivalId), null, "the Bystander's hit hurt the recorded player: players can be damaged after all");
 });
 
-test("a hit by the bot itself on the recorded player does not clear the record: it is the very fight that found no damage", () => {
+test("a hit the server confirms for the bot itself clears the record too: the bot can hurt them after all", () => {
   const { harness, registry, rivalId } = registryFixture();
   registry.recordNoDamage(rivalId, COUNTS);
   harness.combat.hurt(rivalId, harness.bot.entity.id, 2);
-  assert.deepEqual(registry.noDamage(rivalId), COUNTS);
+  assert.equal(registry.noDamage(rivalId), null);
 });
 
 test("the record ends with the entity: gone clears it, and a respawn under the same id starts clean", async () => {

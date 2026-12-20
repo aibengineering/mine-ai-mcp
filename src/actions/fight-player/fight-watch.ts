@@ -23,6 +23,8 @@ export interface FightWatch extends Disposable {
   readonly targetHealth: number | null;
   /** The first `stop_when` field that held; stays named once set. */
   readonly met: StopWhenField | null;
+  /** The number `met` held with, as it was when it was asked; null while none held. */
+  readonly metValue: number | null;
   /** Look at the target now. */
   observe(): void;
   /** Look, then say whether a stop condition holds: the engagement's `satisfied`. */
@@ -70,7 +72,7 @@ export function watchFight(bot: Bot, target: Entity, stopWhen: StopWhen): FightW
   let hitsTaken = 0;
   let targetDistance: number | null = null;
   let targetHealth: number | null = null;
-  let met: StopWhenField | null = null;
+  let met: { readonly field: StopWhenField; readonly value: number } | null = null;
   const onDamage = (packet: VictimAndCause) => {
     const cause = damageSourceEntity(bot, packet.sourceCauseId ?? 0)?.id;
     if (packet.entityId === target.id && cause === bot.entity.id) hitsLanded += 1;
@@ -87,25 +89,28 @@ export function watchFight(bot: Bot, target: Entity, stopWhen: StopWhen): FightW
     targetDistance = loaded ? seen.position.distanceTo(bot.entity.position) : null;
     if (loaded) targetHealth = entityHealth(bot, seen) ?? targetHealth;
   };
-  /** Each `stop_when` field with the question it asks now, in the order the first to hold is named. */
-  const conditions = (): readonly (readonly [StopWhenField, boolean])[] => [
-    ["target_farther_than", stopWhen.target_farther_than !== undefined && targetDistance !== null && targetDistance > stopWhen.target_farther_than && !pushes.ownGap()],
-    ["my_health_at_most", stopWhen.my_health_at_most !== undefined && bot.health <= stopWhen.my_health_at_most],
-    ["target_health_at_most", stopWhen.target_health_at_most !== undefined && targetHealth !== null && targetHealth <= stopWhen.target_health_at_most],
-    ["hits_landed", stopWhen.hits_landed !== undefined && hitsLanded >= stopWhen.hits_landed],
-    ["game_seconds", deadline !== null && deadline.passed(monotonicNow())],
+  /** Each `stop_when` field with the question it asks now and its number, in the order the first to hold is named. */
+  const conditions = (): readonly { readonly field: StopWhenField; readonly value: number; readonly holds: boolean }[] => [
+    { field: "target_farther_than", value: targetDistance ?? 0,
+      holds: stopWhen.target_farther_than !== undefined && targetDistance !== null && targetDistance > stopWhen.target_farther_than && !pushes.ownGap() },
+    { field: "my_health_at_most", value: bot.health, holds: stopWhen.my_health_at_most !== undefined && bot.health <= stopWhen.my_health_at_most },
+    { field: "target_health_at_most", value: targetHealth ?? 0,
+      holds: stopWhen.target_health_at_most !== undefined && targetHealth !== null && targetHealth <= stopWhen.target_health_at_most },
+    { field: "hits_landed", value: hitsLanded, holds: stopWhen.hits_landed !== undefined && hitsLanded >= stopWhen.hits_landed },
+    { field: "game_seconds", value: stopWhen.game_seconds ?? 0, holds: deadline !== null && deadline.passed(monotonicNow()) },
   ];
   return {
     get hitsLanded() { return hitsLanded; },
     get hitsTaken() { return hitsTaken; },
     get targetDistance() { return targetDistance; },
     get targetHealth() { return targetHealth; },
-    get met() { return met; },
+    get met() { return met?.field ?? null; },
+    get metValue() { return met?.value ?? null; },
     observe,
     satisfied() {
       if (met !== null) return true;
       observe();
-      met = conditions().find(([, holds]) => holds)?.[0] ?? null;
+      met = conditions().find(({ holds }) => holds) ?? null;
       return met !== null;
     },
     [Symbol.dispose]: () => void bot._client.removeListener("damage_event", onDamage),

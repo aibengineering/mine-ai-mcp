@@ -60,6 +60,14 @@ export interface FakeOtherPlayers {
   isTracked(entityId: number): boolean;
   /** A hit pushed the tracked player `entityId` along `away` (from the bot, its height ignored): it is moved `PLAYER_KNOCKBACK_BLOCKS` that way. */
   knockedBack(entityId: number, away: Vec3): void;
+  /** A hit killed the tracked player `entityId`: the same death and respawn as `FakeOtherPlayer.kill`. */
+  killed(entityId: number): void;
+}
+
+/** What the combat side does to one tracked player. */
+interface TrackedPlayer {
+  pushed(away: Vec3): void;
+  killed(): void;
 }
 
 interface OtherPlayerParts {
@@ -94,7 +102,7 @@ interface OtherPlayerContext {
   readonly bot: FakeBot;
   readonly parts: OtherPlayerParts;
   readonly name: string;
-  readonly trackedBy: Map<number, (away: Vec3) => void>;
+  readonly trackedBy: Map<number, TrackedPlayer>;
   readonly healthKey: number;
   readonly listed: ListedPlayer;
 }
@@ -122,7 +130,7 @@ function spawnTracked(ctx: OtherPlayerContext, state: OtherPlayerState): void {
   Reflect.set(entity.metadata, ctx.healthKey, PLAYER_FULL_HEALTH);
   state.tracked = entity.id;
   ctx.listed.entity = entity;
-  ctx.trackedBy.set(entity.id, (away) => pushed(ctx, state, away));
+  ctx.trackedBy.set(entity.id, { pushed: (away) => pushed(ctx, state, away), killed: () => killPlayer(ctx, state) });
 }
 
 /** Whether the server tracks the player to the bot now, and the entity follows: spawned, moved or destroyed. */
@@ -148,7 +156,7 @@ function killPlayer(ctx: OtherPlayerContext, state: OtherPlayerState): void {
 }
 
 /** One other player on the bot: its tracking, its push by a hit, its death and respawn (`FakeOtherPlayers.join`). */
-function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number, (away: Vec3) => void>, healthKey: number, name: string, startPosition: Vec3): FakeOtherPlayer {
+function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number, TrackedPlayer>, healthKey: number, name: string, startPosition: Vec3): FakeOtherPlayer {
   const state: OtherPlayerState = { position: startPosition, mode: "survival", tracked: null, respawnId: null, respawnAt: null };
   const listed: ListedPlayer = { username: name, uuid: "", ping: 0, gamemode: 0, displayName: undefined, entity: undefined };
   Object.assign(bot.players, { [name]: listed });
@@ -177,14 +185,17 @@ function joinOther(bot: FakeBot, parts: OtherPlayerParts, trackedBy: Map<number,
 
 /** Give the harness the controls of other players. */
 export function attachFakeOtherPlayers(bot: FakeBot, parts: OtherPlayerParts): FakeOtherPlayers {
-  /** The tracked players on the bot by entity id: the push a hit on each one moves it by. */
-  const trackedBy = new Map<number, (away: Vec3) => void>();
+  /** The tracked players on the bot by entity id. */
+  const trackedBy = new Map<number, TrackedPlayer>();
   const healthKey = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("health") ?? -1;
   return {
     join: (name, startPosition) => joinOther(bot, parts, trackedBy, healthKey, name, startPosition),
     isTracked: (entityId) => trackedBy.has(entityId),
     knockedBack(entityId, away) {
-      trackedBy.get(entityId)?.(away);
+      trackedBy.get(entityId)?.pushed(away);
+    },
+    killed(entityId) {
+      trackedBy.get(entityId)?.killed();
     },
   };
 }

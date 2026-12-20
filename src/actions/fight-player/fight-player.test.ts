@@ -213,13 +213,13 @@ test("swings that hurt no one end no_damage with the server's possible causes, a
   assert.ok(ticks >= 600 && ticks < 640, `the fight lasted ${ticks} ticks of world age`);
   assert.equal(
     error,
-    `[FIGHT_NO_DAMAGE] ${swings} swings at Rival in reach, none hurt them in ${ticks} game ticks: the server may forbid fighting players (pvp off), Rival blocked every hit (a shield), or Rival cannot be hurt (creative or spectator mode).`,
+    `[FIGHT_NO_DAMAGE] ${swings} swings in the fight, none hurt Rival in ${ticks} game ticks: the server may forbid fighting players (pvp off), Rival blocked every hit (a shield), or Rival cannot be hurt (creative or spectator mode).`,
   );
   const engagedBefore = f.engaged.length;
   const second = await fight(f, { player: "Rival" });
   assert.equal(f.engaged.length, engagedBefore, "no engagement");
   assert.equal(second.fight, null);
-  assert.match(second.status === "failed" ? second.error : "", new RegExp(`^\\[FIGHT_NO_DAMAGE\\] Earlier, ${swings} swings at Rival in reach, none hurt them in ${ticks} game ticks: .*No new fight was started: it clears when a player is seen hurting them`));
+  assert.match(second.status === "failed" ? second.error : "", new RegExp(`^\\[FIGHT_NO_DAMAGE\\] Earlier, ${swings} swings in the fight, none hurt Rival in ${ticks} game ticks: .*No new fight was started: it clears when a player is seen hurting them`));
 });
 
 test("the no-damage refusal ends when another player is seen hurting the target: the next fight is admitted", async () => {
@@ -246,6 +246,55 @@ test("a target that left clears the no-damage refusal: it comes back under the s
   assert.equal(f.engaged.length, engagedBefore + 1);
 });
 
+test("a fight that hurt the target and then ran dry is unreachable with its hits, not no_damage, and the next fight is admitted", async () => {
+  using f = fightFixture((clock) => controllerLikeEngage(clock, ({ turn, swing }) => {
+    swing();
+    if (turn === 1) f.harness.combat.hurt(f.rivalId, f.harness.bot.entity.id, 2);
+    return turn === 5 ? combatResult("unreachable", 0, { premise: "no_confirmed_damage", observation: "No confirmed damage." }) : undefined;
+  }));
+  using _timers = f.clock.install();
+  const first = await fight(f, { player: "Rival" });
+  assert.deepEqual([evidenceOf(first).hitsLanded, evidenceOf(first).outcome], [1, "unreachable"]);
+  assert.equal(evidenceOf(first).reason, `[FIGHT_UNREACHABLE] You landed 1 hit on Rival, then none for ${DEFAULT_COMBAT_POLICY.quarry_wait_ticks} game ticks: they keep out of reach or block every hit (a shield).`);
+  assert.equal(f.registry.noDamage(f.rivalId), null);
+  const engagedBefore = f.engaged.length;
+  await fight(f, { player: "Rival" });
+  assert.equal(f.engaged.length, engagedBefore + 1);
+});
+
+test("the reason keeps the health that held, not the one after the handoff healed the bot", async () => {
+  using f = fightFixture((clock) => controllerLikeEngage(clock, ({ turn }) => void (turn === 3 && f.harness.combat.setHealth(9.26))), {
+    finish: async () => { f.harness.combat.setHealth(16); return { kind: "safe", basis: "clear", position: { x: 0, y: 64, z: 0 }, observedAt: 1 }; },
+  });
+  using _timers = f.clock.install();
+  const result = await fight(f, { player: "Rival", stop_when: { my_health_at_most: 13 } });
+  assert.equal(evidenceOf(result).reason, "you stopped: your health was 9.3 (my_health_at_most 13)");
+  assert.equal(evidenceOf(result).health, 16, "the result's own health is the current one");
+});
+
+test("the reason keeps the distance that held when the target steps back in before the fight lets go", async () => {
+  using f = fightFixture((clock) => {
+    const inner = controllerLikeEngage(clock, ({ turn }) => void (turn === 3 && f.rival.moveTo(new Vec3(9, 64, 0))));
+    return async (...args) => {
+      const ended = await inner(...args);
+      f.rival.moveTo(new Vec3(3, 64, 0));
+      await clock.advance(100);
+      return ended;
+    };
+  });
+  using _timers = f.clock.install();
+  const result = await fight(f, { player: "Rival", stop_when: { target_farther_than: 8 } });
+  assert.match(evidenceOf(result).reason, /Rival was 9\.0 blocks away/);
+});
+
+test("a recovery that stopped at or over the floor is too_hurt in the controller's words, with no false claim about the floor", async () => {
+  using f = fightFixture((clock) => controllerLikeEngage(clock, () => combatResult("capability_blocked", 0, { reason: "recovery", observation: "Recovery stopped at health 14." })), { health: 14 });
+  using _timers = f.clock.install();
+  const result = await fight(f, { player: "Rival" });
+  assert.equal(evidenceOf(result).outcome, "too_hurt");
+  assert.equal(evidenceOf(result).reason, "[FIGHT_TOO_HURT] The controller could not recover before it swings. Recovery stopped at health 14.");
+});
+
 test("with no swing made the end is no_hit, and nothing is recorded: the next fight is admitted", async () => {
   using f = fightFixture(findsNoDamage(() => f.harness.bot, 100, false));
   using _timers = f.clock.install();
@@ -262,7 +311,7 @@ test("a recovery block below the floor ends too_hurt and the text names the heal
   using _timers = f.clock.install();
   const result = await fight(f, { player: "Rival" });
   assert.equal(evidenceOf(result).outcome, "too_hurt");
-  assert.equal(result.status === "failed" && result.error, `[FIGHT_TOO_HURT] Health 10 is below engage_min_health ${DEFAULT_COMBAT_POLICY.engage_min_health}, so the controller recovers before it swings: eat or rest first, or lower the floor with set_survival_policy.`);
+  assert.equal(result.status === "failed" && result.error, `[FIGHT_TOO_HURT] Health 10 is below engage_min_health ${DEFAULT_COMBAT_POLICY.engage_min_health}, so the controller recovers before it swings: eat or rest first, or lower the floor with set_survival_policy. No food remains.`);
 });
 
 test("another route that no route reaches is unreachable with the controller's own words", async () => {

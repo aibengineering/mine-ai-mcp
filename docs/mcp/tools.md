@@ -154,8 +154,8 @@ never a player who is not marked.
 ```
 
 Every `stop_when` field is optional and the fight ends at the first that holds
-(`outcome: goal_met`, `met` names it): `target_farther_than` (blocks, 3 to 64; a player who logs out or leaves ends the fight as
-`target_lost`), `my_health_at_most`, `target_health_at_most` (their health as the
+(`outcome: goal_met`, `met` names it): `target_farther_than` (blocks, 3 to 64; a gap the fight's own hits made does not
+count, nor does a player still in reach; a player who logs out or leaves ends the fight as `target_lost`), `my_health_at_most`, `target_health_at_most` (their health as the
 bot sees it), `hits_landed` (server-confirmed hits during this fight) and
 `game_seconds` (world time, 20 ticks a second at any server speed; it ends once at
 least that long has passed, up to one more second, the world clock's step). The health floor comes first:
@@ -165,8 +165,8 @@ below `combat.engage_min_health` the controller recovers before it swings, so a
 Outcomes: `goal_met`, `target_died`, `target_lost`, `called_off`, `bot_died`,
 `too_hurt`, `no_damage`, `no_hit`, `unreachable`, `interrupted`, `failed`. The
 result carries hits landed and taken, swings, both healths and whether the mark
-stays. A fight that ends any way except `called_off` keeps the mark.
-`no_damage` (swings in reach, none hurt them) is remembered for that player and
+stays. A fight that ends any way except `called_off` or the bot's death keeps the mark.
+`no_damage` (swings, and no hit on them in the whole fight) is remembered for that player and
 a repeat is refused with `[FIGHT_NO_DAMAGE]` until a hit by a player is seen on
 them, they leave or die, or the bot reconnects.
 
@@ -198,6 +198,9 @@ a shield), and the nearest one's entity ID, distance and position, at any distan
 cave, `false` outside, or `null` when unloaded cells or the 512-block-read budget
 prevent classification. It does not wait for the runtime's five-second
 `cave_entered` / `cave_left` history sampler; every status call gets a fresh budget.
+
+`situation.foes` lists the players the bot has marked with `fight_player`, loaded or not; the text prints them as
+"Fighting (marked)" and leaves the line out when there are none.
 
 Each nearby hostile's `threat` gives estimated damage per hit, hits to kill the bot and hits the bot needs,
 and whether it explodes. `nearby.fight` is null with no nearby hostiles; otherwise it reports the best carried

@@ -254,6 +254,7 @@ export async function respondToHostile(
   const startedAtMs = monotonicNow();
   scene.stalls.observe(request, generation, bot.time.age ?? null, startedAtMs);
   const firstDistances = new Map(directive.threats.map((threat) => [threat.id, threat.distance]));
+  const answered = new Map(directive.threats.map((threat) => [threat.id, bot.entities[threat.id]]));
   const policyRevision = policy.snapshot().revision;
   const start: ResponseStart = { request, generation, startedAtMs, firstDistances, released: null, policyRevision,
     safeRange: directive.kind === "evade" ? directive.safeRange : null };
@@ -289,6 +290,8 @@ export async function respondToHostile(
     if (signal.aborted && settlement.kind !== "failed")
       return finalize({ ...settlement, kind: "cancelled", reason: messageOf(signal.reason) });
     for (const id of settlement.evidence.killedTargetIds) {
+      // A killed player comes back under the same entity id: only the body that died is resolved, never the new one or an id already gone.
+      if (bot.entities[id] !== answered.get(id)) continue;
       resolvedIds.add(id);
       attackerIds.delete(id);
     }

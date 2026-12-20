@@ -96,13 +96,15 @@ export function watchDimensionChanges(bot: Bot, runner: ActionRunner, resources:
 
 /** The reflexes that act on the body's own state: breath, idle water, fire, footing, dragon and enderman gaze. */
 export function attachBodyReflexes(
-  bot: Bot,
-  reflexes: ReflexDriver,
-  navigation: NavigationRuntime,
-  runner: ActionRunner,
-  combat: CombatController,
-  footing: FootingRecovery,
-  footingClaimed: () => boolean,
+  { bot, reflexes, navigation, runner, combat, footing, footingClaimed }: {
+    readonly bot: Bot;
+    readonly reflexes: ReflexDriver;
+    readonly navigation: NavigationRuntime;
+    readonly runner: ActionRunner;
+    readonly combat: CombatController;
+    readonly footing: FootingRecovery;
+    readonly footingClaimed: () => boolean;
+  },
   resources: AsyncDisposableStack,
 ): void {
   resources.use(attachBreathReflex(bot, reflexes, () => navigation.diveBackstop?.() ?? null));

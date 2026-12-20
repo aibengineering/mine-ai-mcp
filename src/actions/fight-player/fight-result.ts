@@ -1,6 +1,7 @@
 // What a `fight_player` request tells the model: how the combat controller's end maps to the request's outcomes, and the words for it.
-import type { FightOutcome, StopWhenField } from "../../bot-data/fight-vocabulary.js";
+import type { FightOutcome } from "../../bot-data/fight-vocabulary.js";
 import type { CombatOutcome } from "../../survival/control/combat/contract.js";
+import type { CombatPolicy } from "../../survival/policy/combat/contract.js";
 import { fightPlayerOutcomes, type FightPlayerResult, type StopWhen } from "./contract.js";
 import type { FightWatch } from "./fight-watch.js";
 
@@ -9,9 +10,10 @@ export interface FightEndFacts {
   readonly player: string;
   readonly stopWhen: StopWhen;
   readonly watch: FightWatch;
+  /** The bot's health as the engagement ended, before the handoff can heal it. */
   readonly health: number;
-  /** `engage_min_health` as the policy holds it now. */
-  readonly minimumHealth: number;
+  /** The policy's limits as they stand now. */
+  readonly limits: Pick<CombatPolicy, "engage_min_health" | "quarry_wait_ticks">;
   /** World ticks the fight lasted. */
   readonly ticks: number;
 }
@@ -23,19 +25,21 @@ export interface FightEnd {
 }
 
 const hits = (count: number) => `${count} hit${count === 1 ? "" : "s"}`;
+/** A health as the model reads it: at most one decimal (the server's is a float). */
+const healthWords = (health: number) => String(Number(health.toFixed(1)));
 
-/** Why a met `stop_when` field stopped the fight, with the number that held. */
-function stopReason(met: StopWhenField | null, facts: FightEndFacts): string {
-  const { player, stopWhen, watch, health } = facts;
-  switch (met) {
+/** Why a met `stop_when` field stopped the fight, with the number that held when it was asked. */
+function stopReason({ player, stopWhen, watch }: FightEndFacts): string {
+  const held = watch.metValue ?? 0;
+  switch (watch.met) {
     case "target_farther_than":
-      return `${player} was ${(watch.targetDistance ?? 0).toFixed(1)} blocks away (target_farther_than ${stopWhen.target_farther_than})`;
+      return `${player} was ${held.toFixed(1)} blocks away (target_farther_than ${stopWhen.target_farther_than})`;
     case "my_health_at_most":
-      return `your health was ${health} (my_health_at_most ${stopWhen.my_health_at_most})`;
+      return `your health was ${healthWords(held)} (my_health_at_most ${stopWhen.my_health_at_most})`;
     case "target_health_at_most":
-      return `${player}'s health was ${watch.targetHealth} (target_health_at_most ${stopWhen.target_health_at_most})`;
+      return `${player}'s health was ${healthWords(held)} (target_health_at_most ${stopWhen.target_health_at_most})`;
     case "hits_landed":
-      return `you landed ${hits(watch.hitsLanded)} (hits_landed ${stopWhen.hits_landed})`;
+      return `you landed ${hits(held)} (hits_landed ${stopWhen.hits_landed})`;
     case "game_seconds":
       return `${stopWhen.game_seconds} game seconds passed (game_seconds ${stopWhen.game_seconds})`;
     case null:
@@ -43,12 +47,24 @@ function stopReason(met: StopWhenField | null, facts: FightEndFacts): string {
   }
 }
 
+function tooHurtReason({ health, limits }: FightEndFacts, observation: string): string {
+  return fightPlayerOutcomes.tooHurt(healthWords(health), limits.engage_min_health, health < limits.engage_min_health, observation);
+}
+
+/** The controller's no-damage limit ran out: after hits that landed, after swings that hurt no one, or with no swing at all. */
+function noConfirmedDamageEnd(swings: number, { player, watch, limits, ticks }: FightEndFacts): FightEnd {
+  if (watch.hitsLanded > 0) return { outcome: "unreachable", reason: fightPlayerOutcomes.ranDry(player, hits(watch.hitsLanded), limits.quarry_wait_ticks) };
+  return swings > 0
+    ? { outcome: "no_damage", reason: fightPlayerOutcomes.noDamage(player, swings, ticks) }
+    : { outcome: "no_hit", reason: fightPlayerOutcomes.noHit(player, ticks) };
+}
+
 /** The combat controller's end for a target, as the outcome and reason the request reports. */
 export function describeFightEnd(outcome: CombatOutcome, facts: FightEndFacts): FightEnd {
   const { player } = facts;
   switch (outcome.kind) {
     case "goal_met":
-      return { outcome: "goal_met", reason: `you stopped: ${stopReason(facts.watch.met, facts)}` };
+      return { outcome: "goal_met", reason: `you stopped: ${stopReason(facts)}` };
     case "died":
       return { outcome: "target_died", reason: `${player} died` };
     case "target_lost":
@@ -61,13 +77,12 @@ export function describeFightEnd(outcome: CombatOutcome, facts: FightEndFacts): 
       return { outcome: "interrupted", reason: "the request was stopped from outside (another request, a reflex or the session); the mark stays" };
     case "capability_blocked":
       return outcome.reason === "recovery"
-        ? { outcome: "too_hurt", reason: fightPlayerOutcomes.tooHurt(facts.health, facts.minimumHealth) }
+        ? { outcome: "too_hurt", reason: tooHurtReason(facts, outcome.observation) }
         : { outcome: "failed", reason: fightPlayerOutcomes.failed(player, `${outcome.reason}: ${outcome.observation}`) };
     case "unreachable":
-      if (outcome.premise !== "no_confirmed_damage") return { outcome: "unreachable", reason: fightPlayerOutcomes.unreachable(player, outcome.observation) };
-      return outcome.attacks > 0
-        ? { outcome: "no_damage", reason: fightPlayerOutcomes.noDamage(player, outcome.attacks, facts.ticks) }
-        : { outcome: "no_hit", reason: fightPlayerOutcomes.noHit(player, facts.ticks) };
+      return outcome.premise === "no_confirmed_damage"
+        ? noConfirmedDamageEnd(outcome.attacks, facts)
+        : { outcome: "unreachable", reason: fightPlayerOutcomes.unreachable(player, outcome.observation) };
     case "defence_required":
     // Unreachable today: a requested fight engages "pursue" and only a "hold" contact defence hands over for health.
     case "handed_over":
@@ -94,7 +109,7 @@ export function formatFightPlayerResult(result: FightPlayerResult): string {
   if (fight === null) return result.status === "succeeded" ? "" : result.error;
   const lines = [
     `Fight with ${fight.target}: ${withoutFinalStop(fight.reason)}.`,
-    `Hits landed ${fight.hitsLanded}, taken ${fight.hitsTaken}, swings ${fight.swings}; your health ${fight.health}; ${fight.target}'s health ${fight.targetHealth ?? "unknown"}.`,
+    `Hits landed ${fight.hitsLanded}, taken ${fight.hitsTaken}, swings ${fight.swings}; your health ${healthWords(fight.health)}; ${fight.target}'s health ${fight.targetHealth === null ? "unknown" : healthWords(fight.targetHealth)}.`,
   ];
   if (fight.marked)
     lines.push(`${fight.target} stays marked: if they hit you, your reflexes hit back; call_off_fight drops the mark.`);

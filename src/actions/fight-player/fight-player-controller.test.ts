@@ -91,7 +91,8 @@ test("a second marked player who hit the bot is answered inside the fight: the c
   using _timers = f.clock.install();
   f.foes.mark("Bystander");
   f.harness.combat.hurtBot(1, f.bystanderId, undefined, "player_attack");
-  await runFight(f, { player: "Rival", stop_when: { hits_landed: 1 } });
+  // Three hits: both stand at the same distance, and another attacker is taken first only when strictly nearer (`FightWeapons.contact`).
+  await runFight(f, { player: "Rival", stop_when: { hits_landed: 3 } });
   const bystander = f.harness.bot.entities[f.bystanderId]!;
   assert.ok((entityHealth(f.harness.bot, bystander) ?? 20) < 20, "the marked player who hit the bot was hit back");
 });

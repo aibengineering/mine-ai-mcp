@@ -21,6 +21,7 @@ import { FightWeapons } from "./weapons.js";
 import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
 import { meleeDistance } from "../../weapons/melee.js";
 import { MELEE_RANGE } from "../../weapons/equipment.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 
 /** The stone block that screens a bot's actual eye at x 0.9 from a skeleton at (2.5, 63, 4.5), and not the centre of its cell (x 0.5). */
@@ -53,7 +54,7 @@ function fixture(options: { bow: boolean; feet?: Vec3; skeleton?: Vec3; screened
     targetMotion: new TargetMotion(),
     signal: new AbortController().signal,
     position: { plan: null }, movement: "pursue", dead: new Set<number>(),
-    perception: { read: () => [] },
+    perception: { read: () => [], foes: NO_FOES },
     navigation: { world },
     policy: { combat: { ...DEFAULT_COMBAT_POLICY, bow: options.bow, prefer_ranged: options.preferRanged ?? false } },
   } as unknown as FightScene;
@@ -172,7 +173,7 @@ function hoveringBlaze(options: { bow: boolean }) {
     target: bot.entities[7]!,
     targetMotion: new TargetMotion(),
     signal: new AbortController().signal,
-    perception: { read: () => [] },
+    perception: { read: () => [], foes: NO_FOES },
     navigation: { world },
     policy: { combat: { bow: options.bow, melee: true, shield: true } },
   } as unknown as FightScene;
@@ -218,7 +219,7 @@ test("the exposed frontage has a supported bow route and no executable melee pre
   for (let x = -34; x <= 34; x++) for (let z = -34; z <= 34; z++) for (let y = 62; y <= 70; y++)
     world.load({ x, y, z }, { stateId: bot.blockAt(new Vec3(x, y, z))!.stateId });
   const scene = { bot, target, targetMotion: new TargetMotion(), signal: new AbortController().signal,
-    position: { plan: null }, movement: "pursue", dead: new Set<number>(), perception: { read: () => [] }, navigation: { world },
+    position: { plan: null }, movement: "pursue", dead: new Set<number>(), perception: { read: () => [], foes: NO_FOES }, navigation: { world },
     policy: { combat: { ...DEFAULT_COMBAT_POLICY, prefer_ranged: true, terrain: { dig: false, place: false } } } } as unknown as FightScene;
   const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });
   const movement = new FightMovement(scene, weapons);

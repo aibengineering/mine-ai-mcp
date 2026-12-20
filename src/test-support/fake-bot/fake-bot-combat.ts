@@ -164,10 +164,11 @@ function createSender(bot: FakeBot, parts: CombatParts) {
 
 type Sender = ReturnType<typeof createSender>;
 
-/** A creature dies: `entity_status` 3 and `entityDead`, its drops where it stood, its removal after the death animation. */
+/** A creature dies: `entity_status` 3 and `entityDead`, its drops where it stood, its removal after the death animation; another player dies as `FakeOtherPlayer.kill` does. */
 function killCreature(bot: FakeBot, parts: CombatParts, sender: Sender, entity: Entity, creature: Creature): void {
   if (creature.dying) return;
   creature.dying = true;
+  if (parts.players.isTracked(entity.id)) return parts.players.killed(entity.id);
   sender.hear("entity_status", { entityId: entity.id, entityStatus: STATUS_DEAD });
   bot.emit("entityDead", entity);
   const drops = (Reflect.get(entity, "drops") ?? []) as { name: string; count: number }[];

@@ -101,18 +101,24 @@ export const fightPlayerOutcomes = {
   self: (player: string) => `[FIGHT_SELF] ${player} is you: name another player.`,
   tooFar: (player: string, distance: number) =>
     `[FIGHT_TARGET_FAR] ${player} is ${distance.toFixed(1)} blocks away: go to them first (go_to_player).`,
-  /** The end of a fight in which swings were in reach and none hurt the target. */
+  /** The end of a fight with swings (at anyone who was in reach) in which none hurt the target. */
   noDamage: (player: string, swings: number, ticks: number) =>
-    `[FIGHT_NO_DAMAGE] ${swings} swings at ${player} in reach, none hurt them in ${ticks} game ticks: ${NO_DAMAGE_CAUSES(player)}.`,
+    `[FIGHT_NO_DAMAGE] ${swings} swings in the fight, none hurt ${player} in ${ticks} game ticks: ${NO_DAMAGE_CAUSES(player)}.`,
   /** The refusal of a repeat, while the earlier end stands. */
   noDamageStands: (player: string, swings: number, ticks: number) =>
-    `[FIGHT_NO_DAMAGE] Earlier, ${swings} swings at ${player} in reach, none hurt them in ${ticks} game ticks: ${NO_DAMAGE_CAUSES(player)}. ` +
+    `[FIGHT_NO_DAMAGE] Earlier, ${swings} swings in the fight, none hurt ${player} in ${ticks} game ticks: ${NO_DAMAGE_CAUSES(player)}. ` +
     "No new fight was started: it clears when a player is seen hurting them, they leave or die, or the bot reconnects.",
   noHit: (player: string, ticks: number) => `[FIGHT_NO_HIT] No swing reached ${player} in ${ticks} game ticks.`,
-  tooHurt: (health: number, minimum: number) =>
-    `[FIGHT_TOO_HURT] Health ${health} is below engage_min_health ${minimum}, so the controller recovers before it swings: eat or rest first, or lower the floor with set_survival_policy.`,
+  /** A recovery the controller could not finish; the floor is named only when the health is under it (a recovery aims higher). */
+  tooHurt: (health: string, minimum: number, underFloor: boolean, observation: string) =>
+    underFloor
+      ? `[FIGHT_TOO_HURT] Health ${health} is below engage_min_health ${minimum}, so the controller recovers before it swings: eat or rest first, or lower the floor with set_survival_policy. ${observation}`
+      : `[FIGHT_TOO_HURT] The controller could not recover before it swings. ${observation}`,
   unreachable: (player: string, observation: string) =>
     `[FIGHT_UNREACHABLE] No route reached ${player}: ${observation}`,
+  /** Hits landed, then the controller's no-damage limit ran out. */
+  ranDry: (player: string, hits: string, waitTicks: number) =>
+    `[FIGHT_UNREACHABLE] You landed ${hits} on ${player}, then none for ${waitTicks} game ticks: they keep out of reach or block every hit (a shield).`,
   failed: (player: string, observation: string) => `[FIGHT_FAILED] The fight with ${player} failed: ${observation}`,
 } as const;
 

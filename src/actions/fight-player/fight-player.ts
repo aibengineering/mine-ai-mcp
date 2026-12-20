@@ -22,7 +22,7 @@ import {
   type FightPlayerResult,
 } from "./contract.js";
 import type { FightRegistry } from "./fight-registry.js";
-import { describeFightEnd, formatFightPlayerResult, statusOfEnd } from "./fight-result.js";
+import { describeFightEnd, formatFightPlayerResult, statusOfEnd, type FightEnd } from "./fight-result.js";
 import { watchFight, type FightWatch } from "./fight-watch.js";
 
 /** What the action stands on: the bot, its one combat controller, its marks and its one registry of fights. */
@@ -94,16 +94,19 @@ interface FightRun {
   readonly startedAge: number;
 }
 
-/** The result of an ended fight, with its counts; records the `no_damage` end and the `fight_ended` row. */
-function settleFight(deps: FightPlayerDependencies, run: FightRun, outcome: CombatOutcome, handoff: Awaited<ReturnType<typeof handOffBody>>): FightPlayerResult {
-  const { bot, combat, foes, registry, events } = deps;
-  const { request, target, watch } = run;
-  const ticks = (bot.time?.age ?? run.startedAge) - run.startedAge;
-  const end = describeFightEnd(outcome, { player: request.player, stopWhen: request.stopWhen, watch, health: bot.health, minimumHealth: combat.policy.combat.engage_min_health, ticks });
+/** The engagement's end in words, with the numbers as they stand before the handoff; records a `no_damage` end. */
+function endFight({ bot, combat, registry }: FightPlayerDependencies, { request, target, watch, startedAge }: FightRun, outcome: CombatOutcome): FightEnd {
+  const ticks = (bot.time?.age ?? startedAge) - startedAge;
+  const end = describeFightEnd(outcome, { player: request.player, stopWhen: request.stopWhen, watch, health: bot.health, limits: combat.policy.combat, ticks });
   if (end.outcome === "no_damage") registry.recordNoDamage(target.id, { swings: outcome.attacks, ticks });
+  return end;
+}
+
+/** The result of an ended fight, with its counts; records the `fight_ended` row. */
+function settleFight({ bot, foes, events }: FightPlayerDependencies, { request, watch }: FightRun, swings: number, end: FightEnd, handoff: Awaited<ReturnType<typeof handOffBody>>): FightPlayerResult {
   const fight = {
     target: request.player, outcome: end.outcome, met: end.outcome === "goal_met" ? watch.met : null,
-    hitsLanded: watch.hitsLanded, hitsTaken: watch.hitsTaken, swings: outcome.attacks,
+    hitsLanded: watch.hitsLanded, hitsTaken: watch.hitsTaken, swings,
     targetDistance: watch.targetDistance, targetHealth: watch.targetHealth, health: bot.health, marked: foes.has(request.player), reason: end.reason,
   };
   events.fightEnded({ target: fight.target, outcome: fight.outcome, met: fight.met, hitsLanded: fight.hitsLanded, hitsTaken: fight.hitsTaken, swings: fight.swings, marked: fight.marked });
@@ -134,9 +137,10 @@ async function runFight(deps: FightPlayerDependencies, request: FightPlayerReque
     // The end of the fight is the end of this target's attack on us: only a hit after it re-arms the defence (spec D2), and the handoff must not defend against it.
     perception.forgetAttacker(target.id);
     watch.observe();
+    const end = endFight(deps, run, outcome);
     const handoff = await handOffBody(combat, signal);
     settled = true;
-    return settleFight(deps, run, outcome, handoff);
+    return settleFight(deps, run, outcome.attacks, end, handoff);
   } finally {
     perception.forgetAttacker(target.id);
     registry.end(request.player);

@@ -15,7 +15,7 @@ engage(
   targetId: number,
   signal: AbortSignal,
   movement: "pursue" | "hold",
-  options?: { satisfied?: () => boolean; callOff?: AbortSignal },
+  options?: { satisfied?: () => boolean; callOff?: AbortSignal; pursuit?: CombatPursuitControl },
 ): Promise<CombatOutcome>
 ```
 
