@@ -31,6 +31,8 @@ client:
 goal:
   kind: all
   timeout: 150
+  # Longest still span of the passing runs, 3 at 20 tps and 3 at 10 (game ticks, 2026-12-20): 203; 2 x 203 rounded up to 20 = 420.
+  stillTicks: 420
   goals:
     - { kind: completion, who: Actor }
     - { kind: completion, who: Target }

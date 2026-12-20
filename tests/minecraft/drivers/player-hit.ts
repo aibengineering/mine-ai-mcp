@@ -11,7 +11,7 @@ import { fightPlayerResultSchema } from "../../../src/actions/fight-player/contr
 import { STALE_AGE_TICKS } from "../../../src/world/world-age.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { handOverRolesOf, type HandOverRoles } from "./hand-over-roles.ts";
-import { seenHealthOf, tellPlayer } from "./player-witness.ts";
+import { HURT_WINDOW_TICKS, seenHealthOf, tellPlayer } from "./player-witness.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Server ticks the target is neither hit nor swung at after the actor's control hit (the unhit window). */
@@ -26,12 +26,6 @@ const ZOMBIE_DEATH_BOUND_TICKS = 600;
 const TARGET_READY_TICKS = 40;
 /** Ticks the actor waits for the summoned zombie to be seen next to the bot. */
 const ZOMBIE_SEEN_TICKS = 40;
-/**
- * Server ticks between two hurts of the bot: the game ignores a hurt inside its invulnerability window after the last one
- * (about ten ticks, mechanism unverified; contract check `player-hits-seen` waits 21). A thorns hit sent right after the attack
- * was ignored (run 2026-12-06, 3/3 red), so the thorns waits for the zombie's death and this window before it is sent.
- */
-const HURT_WINDOW_TICKS = 21;
 /** Blocks the target is teleported away to end a fight by distance, and back into contact range after it. */
 const TARGET_FAR_BLOCKS = 12;
 const TARGET_NEAR_BLOCKS = 2;

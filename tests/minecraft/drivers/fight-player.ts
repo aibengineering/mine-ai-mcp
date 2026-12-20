@@ -12,7 +12,7 @@ import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { STALE_AGE_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
 import type { ScenarioCall, ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { handOverRolesOf } from "./hand-over-roles.ts";
-import { seenHealthOf, tellPlayer } from "./player-witness.ts";
+import { HURT_WINDOW_TICKS, seenHealthOf, tellPlayer } from "./player-witness.ts";
 import { DRIVER_CLOCK_STOPPED_MS, waitServerTicks } from "./server-ticks.ts";
 import { pollWithinServerTicks } from "./toss-trace.ts";
 
@@ -119,6 +119,9 @@ async function fightAsActor(context: ScenarioContext, scenario: FightScenario, n
   try {
     const loaded = await pollWithinServerTicks(context.bot, LOAD_BUDGET_TICKS, 1, async () => (seenHealthOf(context.bot, names.target) !== null ? true : undefined));
     if ("ended" in loaded) return { status: "failed", detail: `${names.target} did not load near the bot with its health visible (${loaded.ended})` };
+    // The preparation wounds the target (`health: 16`): a first hit inside that hurt's window does 5 - 4 = 1 damage and sends no
+    // damage_event, so the count and the health disagree (2026-12-20, 10 tps: 4 of 9 runs red, seen in the packets).
+    if (await waitServerTicks(context.bot, HURT_WINDOW_TICKS) === "stalled") return { status: "failed", detail: "the server's clock stood still before the fight" };
     if (scenario.scenario === "stop_on_distance") return await stopOnDistance(context, scenario, names);
     if (scenario.scenario === "stop_on_hits") return await stopOnHits(context, scenario, names);
     return await callOffNoHitBack(context, scenario, names);
