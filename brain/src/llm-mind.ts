@@ -171,7 +171,7 @@ export class LlmMind implements Mind {
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
       // what the player wrote.
       // The model's own reading, held to both ways: a line it says is for others only is never taken on or answered
-      // (live 2026-10-03: lines to "Opus" were taken as orders by both characters), and a line for her is never
+      // unless corrected (`ListenerHold`; live 2026-10-03: lines to "Opus" were taken as orders by both characters), and a line for her is never
       // dropped (she may still answer it with silence).
       // A complaint read as someone else's stays one when the reply comes back as spoken to her.
       const speaksToHer = speaksTo(to, input.persona.username);

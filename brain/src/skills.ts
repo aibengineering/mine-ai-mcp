@@ -191,6 +191,8 @@ export type SkillResult =
     readonly goesOn?: string;
     /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
     readonly sendAgain?: true;
+    /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
+    readonly unconfirmed?: true;
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
     readonly light?: LightOutcome;

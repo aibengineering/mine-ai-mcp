@@ -27,9 +27,13 @@ export type OrderCheckAnswer = { readonly finished: true; readonly summary: stri
 
 const orderCheckSchema = z.object({ finished: z.boolean() });
 
-/** Whether the check is asked: an order's last step ended done and does not go on, outside a situation event. */
+/**
+ * Whether the check is asked: an order's last step ended done and does not go on, outside a situation event. After a step
+ * whose result is not confirmed yet (a give still at the player's feet) the work call decides: the check once closed an
+ * order on it and the items were lost (live 2026-12-19).
+ */
 export function orderCheckRuns(objective: Objective, isEvent: boolean, last: StepRecord | undefined): boolean {
-  return objective.requester !== null && !isEvent && last?.outcome === "done" && last.goesOn === undefined;
+  return objective.requester !== null && !isEvent && last?.outcome === "done" && last.goesOn === undefined && last.unconfirmed !== true;
 }
 
 export function orderCheckSystemPrompt(personaText: string): string {
@@ -59,7 +63,7 @@ export function workGoesOn(steps: readonly StepRecord[]): boolean {
   return shown.some((step, index) => step.goesOn !== undefined && !shown.slice(index + 1).some((later) => closes(later, step)));
 }
 
-/** The numbered steps; every one stays at every level, so the numbers a reply gives do not move. */
+/** The numbered steps; every one stays at every level, only older details are cut. */
 function orderCheckStepsText(shown: readonly StepRecord[], detailChars: number): string {
   if (shown.length === 0) return "Steps you took for it: none.";
   return ["Steps you took for it, oldest first:", ...describeStepLines(shown, detailChars)].join("\n");

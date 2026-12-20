@@ -129,6 +129,23 @@ test("a step that failed is not checked: the check is asked of a step that ended
   assert.equal(action.requests.length, 2);
 }));
 
+// Live 2026-12-19 (order-names T2, count 2): "left 2 oak_log at Steve's feet (not picked up yet)" was called finished and the logs were lost.
+for (const collected of [false, true]) test(`a give whose items the player ${collected ? "took is checked" : "has not taken yet is not checked: the work call decides"}`, onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 3, y: 64, z: 0 } }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_log", dropped: 2 }], recipient: { collected, collectedCount: collected ? 2 : 0 } });
+  const { agent, events, chat, action, check } = checkedAgent(scope, runtime);
+  chat.reply({ say: "On it.", route: "act", request: "give Steve 2 oak logs" }, { say: "Here." });
+  action.reply({ step: { skill: "give_item", player: "Steve", item: "oak_log", count: 2 } });
+  if (collected) check.reply({ finished: true });
+  else action.reply({ done: "Steve has the logs" });
+  await clock.settle(agent.handle(say("Steve", "Ayla, give me 2 oak logs")), 10_000);
+  await clockUntil(clock, () => finishedEvents(events).length === 1);
+  assert.equal(check.requests.length, collected ? 1 : 0);
+  assert.equal(action.requests.length, collected ? 1 : 2);
+}));
+
 // T38 (plan a8 T39): a level_area step that goes on (the zone around Tom has blocks left in other tiles), then the same
 // skill on a clear patch with other coordinates, ended done whole: the order counts as no longer going on, the check is asked.
 test("a step that went on is closed by a whole step of the same skill with another input: the check is asked and ends the order", onClock(async (clock, scope) => {
@@ -238,6 +255,8 @@ test("the check is due after an order's step that ended done, and not in the oth
   assert.equal(dueWith((w) => { w.steps.push({ ...done, outcome: "failed" }); }), false, "the last step failed");
   assert.equal(dueWith((w) => { w.steps.push({ ...done, outcome: "interrupted" }); }), false, "the last step was interrupted");
   assert.equal(dueWith((w) => { w.steps.push({ ...done, goesOn: "tile 2 of 4" }); }), false, "the last step goes on");
+  assert.equal(dueWith((w) => { w.steps.push({ ...done, unconfirmed: true }); }), false, "the last step's result is not confirmed yet");
+  assert.equal(dueWith((w) => { w.steps.splice(0, 1, { ...done, unconfirmed: true }, done); }), true, "a later step ended done: the check reads both");
   assert.equal(dueWith((w) => { w.steps.splice(0, 1, { ...done, step: "build a house", goesOn: "stage 3 of 4" }, done); }), false, "an earlier goesOn is unresolved");
   assert.equal(dueWith((w) => { w.steps.length = 0; }), false, "no step yet");
   const own = newWork({ ...order, requester: null });

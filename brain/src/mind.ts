@@ -209,6 +209,7 @@ export interface StepRecord {
   /** `SkillResult`'s fields of the same names; not shown to the model. */
   readonly goesOn?: string;
   readonly sendAgain?: true;
+  readonly unconfirmed?: true;
   readonly site?: string;
   /** The skill the step ran; not shown to the model. */
   readonly skill?: Step["skill"];

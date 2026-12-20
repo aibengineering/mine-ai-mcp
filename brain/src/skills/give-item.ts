@@ -53,6 +53,8 @@ export async function giveTo(context: SkillContext, player: string, item: string
   const outcome = await context.body.act("drop_item", { items: [{ item_name: item, count }], to_player: player, allow_equipped: true }, `${player} asked me for ${item}.`, { signal: context.signal });
   if (context.signal.aborted) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
   if (outcome.status !== "succeeded") return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome.error) }, taken: null, settled: true, droppedAt: null };
-  const detail = handedOver(outcome.result) === false ? `left ${count} ${item} at ${player}'s feet (not picked up yet)` : `gave ${count} ${item} to ${player}`;
-  return { result: { status: "done", detail }, taken: recipientTook(outcome.result), settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result) };
+  const given: SkillResult = handedOver(outcome.result) === false
+    ? { status: "done", detail: `left ${count} ${item} at ${player}'s feet (not picked up yet)`, unconfirmed: true }
+    : { status: "done", detail: `gave ${count} ${item} to ${player}` };
+  return { result: given, taken: recipientTook(outcome.result), settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result) };
 }
