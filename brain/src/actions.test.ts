@@ -356,3 +356,43 @@ test("the get_items line says it first takes from the chests the bot knows withi
 test("the store_items line says what the code does, in the spec's words", () => {
   assert.equal(skillUsage("store_items", "europe"), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home');
 });
+
+// Plan 2026-12-05-pvp-by-relationship-w2 T1: the two fight steps over the runtime's `fight_player` and `call_off_fight`.
+test("fight_player takes a player and optional stop_when fields in the runtime's ranges; call_off_fight takes a player", () => {
+  const bare = stepSchema.parse({ skill: "fight_player", player: "Tom" });
+  assert.deepEqual(bare, { skill: "fight_player", player: "Tom" });
+  const stops = { target_farther_than: 12, my_health_at_most: 8, target_health_at_most: 4, hits_landed: 3, game_seconds: 30 };
+  assert.deepEqual(stepSchema.parse({ skill: "fight_player", player: "Tom", stop_when: stops }), { skill: "fight_player", player: "Tom", stop_when: stops });
+  assert.deepEqual(stepSchema.parse({ skill: "call_off_fight", player: "Tom" }), { skill: "call_off_fight", player: "Tom" });
+  assert.equal(describeStep(stepSchema.parse({ skill: "fight_player", player: "Tom", stop_when: stops })), "fight Tom until the first stop holds (target_farther_than 12, my_health_at_most 8, target_health_at_most 4, hits_landed 3, game_seconds 30)");
+  assert.equal(describeStep(bare), "fight Tom until one of you dies, runs out of reach or you call it off");
+  assert.equal(describeStep(stepSchema.parse({ skill: "call_off_fight", player: "Tom" })), "call off the fight with Tom");
+  assert.notEqual(stepKey(bare), stepKey(stepSchema.parse({ skill: "fight_player", player: "Ann" })), "the key tells the players apart");
+});
+
+test("a fight_player stop_when field out of the runtime's range, an unknown field or a missing player is refused", () => {
+  const refused = (step: unknown) => stepSchema.safeParse(step).success === false;
+  assert.ok(refused({ skill: "fight_player" }), "a fight names its player");
+  assert.ok(refused({ skill: "fight_player", player: "not a name!" }), "the player is a Minecraft username");
+  // Each bound of the runtime's ranges (`src/actions/fight-player/contract.ts`), both sides of it (T10): the edge is taken, the next value is not.
+  const bounds: [string, accepted: number[], refused: number[]][] = [
+    ["target_farther_than", [3, 64], [2.9, 64.1]], // from just above one hit's knockback
+    ["my_health_at_most", [0, 20], [-1, 20.1]],
+    ["target_health_at_most", [0, 20], [-1, 20.1]],
+    ["hits_landed", [1, 7], [0, 1.5]],
+    ["game_seconds", [1, 600], [0.9, 601]],
+  ];
+  for (const [field, accepted, notAccepted] of bounds) {
+    for (const value of accepted) assert.ok(!refused({ skill: "fight_player", player: "Tom", stop_when: { [field]: value } }), `${field} ${value} is in range`);
+    for (const value of notAccepted) assert.ok(refused({ skill: "fight_player", player: "Tom", stop_when: { [field]: value } }), `${field} ${value} is out of range`);
+  }
+  assert.ok(refused({ skill: "fight_player", player: "Tom", stop_when: { forever: true } }), "an unknown stop field");
+  assert.ok(refused({ skill: "fight_player", player: "Tom", mercy: true }), "an unknown step field");
+  assert.ok(refused({ skill: "call_off_fight" }));
+  assert.ok(refused({ skill: "call_off_fight", player: "Tom", stop_when: {} }));
+});
+
+test("the fight_player and call_off_fight usage lines are the plan's exact words, with no condition on who is fought", () => {
+  assert.equal(skillUsage("fight_player", "europe"), '{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<3-64>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-600>}}  fight that player or bot (it walks up first if they are within 64 blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight');
+  assert.equal(skillUsage("call_off_fight", "europe"), '{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you');
+});

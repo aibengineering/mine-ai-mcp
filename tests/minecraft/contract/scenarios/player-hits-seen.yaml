@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-player-hits-seen
+tags:
+  - contract
+  - exclusive
+description: "What the bot hears of a player it fights or who hits it: the damage_event's type and cause, the other's health metadata, its knockback, the other's death order and id. Contract check tests/minecraft/contract/checks/player-hits-seen.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: player-hits-seen
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - difficulty normal
+  - gamerule naturalRegeneration false
+tick: []
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+    inventory:
+      - item: stone_sword
+        count: 1
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

@@ -19,6 +19,7 @@ import { watch } from "../../test-support/pending.js";
 import { ReflexDriver } from "../control/driver.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { attachHostileReflex } from "./hostile.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 const ZOMBIE = 7;
 /** The cell the bot starts in, and the one a zombie's blow knocks it into (one block east). */
@@ -40,7 +41,7 @@ async function scene(ticksPerSecond: number) {
   h.combat.updateEntityHealth(ZOMBIE, 100_000);
   const runner = new ActionRunner({ clock, worldAge: () => bot.time.age });
   const driver = new ReflexDriver(bot, runner, { now: clock.now });
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const routes: { cell: string; response: string }[] = [];
   let hostile!: ReturnType<typeof attachHostileReflex>;
   // Every route is refused, as in a closed room: "no path found" is the evade's failure, remembered for the cell.

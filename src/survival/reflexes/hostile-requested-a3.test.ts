@@ -17,6 +17,7 @@ import { CombatPerception } from "../perception/combat/observations.js";
 import { FootingRecovery } from "../responses/footing.js";
 import { swingReadiness } from "../weapons/swing-readiness.js";
 import { attachHostileReflex } from "./hostile.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 /** A deferred physical release, independent of fake-clock progress. */
 function barrier() {
@@ -36,7 +37,7 @@ async function fixture(rate: number) {
   h.entities.spawn({ id: 7, name: "pig", entityType: bot.registry.entitiesByName.pig!.id,
     kind: "Passive mobs", position: new Vec3(10.5, 64, 0.5) });
   const navigation = createNavigationRuntime(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const footing = new FootingRecovery(bot, navigation.world);
   const pace = serverTickPace(bot), readiness = swingReadiness(bot);
   const runner = new ActionRunner({ clock, worldAge: () => bot.time.age });

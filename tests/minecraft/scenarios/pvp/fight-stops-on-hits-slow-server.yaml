@@ -1,0 +1,36 @@
+template: ../../templates/toss-rest-distance.yaml
+
+name: fight-stops-on-hits-slow-server
+tags: [regression, reliability]
+description: >-
+  fight_player stops after the second confirmed hit, at ten ticks per second: the same fight as fight-stops-on-hits,
+  with the server's clock halved (plan 2026-12-05-pvp-by-relationship-w1 T6a).
+setup:
+  - "difficulty normal"
+  - "gamerule naturalRegeneration false"
+  - "tick rate 10"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 8 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+params:
+  scenario: stop_on_hits
+  actor: 0
+  target: 1
+  hits_landed: 2
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/fight-player.ts]
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }

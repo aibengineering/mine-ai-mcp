@@ -68,6 +68,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   /** Null: never died; unset: an older runtime sends none. */
   readonly lastDeath?: LastDeath | null;
   readonly recentDeaths?: readonly LastDeath[];
+  /** The players she marked to fight (sorted); unset: none. */
+  readonly foes?: readonly string[];
 }
 
 /** The snapshot one `view_status` reply stands for: the runtime's schema first, then the copy into BotSnapshot. */

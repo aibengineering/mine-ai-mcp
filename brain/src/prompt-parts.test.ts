@@ -10,7 +10,7 @@ import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -168,6 +168,27 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
     if (tier !== "narrate") assert.match(fitted.text, /Places claimed by signs/u, `${tier}: the 200 full claims keep their line`);
   }
+});
+
+test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
+  // Measured at the join into phase5-poc (claude/join-pvp): the hit worst floor is 9450 estimated tokens against
+  // PROMPT_BUDGET.work 10264. At the floor the hit's facts are cut to the kept ones.
+  const input = workHitWorst();
+  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
+  const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
+  const fitted = fit(PROMPT_BUDGET.work - reservedTokens("work"));
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  const { kept, options } = input.situation!.view;
+  const relation = kept.at(-1)!;
+  // The fixture's relation line carries every part the store writes, so the floor is measured on its longest form.
+  for (const piece of [" Lately: ", " you failed to pay ", " gifts: ", " Open: ", "agreed 0 min ago: you give ", "still to give", " for a trade that ended ", " did not take ", " they have ", " they need "]) assert.ok(relation.includes(piece), piece);
+  assert.equal(relation.split("the trade with Attackerxxxxxxxx ended (").length - 1, 3, "the three ended trades the store keeps");
+  assert.equal(relation.split("did not answer when you asked for ").length - 1, 3, "the three lately events, each the longest reason the store writes");
+  const floor = fit(Number.NEGATIVE_INFINITY);
+  assert.ok(floor.text.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is kept");
+  assert.ok(floor.text.includes(`\n- Facts: ${kept.join("; ")}\n- Weigh: `), "the kept Facts line with the relation line is kept");
+  assert.ok(floor.shrunk.includes("situation-event: facts cut to the kept ones"), floor.shrunk.join(" | "));
+  for (const option of options) assert.ok(floor.text.includes(`${option.label}: ${option.form}`), option.label);
 });
 
 test("the work system prompt never names ignore_claims", () => {
@@ -536,12 +557,39 @@ test("without a running step there is no Running now clause and no stop sentence
   assert.ok(situationEventPart(cases[0].situation).render(0).includes('leave this event: {"done":"carry on"}'));
 });
 
+/** What the budget log says of the event part once it is shrunk. */
+const shrunkLabels = (situation: NonNullable<WorkInput["situation"]>) => fitPrompt("", [situationEventPart(situation)], ["situation-event"], 1, 3.4).shrunk;
+
 test("level 1 drops the facts and keeps the weigh line and every form", () => {
   const situation = nightSituation();
   const text = situationEventPart(situation).render(1);
   assert.doesNotMatch(text, /- Facts: /u);
   assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now"));
   for (const option of situation.view.options) assert.ok(text.includes(`${option.label}: ${option.form}`), option.label);
+  assert.deepEqual(shrunkLabels(nightSituation()), ["situation-event: facts line dropped"]);
+});
+
+/** A hit by Bob beside a zombie while `get_items` runs for the gathering goal, Bob already among the foes. */
+function bobHit(): NonNullable<WorkInput["situation"]> {
+  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], relation: "You and Bob: 40, you like Bob." } };
+  const snapshot: BotSnapshot = { ...snapshotWith([]), health: 17, foes: ["Bob"], armourPoints: 0, combat: { melee: null, bow: null, arrows: 0, shield: null } };
+  const view = situationView({
+    info, snapshot, places: [], objective: gather, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: gather,
+    deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 2_000,
+  });
+  return { info, view, objective: gather, running: "get_items", deciding: true };
+}
+
+test("a hit at level 1 keeps who hit, the hostiles beside and the relation line; the health and the fight go", () => {
+  const event = '- Event: Bob hit you. Running now: get_items for "gather the iron".';
+  const rest = [
+    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal",
+    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first.',
+  ];
+  const part = situationEventPart(bobHit());
+  assert.equal(part.render(0), [event, "- Facts: Bob hit you (player_attack); a zombie was beside you; your health 17/20; You and Bob: 40, you like Bob.; you are fighting: Bob", ...rest].join("\n"));
+  assert.equal(part.render(1), [event, "- Facts: Bob hit you (player_attack); a zombie was beside you; You and Bob: 40, you like Bob.", ...rest].join("\n"));
+  assert.deepEqual(shrunkLabels(bobHit()), ["situation-event: facts cut to the kept ones"]);
 });
 
 test("fitPrompt reaches the event part when the deficit needs it", () => {

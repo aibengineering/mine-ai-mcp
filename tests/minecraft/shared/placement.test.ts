@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadScenario, type Scenario } from "mine-labs";
+import { canResetScenario, loadScenario, worldCompatibilityKey, type Scenario } from "mine-labs";
 import { laneOf } from "../arena/lanes.ts";
 import { loadAllScenarios } from "../arena/all-scenarios.ts";
 import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
@@ -178,6 +178,25 @@ test("a gamerule answer yields its value", () => {
 test("an answer that is not a gamerule value is null, so a defaults read can name the rule it failed on", () => {
   assert.equal(parseGameruleAnswer("Incorrect argument for command"), null);
 });
+
+// The real settings, shift, world key and reset rule, on a scenario with a reset: only the server properties may stop a reuse here.
+const realRules: ArenaPorts = { ...accepting, settingsOf, shiftScenario, worldCompatibilityKey, canResetScenario };
+
+const withProperties = (scenario: Scenario, properties: Record<string, string>): Scenario => ({ ...scenario, server: { properties } });
+
+for (const { what, shape } of OWN_PATHS) {
+  test(`a scenario with server properties ${what}: an exclusive server of its own, never reused, keyed apart from the same world without them`, () => {
+    const resettable = { ...fixtureScenario(10), reset: ["fill -6 -60 -6 6 -55 6 air"] };
+    const tagged = { ...resettable, tags: ["exclusive"] };
+    const placed = (scenario: Scenario) => ownOf(placeScenario(shape(scenario), FRESH_SERVER_GAMERULES, realRules));
+    const off = placed(withProperties(what === "refused by the shift" ? resettable : tagged, { pvp: "false" }));
+    assert.equal(placeScenario(fixtureScenario(10), FRESH_SERVER_GAMERULES).kind, "lane", "the same scenario without them shares a server");
+    assert.equal(placed(tagged).reusable, true, "the same scenario without them is reused");
+    assert.equal(off.reusable, false);
+    assert.equal(off.exclusive, true);
+    assert.notEqual(off.key, placed(tagged).key);
+  });
+}
 
 test("the gamerules a scenario sets, and Mine Labs' flat-world doMobSpawning, are found by asking its settings with no defaults", () => {
   const scenario = { ...fixtureScenario(10), world: { ...fixtureScenario(10).world, gamerules: { doFireTick: false, randomTickSpeed: 0 } } };

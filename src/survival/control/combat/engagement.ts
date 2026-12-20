@@ -45,7 +45,7 @@ export async function runEngagement(signal: AbortSignal, operations: EngagementO
       const pursuitStop = operations.pursuitStopReason?.();
       if (pursuitStop != null) return { ...evidence, kind: "unreachable", observation: pursuitStop };
       // The caller's own goal is met: the target is no longer this engagement's.
-      if (operations.satisfied?.()) return { ...evidence, kind: "target_lost" };
+      if (operations.satisfied?.()) return { ...evidence, kind: "goal_met" };
       const response = decideCombatResponse(facts, operations.purpose);
       operations.record(facts, response);
       // The fight's own health boundary: the reflex's next decision runs the hide or evade this one named.

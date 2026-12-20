@@ -42,7 +42,7 @@ export interface FightRequest {
   readonly signal: AbortSignal;
   readonly ownerSignal: AbortSignal;
   readonly minimumHealth: number;
-  /** The caller's own goal: once true, the fight ends `target_lost` at its next tactic boundary. */
+  /** The caller's own goal: once true, the fight ends `goal_met` at its next tactic boundary. */
   readonly satisfied?: () => boolean;
   readonly pursuit?: CombatPursuitControl;
 }
@@ -176,6 +176,7 @@ export class FightScene implements Disposable {
     const facts = observeCombatDecision(this.bot, {
       resolvedIds: this.perception.resolvedIds,
       attackerIds: this.perception.attackerIds,
+      foes: this.perception.foes,
       perception: this.perception,
       policy: this.policy.combat,
       food: this.policy.food,

@@ -14,8 +14,10 @@
  */
 import { Vec3 } from "vec3";
 import type { Entity } from "prismarine-entity";
+import { damageTypeId } from "../damage-types.js";
 import type { ServerEntities } from "./fake-bot-entities.js";
 import { BOAT_NAME, inEntityReach } from "./fake-bot-entity-reach.js";
+import { PLAYER_KNOCKBACK_TICKS, type FakeOtherPlayers } from "./fake-bot-other-players.js";
 import { type MobKnockback, attachMobKnockback } from "./fake-bot-mob-knockback.js";
 import { attachFakeFireballs } from "./fake-bot-fireballs.js";
 import { attachFakeShots } from "./fake-bot-shots.js";
@@ -38,8 +40,11 @@ function lookingAt(bot: FakeBot): Vec3 {
 export interface FakeCombat {
   /** A creature on the client is hurt by `sourceId` (null: no source) for `amount`: the hurt window and the death apply. */
   hurt(entityId: number, sourceId: number | null, amount: number): void;
-  /** The bot is hurt by `sourceId` (null: no source) for `amount`, pushed away from it: `damage_event`, `entity_velocity`, `update_health`; at 0 she dies. With `arrowId` (an arrow on the bot) it is `/damage ... arrow by <arrow> from <source>`: type `arrow`, the arrow the direct source. */
-  hurtBot(amount: number, sourceId: number | null, arrowId?: number): void;
+  /**
+   * The bot is hurt by `sourceId` (null: no source) for `amount`, pushed away from it: `damage_event`, `entity_velocity`, `update_health`; at 0 she dies. With `arrowId` (an arrow on the bot) it is `/damage ... arrow by <arrow> from <source>`: type `arrow`, the arrow the direct source.
+   * `damageType` (a bare name, `player_attack`) is the type the event names; without it the type is `generic`, `mob_attack` or `arrow` by the source.
+   */
+  hurtBot(amount: number, sourceId: number | null, arrowId?: number, damageType?: string): void;
   /** A creature swings its arm (`animation` 0, `entitySwingArm`). */
   swing(entityId: number): void;
   /** A creature dies at once (`/kill`): `entity_status` 3, its removal after the death animation. */
@@ -63,7 +68,7 @@ export interface FakeCombat {
   explode(position: Vec3): void;
 }
 
-type CombatParts = { server: FakeServer; inventory: FakeInventory; entities: ServerEntities; swing: Swing };
+type CombatParts = { server: FakeServer; inventory: FakeInventory; entities: ServerEntities; swing: Swing; players: FakeOtherPlayers };
 
 /** The death animation keeps a dead mob on the client for 945 ms. */
 const DEATH_ANIMATION_TICKS = 19;
@@ -81,14 +86,6 @@ interface Creature {
   invulnerableTicks: number;
   lastHurt: number;
   dying: boolean;
-}
-
-/** The id the server gives a damage type: its place in the registry the login sends. */
-function damageTypeId(bot: FakeBot, name: string): number {
-  const { loginPacket } = bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } };
-  const index = loginPacket.dimensionCodec["minecraft:damage_type"]!.entries.findIndex(({ key }) => key === `minecraft:${name}`);
-  if (index < 0) throw new Error(`the registry has no damage type ${name}`);
-  return index;
 }
 
 /** The server's ticks, what runs after some of them, and the packets it sends to the client. */
@@ -180,9 +177,10 @@ function killCreature(bot: FakeBot, parts: CombatParts, sender: Sender, entity: 
   });
 }
 
-/** Whether a hit on `entity` hurts it: a creature that is not the bot or a boat (a boat's answer is `fake-bot-boat-damage.ts`). */
-function isHurtable(bot: FakeBot, entity: Entity | undefined): entity is Entity {
-  return entity !== undefined && entity !== bot.entity && !BOAT_NAME.test(entity.name ?? "") && !NOT_HURTABLE_TYPES.has(entity.type);
+/** Whether a hit on `entity` hurts it: a creature that is not the bot or a boat (a boat's answer is `fake-bot-boat-damage.ts`), or a tracked other player. */
+function isHurtable(bot: FakeBot, entity: Entity | undefined, players: FakeOtherPlayers): entity is Entity {
+  if (entity === undefined || entity === bot.entity || BOAT_NAME.test(entity.name ?? "")) return false;
+  return players.isTracked(entity.id) || !NOT_HURTABLE_TYPES.has(entity.type);
 }
 
 /** The server's sprint flag of the bot: `entity_action` 3 and 4, which a hit that gets the sprint bonus clears (`Player.attack`). */
@@ -198,18 +196,19 @@ function trackSprint(server: FakeServer): { readonly active: () => boolean; read
 
 /** The creatures' and the bot's hurt windows, hurts and deaths, each told to the client as the server tells it. */
 function createHurts(bot: FakeBot, parts: CombatParts, sender: Sender, knock: MobKnockback, beforeBotHurt: ReadonlySet<() => void>) {
-  const creatures = new Map<number, Creature>();
+  /** Keyed by the entity object: a player that dies and comes back under the same id is a new creature with its own health. */
+  const creatures = new Map<Entity, Creature>();
   const botWindow: Creature = { health: bot.health, invulnerableTicks: 0, lastHurt: 0, dying: false };
   onServerTick(parts.server, () => {
     for (const creature of [botWindow, ...creatures.values()]) creature.invulnerableTicks = Math.max(0, creature.invulnerableTicks - 1);
   });
   const healthKeyOf = (entity: Entity) => bot.registry.entitiesByName[entity.name!]?.metadataKeys?.indexOf("health") ?? -1;
   const creatureOf = (entity: Entity): Creature => {
-    const known = creatures.get(entity.id);
+    const known = creatures.get(entity);
     if (known !== undefined) return known;
     const filed: unknown = Reflect.get(entity.metadata, healthKeyOf(entity));
     const created = { health: typeof filed === "number" ? filed : DEFAULT_MOB_HEALTH, invulnerableTicks: 0, lastHurt: 0, dying: false };
-    creatures.set(entity.id, created);
+    creatures.set(entity, created);
     return created;
   };
 
@@ -285,11 +284,12 @@ type PlayerAttackParts = {
   readonly sprint: ReturnType<typeof trackSprint>;
   readonly knock: MobKnockback;
   readonly hurtCreature: ReturnType<typeof createHurts>["hurtCreature"];
+  readonly afterTicks: Sender["afterTicks"];
 };
 
 /** `entities.js:860-873`: A2's `attack` writes the packet; a boat's answer is `fake-bot-boat-damage.ts`. */
-function attachPlayerAttacks(bot: FakeBot, parts: CombatParts, { fireballs, sprint, knock, hurtCreature }: PlayerAttackParts): void {
-  const { swing } = parts;
+function attachPlayerAttacks(bot: FakeBot, parts: CombatParts, { fireballs, sprint, knock, hurtCreature, afterTicks }: PlayerAttackParts): void {
+  const { swing, players } = parts;
   parts.server.onPacket("use_entity", (data) => {
     const { target, mouse } = data as { target: number; mouse: number };
     if (mouse !== 1) return;
@@ -301,13 +301,16 @@ function attachPlayerAttacks(bot: FakeBot, parts: CombatParts, { fireballs, spri
         if (fireballHit === "deflected") swing.startOver();
         return;
       }
-      if (!isHurtable(bot, entity) || !inEntityReach(bot, parts.server, entity)) return;
+      if (!isHurtable(bot, entity, players) || !inEntityReach(bot, parts.server, entity)) return;
       const weapon = weaponOf(parts.inventory.heldItem?.name);
       const damage = swingDamage(weapon, swing.ticksSince());
       const sprintBonus = sprint.active() && swingStrength(weapon, swing.ticksSince()) > SPRINT_BONUS_ABOVE_STRENGTH;
       swing.startOver();
+      const away = entity.position.minus(bot.entity.position);
       const result = hurtCreature(entity, bot.entity, damage, "player_attack", () => {
-        knock.push(entity, entity.position.minus(bot.entity.position), KNOCKBACK_SIDEWAYS);
+        // A player is moved by its own push, `PLAYER_KNOCKBACK_TICKS` later (`fake-bot-other-players.ts`); a creature by the mob push.
+        if (players.isTracked(entity.id)) return void afterTicks(PLAYER_KNOCKBACK_TICKS, () => players.knockedBack(entity.id, away));
+        knock.push(entity, away, KNOCKBACK_SIDEWAYS);
         if (sprintBonus) knock.push(entity, lookingAt(bot), SPRINT_KNOCKBACK);
       });
       if (sprintBonus && result !== "missed") sprint.clear();
@@ -331,7 +334,7 @@ export function attachFakeCombat(bot: FakeBot, parts: CombatParts): FakeCombat {
   const burn = attachFakeBurn(bot, { server: parts.server, deaths: sender.deaths, hurtTheBot });
   const shootBot = attachFakeShots(bot, { entities: parts.entities, afterTicks: sender.afterTicks, burn, hurtTheBot, pushBot });
 
-  attachPlayerAttacks(bot, parts, { fireballs, sprint, knock, hurtCreature });
+  attachPlayerAttacks(bot, parts, { fireballs, sprint, knock, hurtCreature, afterTicks: sender.afterTicks });
 
   return {
     updateEntityHealth: (entityId, health) => updateEntityHealth(bot, entityId, health, { creatureOf, announceHealth }),
@@ -341,12 +344,12 @@ export function attachFakeCombat(bot: FakeBot, parts: CombatParts): FakeCombat {
       const source = sourceId === null ? null : (bot.entities[sourceId] ?? null);
       hurtCreature(entity, source, amount, source?.name === "player" ? "player_attack" : source === null ? "generic" : "mob_attack");
     },
-    hurtBot: (amount, sourceId, arrowId) => {
+    hurtBot: (amount, sourceId, arrowId, damageType) => {
       const source = sourceId === null ? null : (bot.entities[sourceId] ?? null);
       if (sourceId !== null && source === null) throw new Error(`no entity ${sourceId} on the bot to hurt her from`);
       const arrow = arrowId === undefined ? undefined : bot.entities[arrowId];
       if (arrowId !== undefined && arrow === undefined) throw new Error(`no entity ${arrowId} on the bot to hurt her by`);
-      const type = source === null ? "generic" : arrow === undefined ? "mob_attack" : "arrow";
+      const type = damageType ?? (source === null ? "generic" : arrow === undefined ? "mob_attack" : "arrow");
       hurtTheBot(amount, source, type, source === null ? null : knockbackFrom((arrow ?? source).position, bot.entity.position), arrow === undefined ? {} : { direct: arrow });
     },
     swing: (entityId) => {

@@ -26,6 +26,10 @@ export interface OtherPlayer {
   setGameMode(mode: OtherPlayerMode): Promise<void>;
   /** The player logs out. */
   leave(): Promise<void>;
+  /** `/damage <name> <amount>` (type generic, no source): the player's health drops by `amount`; the client hears it in its metadata, the check waits for it. */
+  hurt(amount: number): Promise<void>;
+  /** `/kill <name>`: the player dies and the server brings them back with the same entity id (the check waits for the removal and the return). */
+  kill(): Promise<void>;
 }
 
 /** Mineflayer keeps the ridden entity on the bot too; its typings leave it out. */
@@ -67,8 +71,8 @@ export interface ContractSubject {
   setWeather(weather: Weather): Promise<void>;
   /** The server spawns `stack` as an item entity at `position` (a world position: `world` of a local one), pickable after `pickupDelayTicks`; resolves with it once the client has it. */
   summonItem(stack: { readonly name: string; readonly count: number }, position: Vec3, pickupDelayTicks: number): Promise<Entity>;
-  /** Another actor hurts the bot (`/damage`: a mob's attack by `sourceId`, an arrow `arrowId` shot by it, or no source); resolves once the client heard the hurt. */
-  hurtBot(amount: number, sourceId: number | null, arrowId?: number): Promise<void>;
+  /** Another actor hurts the bot (`/damage`: a mob's attack by `sourceId`, an arrow `arrowId` shot by it, or no source); `damageType` names the type (`minecraft:thorns`, `on_fire`, ...) in place of the default. Resolves once the client heard the hurt. */
+  hurtBot(amount: number, sourceId: number | null, arrowId?: number, damageType?: string): Promise<void>;
   /** The server kills a mob (`/kill`); resolves once the client heard it die. */
   kill(entityId: number): Promise<void>;
   /** Set a tracked entity's health through a server edit; the check waits for its metadata answer. */
@@ -134,10 +138,13 @@ function selectorOf(entity: Entity): string {
 }
 
 /** The damage type and source of a `/damage`: a mob's attack by `sourceId`, an arrow (`by` the arrow, `from` the shooter), or `generic` with none. */
-function damageSourceArguments(bot: Bot, sourceId: number | null, arrowId: number | undefined): string {
-  if (sourceId === null) return "minecraft:generic";
-  const shooter = selectorOf(bot.entities[sourceId]!);
-  return arrowId === undefined ? `minecraft:mob_attack by ${shooter}` : `minecraft:arrow by ${selectorOf(bot.entities[arrowId]!)} from ${shooter}`;
+function damageSourceArguments(bot: Bot, sourceId: number | null, arrowId: number | undefined, damageType: string | undefined): string {
+  if (sourceId === null) return `minecraft:${damageType ?? "generic"}`;
+  const source = bot.entities[sourceId]!;
+  // A player is named by its name (`by Other`); a mob by its selector.
+  const shooter = source.type === "player" ? source.username! : selectorOf(source);
+  if (arrowId !== undefined) return `minecraft:${damageType ?? "arrow"} by ${selectorOf(bot.entities[arrowId]!)} from ${shooter}`;
+  return `minecraft:${damageType ?? "mob_attack"} by ${shooter}`;
 }
 
 /** Resolve with the first `event` for which `wanted` holds, or throw after the wall bound (the command did nothing: is the bot op?). */
@@ -380,8 +387,8 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     },
     summonItem: (stack, position, pickupDelayTicks) =>
       afterAnswer(() => entities.spawn({ name: "item", position, item: stack, pickupDelayTicks }), "summonItem"),
-    async hurtBot(amount, sourceId, arrowId) {
-      await afterAnswer(() => combat.hurtBot(amount, sourceId, arrowId), "hurtBot");
+    async hurtBot(amount, sourceId, arrowId, damageType) {
+      await afterAnswer(() => combat.hurtBot(amount, sourceId, arrowId, damageType), "hurtBot");
     },
     async kill(entityId) {
       await afterAnswer(() => combat.kill(entityId), "kill");
@@ -506,9 +513,9 @@ export function serverContractSubject(bot: Bot, arena: ArenaFrame): ContractSubj
       return spawned;
     },
     mobTakesItem: (mob, item) => waitForMobPickup(bot, { now, wait }, mob, item),
-    async hurtBot(amount, sourceId, arrowId) {
+    async hurtBot(amount, sourceId, arrowId, damageType) {
       const heard = heardWithin(bot, "entityHurt", (entity: Entity) => entity === bot.entity, "/damage");
-      const source = damageSourceArguments(bot, sourceId, arrowId);
+      const source = damageSourceArguments(bot, sourceId, arrowId, damageType);
       bot.chat(`/damage ${bot.username} ${amount} ${source}`);
       await heard;
     },

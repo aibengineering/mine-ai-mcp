@@ -34,7 +34,7 @@ import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.t
 import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
@@ -129,7 +129,7 @@ export class Agent {
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -162,6 +162,7 @@ export class Agent {
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
+      fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
       modelFailed: (error) => this.modelFailures.failed(error),
       resetModelFailures: () => this.modelFailures.reset(),
       runSignal: () => this.runSignal,
@@ -292,7 +293,9 @@ export class Agent {
   private async readChat(unreadable: boolean): Promise<boolean> {
     try {
       const { messages, hurts } = await this.options.runtime.readEvents();
-      for (const hurt of hurts) this.relations?.hurt(hurt);
+      // The hits are scored first, so a raised hit's relation line already shows them. A failed status read loses that read's hits (logged, not retried).
+      const scored = Promise.all(hurts.map((hurt) => this.relations?.hurt(hurt)));
+      void this.situations.raiseHits(hurts, scored).catch((error: unknown) => this.options.log(`could not raise the hits of this read (not retried): ${String(error)}`));
       for (const message of messages) if (takeMessage(this.chatHost, message)) this.wakeChat?.();
       return false;
     } catch (error) {
@@ -344,7 +347,7 @@ export class Agent {
     this.situations.dropWaitingChoice("an order");
     const current = this.stack.at(-1);
     current?.step?.abort();
-    this.stack.push(newWork(objective, whisperTo));
+    pushAbove(this.stack, newWork(objective, whisperTo));
     this.journalObjective("taken", objective, duringTrade);
     this.wake?.();
   }
@@ -355,7 +358,7 @@ export class Agent {
     const running = topWork(this.stack)?.objective.requester ?? null;
     if (running !== null && !isGiveTo(h, running)) return this.queue(objective);
     this.stack.at(-1)?.step?.abort();
-    this.stack.push(newWork(objective));
+    pushAbove(this.stack, newWork(objective));
     this.journalObjective("taken", objective);
     this.wake?.();
   }
@@ -381,7 +384,7 @@ export class Agent {
   private queue(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
     const work = newWork(objective, whisperTo);
     const top = topWork(this.stack);
-    if (top === undefined) this.stack.push(work);
+    if (top === undefined) pushAbove(this.stack, work);
     else this.stack.splice(this.stack.indexOf(top), 0, work);
     this.journalObjective("queued", objective, duringTrade);
     this.wake?.();

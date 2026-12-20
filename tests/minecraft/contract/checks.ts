@@ -64,6 +64,7 @@ import { occupiedFireDig } from "./checks/occupied-fire-dig.ts";
 import { equipHandAndOffHand } from "./checks/equip-hand-and-off-hand.ts";
 import { farPlayerPosition } from "./checks/far-player-position.ts";
 import { findBlocksMatching } from "./checks/find-blocks-matching.ts";
+import { playerHitsSeen, playerHitsSeenPvpOff } from "./checks/player-hits-seen.ts";
 import { lavaBesideHead } from "./checks/lava-beside-head.ts";
 import { lavaOverHole } from "./checks/lava-over-hole.ts";
 import { lavaOverPassable } from "./checks/lava-over-passable.ts";
@@ -130,6 +131,8 @@ export interface ContractFixture {
   readonly weather?: Weather;
   /** The server's ticks a second set before the check (`tick rate`); the fake server runs at it too, as a server behind its schedule (`FakeServerOptions.ticksPerSecond`: no catch-up after a stop, which a game at a set rate may do, unmeasured). 20 when omitted. */
   readonly tickRate?: number;
+  /** Whether players regenerate health (`gamerule naturalRegeneration`) set before the check; the server's default is true. A check that reads a player's health sets it false. */
+  readonly naturalRegeneration?: boolean;
   /**
    * `nbt` is the raw SNBT the server summons the entity with (Mine Labs `entities[].nbt`); the fake does not read it.
    * `passengers` are entities (by name) that ride it from the start, on both sides: the server gets them as `Passengers` nbt.
@@ -170,6 +173,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   ...BLOCK_OFFSET_ASSAY_CHECKS,
   dragonZeroHealth,
   heightmapInChunkPacket,
+  playerHitsSeen,
+  playerHitsSeenPvpOff,
   serverTags,
   combatDataMobs,
   ...COMBAT_DATA_ITEM_CHECKS,

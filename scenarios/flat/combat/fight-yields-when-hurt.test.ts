@@ -4,7 +4,7 @@ import { getEventListeners } from "node:events";
 import test from "node:test";
 import { spyOn } from "bun:test";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
-import { observeDamageRegistry } from "../../../src/world/damage-registry.ts";
+import { damageTypeId, hearDamageTypes } from "../../../src/test-support/damage-types.ts";
 import { declareProductiveProgress } from "../../../tests/minecraft/drivers/productive-progress.ts";
 import * as scenarioRuntime from "../../src/runtime.ts";
 import type { MineAiScenarioContext } from "../../src/scenario-client.ts";
@@ -22,12 +22,6 @@ const ZOMBIE = 61;
 type Outcome = Encounter["outcome"];
 type Batch = { encounters?: Encounter[]; limits?: Awaited<ReturnType<YieldRead>>["limits"]; failures?: Awaited<ReturnType<YieldRead>>["failures"] };
 
-/** The damage types the fake's own login packet lists: the host's registry observer fills its table from them. */
-function damageTypeEntries(bot: ReturnType<typeof createFakeBot>["bot"]): { key: string }[] {
-  const { loginPacket } = bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } };
-  return loginPacket.dimensionCodec["minecraft:damage_type"]!.entries;
-}
-
 /** One published encounter; only response and outcome matter to the judge. */
 function encounter(response: Encounter["response"], outcome: Outcome): Encounter {
   return { response, outcome, reason: "wounded", interrupted: null, healthBefore: 9, healthAfter: 9, attacks: 0, combatStyles: [],
@@ -42,8 +36,7 @@ function fixture(rate = 20, timePacketYet = true, health = 9) {
     entities: { [ZOMBIE]: { name: "zombie", position: { x: 1, y: 64, z: 0 } } } });
   const { bot, server } = harness;
   // The host installs the damage registry before login and the login packet fills it: its listeners belong to the host, not to the code under test.
-  observeDamageRegistry(bot);
-  bot._client.emit("registry_data", { id: "minecraft:damage_type", entries: damageTypeEntries(bot) });
+  hearDamageTypes(bot);
   const controller = new AbortController();
   const context = { bot, signal: controller.signal, log: () => {}, progress: () => {}, scenario: {
     entities: [{ type: "minecraft:zombie" }, { type: "minecraft:zombie" }],
@@ -277,7 +270,7 @@ test("only a declared mob's mob attack on the bot is a native contact", async ()
   await f.clock.advance(1_000);
   combat.hurtBot(1, ZOMBIE);
   assert.equal(contact.hits(), 2);
-  const magic = damageTypeEntries(f.bot).findIndex(({ key }) => key === "minecraft:magic");
+  const magic = damageTypeId(f.bot, "magic");
   f.bot._client.emit("damage_event", { entityId: f.bot.entity.id, sourceTypeId: magic, sourceCauseId: ZOMBIE + 1, sourceDirectId: ZOMBIE + 1 });
   assert.equal(contact.hits(), 2, "a zombie hit not announced as a mob attack");
   contact.close();

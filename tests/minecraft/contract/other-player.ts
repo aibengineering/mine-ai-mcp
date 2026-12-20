@@ -12,7 +12,7 @@ import type { OtherPlayer } from "./subject.ts";
 const ANSWER_SLICE_MS = 50;
 
 /** The fake server's second player: joins two blocks from the bot, every command answered one slice later. */
-export async function joinOnFake({ bot, clock, server, otherPlayers }: FakeHarness, name: string): Promise<OtherPlayer> {
+export async function joinOnFake({ bot, clock, server, otherPlayers, combat }: FakeHarness, name: string): Promise<OtherPlayer> {
   let joined: ReturnType<typeof otherPlayers.join> | undefined;
   server.answer(() => void (joined = otherPlayers.join(name, bot.entity.position.offset(2, 0, 0))));
   await clock.advance(ANSWER_SLICE_MS);
@@ -24,6 +24,9 @@ export async function joinOnFake({ bot, clock, server, otherPlayers }: FakeHarne
     moveTo: (position) => act(() => joined!.moveTo(position)),
     setGameMode: (mode) => act(() => joined!.setGameMode(mode)),
     leave: () => act(() => joined!.leave()),
+    // `/damage` on the server: a generic hurt of the player's entity, as the hurt window and the health metadata take it
+    hurt: (amount) => act(() => combat.hurt(joined!.entity()!.id, null, amount)),
+    kill: () => act(() => joined!.kill()),
   };
 }
 
@@ -51,6 +54,12 @@ export async function joinOnServer(bot: Bot, name: string): Promise<OtherPlayer>
     },
     async leave() {
       player.end();
+    },
+    async hurt(amount) {
+      bot.chat(`/damage ${name} ${amount}`);
+    },
+    async kill() {
+      bot.chat(`/kill ${name}`);
     },
   };
 }

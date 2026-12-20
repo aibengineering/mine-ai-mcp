@@ -134,6 +134,16 @@ for (const [name, overrides] of [
   });
 }
 
+test("a server made with properties of its own is never taken for the version's world: its view distance may be the scenario's", async () => {
+  await withTemplates(async ({ cacheDir, worldDir, calls, census, templates }) => {
+    makeTemplate(cacheDir, keyOf(census));
+    templates.observe(request({ kind: "single", properties: { "view-distance": String(VIEW_CHUNKS) } }), FLAT_PROPERTIES);
+    // Nothing was observed, so a lane server finds no facts.
+    assert.equal(await templates.prepare(request(), worldDir), null);
+    assert.equal(calls.length, 0);
+  });
+});
+
 test("a default world gets nothing, and its server.properties (level-type normal) is never taken for the flat generator lines", async () => {
   await withTemplates(async ({ cacheDir, worldDir, calls, census, templates }) => {
     makeTemplate(cacheDir, keyOf(census));

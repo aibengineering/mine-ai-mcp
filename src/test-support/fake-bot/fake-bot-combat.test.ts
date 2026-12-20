@@ -8,6 +8,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { type FakeBotOptions, type FakeHarness, createFakeBot } from "./fake-bot.js";
 import { itemOf } from "./fake-inventory.js";
+import { damageTypeId } from "../damage-types.js";
 
 const FEET = new Vec3(0.5, -60, 0.5);
 const ZOMBIE_ID = 7;
@@ -268,7 +269,6 @@ const BLAZE_ID = 10;
 function shooters(options: FakeBotOptions = {}): FakeHarness {
   return fight({ entities: { [ZOMBIE_ID]: { name: "zombie", position: new Vec3(0.5, -60, 2.5) }, [SKELETON_ID]: { name: "skeleton", position: new Vec3(4.5, -60, 0.5) }, [BLAZE_ID]: { name: "blaze", position: new Vec3(-3.5, -60, 0.5) } }, ...options });
 }
-const damageTypeOf = (harness: FakeHarness, name: string) => (harness.bot.registry as unknown as { loginPacket: { dimensionCodec: Record<string, { entries: { key: string }[] }> } }).loginPacket.dimensionCodec["minecraft:damage_type"]!.entries.findIndex(({ key }) => key === `minecraft:${name}`);
 
 test("an arrow shot at the bot is heard spawning, then lands: damage_event naming the shooter and the arrow, the arrow gone, the health, a push a tick later", async () => {
   const harness = shooters();
@@ -283,7 +283,7 @@ test("an arrow shot at the bot is heard spawning, then lands: damage_event namin
   const arrow = Object.values(harness.bot.entities).find(({ name }) => name === "arrow")!;
   await harness.clock.advance(200);
   assert.deepEqual(heard, ["+arrow", "damage", "-arrow", "push"]);
-  assert.deepEqual(damage.map(({ sourceTypeId, sourceCauseId, sourceDirectId }) => ({ sourceTypeId, sourceCauseId, sourceDirectId })), [{ sourceTypeId: damageTypeOf(harness, "arrow"), sourceCauseId: SKELETON_ID + 1, sourceDirectId: arrow.id + 1 }]);
+  assert.deepEqual(damage.map(({ sourceTypeId, sourceCauseId, sourceDirectId }) => ({ sourceTypeId, sourceCauseId, sourceDirectId })), [{ sourceTypeId: damageTypeId(harness.bot, "arrow"), sourceCauseId: SKELETON_ID + 1, sourceDirectId: arrow.id + 1 }]);
   assert.equal(harness.bot.health, 17);
   const push = harness.bot.entity.velocity;
   assert.ok(Math.abs(push.x - -0.2184) < 0.01 && Math.abs(push.y - 0.2752) < 0.01 && push.z === 0, `pushed ${push}`);
@@ -303,7 +303,7 @@ test("a small fireball sets the bot on fire before it hurts her: 1 of on_fire da
   const burns: number[] = [];
   const healths: number[] = [];
   const { clock, bot } = harness;
-  const onFire = damageTypeOf(harness, "on_fire");
+  const onFire = damageTypeId(harness.bot, "on_fire");
   bot._client.on("damage_event", (packet: { entityId: number; sourceTypeId: number }) => void (packet.entityId === bot.entity.id && packet.sourceTypeId === onFire && burns.push(clock.now())));
   bot.on("health", () => void healths.push(bot.health));
   const flagged = () => Number(bot.entity.metadata[0] ?? 0) & 1;
@@ -519,7 +519,7 @@ test("a ball hit out of reach flies on at the bot, hurts her for 6 whatever the 
   assert.deepEqual(order, ["damage", "explosion", "gone"]);
   assert.equal(damage[0]!.sourceCauseId, ball.id + 1);
   assert.equal(damage[0]!.sourceDirectId, ball.id + 1);
-  assert.equal(damage[0]!.sourceTypeId, damageTypeOf(harness, "unattributed_fireball"));
+  assert.equal(damage[0]!.sourceTypeId, damageTypeId(harness.bot, "unattributed_fireball"));
   assert.equal(harness.bot.health, 14, "6 whatever the difficulty; the blast inside her hurt window costs no more");
   assert.ok(harness.bot.entity.velocity.norm() > 0, "the blast pushes her");
 });

@@ -91,6 +91,7 @@ export class LabsServerFactory implements ServerFactory {
       // 1.21.4 pauses a server empty for 60 s (32 times in step 6b, 2026-10-23): the first trial after a pause differs from the others'.
       pauseWhenEmptySeconds: 0,
       enableCommandBlocks: request.kind === "shared", maxHeap: `${request.heapMb}M`,
+      properties: request.properties,
     };
     let labs: LabsHandle | undefined;
     let templated: TemplatedWorld | null = null;

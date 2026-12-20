@@ -50,3 +50,35 @@ test("a player who leaves is gone from the tab list and the entities", async () 
   assert.equal(bot.players.Watched, undefined);
   assert.equal(Object.values(bot.entities).some((entity) => entity.username === "Watched"), false);
 });
+
+test("a player who leaves while tracked is untracked, and joining again under its name is tracked as a new entity (the next action)", async () => {
+  const { harness, player, east } = withPlayer();
+  const { bot, clock, otherPlayers } = harness;
+  const oldId = entityOf(bot)!.id;
+  player.leave();
+  await clock.advance(SLICE_MS);
+  assert.equal(otherPlayers.isTracked(oldId), false);
+  assert.equal(entityOf(bot), null);
+  otherPlayers.join("Watched", east(2));
+  await clock.advance(SLICE_MS);
+  const rejoined = entityOf(bot);
+  assert.ok(rejoined, "the player who joined again is tracked");
+  assert.equal(otherPlayers.isTracked(rejoined.id), true);
+  assert.equal(otherPlayers.isTracked(oldId), false);
+});
+
+test("a creature spawned while a player is dead takes its own id, and the player comes back under the id it died with", async () => {
+  const { harness, player } = withPlayer();
+  const { bot, clock, otherPlayers } = harness;
+  const playerId = entityOf(bot)!.id;
+  player.kill();
+  await clock.advance(SLICE_MS);
+  assert.equal(entityOf(bot), null);
+  const creature = harness.entities.spawn({ name: "zombie", position: bot.entity.position.offset(3, 0, 0) });
+  assert.notEqual(creature.id, playerId);
+  assert.equal(otherPlayers.isTracked(creature.id), false);
+  await clock.advance(2_000);
+  assert.equal(entityOf(bot)?.id, playerId, "the player's id after its respawn");
+  assert.equal(otherPlayers.isTracked(playerId), true);
+  assert.equal(otherPlayers.isTracked(creature.id), false);
+});

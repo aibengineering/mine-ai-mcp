@@ -17,6 +17,7 @@ import { replayCombatDecision } from "../policy/combat/replay.js";
 import { FootingRecovery } from "../responses/footing.js";
 import { swingReadiness } from "../weapons/swing-readiness.js";
 import { attachHostileReflex } from "./hostile.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 const ZOMBIE = 7;
 const SKELETON = 9;
@@ -34,7 +35,7 @@ async function fixture(rate: number) {
   // plugins' own and count only what the reflex adds.
   bot.updateHeldItem();
   const navigation = createNavigationRuntime(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const footing = new FootingRecovery(bot, navigation.world);
   const pace = serverTickPace(bot), readiness = swingReadiness(bot);
   const runner = new ActionRunner({ clock, worldAge: () => bot.time.age });

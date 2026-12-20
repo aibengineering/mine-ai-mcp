@@ -30,6 +30,10 @@ function refusal(scenario: Scenario): string {
   return result.reason;
 }
 
+test("a scenario that sets server properties is refused: they belong to the whole server", () => {
+  assert.match(refusal(scenarioWith({ server: { properties: { pvp: "false" } } })), /server\.properties/u);
+});
+
 test("positions of players, entities, geometry and goals move by the lane offset, y never", () => {
   const lane = shifted(
     scenarioWith({

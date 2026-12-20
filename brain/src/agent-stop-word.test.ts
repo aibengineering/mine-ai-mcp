@@ -276,6 +276,84 @@ clockTest("a speaker whose budget is empty stops the order at once during a floo
   assert.ok(built.logs.some((line) => line.includes("stopped at once (2 earlier lines dropped)")), built.logs.join("\n"));
 });
 
+const FIGHT_STEP = { step: { skill: "fight_player", player: "Zed" } };
+const fightsRunning = (built: ReturnType<typeof stopAgent>) => built.runtime.submitted.filter((call) => call.tool === "fight_player").length;
+
+/** Takes an order of `speaker` whose step is a fight with Zed that never ends by itself, and waits until it runs. */
+async function takeFightOrder(built: ReturnType<typeof stopAgent>, speaker: string): Promise<void> {
+  built.runtime.durations.fight_player = 100_000;
+  built.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "fight Zed" });
+  built.action.reply(FIGHT_STEP);
+  await built.handle(say(speaker, "Ayla, fight Zed"));
+  await built.until(() => fightsRunning(built) === 1);
+}
+
+clockTest("a stop word during a fight step calls the fight off once, for its player, and stops the step (plan pvp-by-relationship-w2 T1, O3)", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeFightOrder(built, "Steve");
+  built.chat.reply(STOP_REPLY);
+  built.runtime.inbox.push(whisper("Steve", "stop"));
+  await built.until(() => built.runtime.cancelled.length === 1 && built.runtime.callOffs.length === 1);
+  assert.deepEqual(built.runtime.callOffs, ["Zed"]);
+  assert.equal(built.agent.activity, "idle");
+  assert.equal(stopEvents(built.events).length, 1);
+  await built.clock.advance(500);
+  assert.deepEqual(built.runtime.callOffs, ["Zed"], "once, not once per poll");
+});
+
+clockTest("a stop word whose call-off fails still stops the fight step, with one log line", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeFightOrder(built, "Steve");
+  built.runtime.callOffFails = "the body is down";
+  built.chat.reply(STOP_REPLY);
+  built.runtime.inbox.push(whisper("Steve", "stop"));
+  await built.until(() => built.runtime.cancelled.length === 1 && built.logs.some((line) => line.includes("call-off")));
+  assert.equal(built.agent.activity, "idle", "the stop happened");
+  assert.equal(built.logs.filter((line) => line.includes("call-off")).length, 1, built.logs.join("\n"));
+  assert.match(built.logs.find((line) => line.includes("call-off")) ?? "", /Zed.*the body is down/u);
+});
+
+clockTest("a stop word whose call-off never answers does not hold the stop: the fight step is cancelled at once", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeFightOrder(built, "Steve");
+  built.runtime.callOffHangs = true;
+  built.chat.reply(STOP_REPLY);
+  built.runtime.inbox.push(whisper("Steve", "stop"));
+  await built.until(() => built.runtime.cancelled.length === 1);
+  assert.equal(built.agent.activity, "idle");
+  await built.clock.advance(6_000);
+  assert.ok(built.logs.some((line) => line.includes("call-off") && line.includes("5 s")), `the hung call-off is given up after its 5 s bound: ${built.logs.join("\n")}`);
+});
+
+clockTest("a stop word with no fight running calls nothing off", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeOrder(built, "Steve");
+  built.chat.reply(STOP_REPLY);
+  built.runtime.inbox.push(whisper("Steve", "stop"));
+  await built.until(() => built.runtime.cancelled.length === 1);
+  assert.deepEqual(built.runtime.callOffs, []);
+});
+
+clockTest("a stop word from another player, who ordered nothing, leaves Steve's fight and its mark alone", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeFightOrder(built, "Steve");
+  built.chat.reply(IGNORE_REPLY);
+  built.runtime.inbox.push(say("Alex", "Ayla, stop"));
+  await built.clock.advance(300);
+  assert.deepEqual(built.runtime.callOffs, [], "Alex's stop ends Alex's work, not Steve's fight");
+  assert.equal(built.runtime.cancelled.length, 0);
+});
+
+clockTest("a new order that stops a fight (a stop with a request) calls nothing off: only the stop word does", async (t, clock) => {
+  const built = stopAgent(t, clock);
+  await takeFightOrder(built, "Steve");
+  built.chat.reply({ spoken_to: ["Ayla"], say: "Right.", route: "stop", request: "collect 2 dirt" });
+  built.action.reply(LONG_STEP);
+  built.runtime.inbox.push(say("Steve", "Ayla, collect 2 dirt instead"));
+  await built.until(() => built.runtime.cancelled.length === 1);
+  assert.deepEqual(built.runtime.callOffs, []);
+});
+
 clockTest("no stop words, no early stop: the order ends when the chat reply 'stop' returns", async (t, clock) => {
   const built = stopAgent(t, clock, {}, { stopWords: [] });
   await takeOrder(built, "Steve");

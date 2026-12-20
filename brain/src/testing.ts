@@ -254,6 +254,25 @@ export class FakeRuntime implements BotRuntime {
     return this.editPolicy(revision, { scaffoldBlocks: blocks });
   }
 
+  /** Every `callOffFight` call (the player), in order. */
+  readonly callOffs: string[] = [];
+  /** What the next `callOffFight` calls answer, in order; none queued: nothing was marked and no fight ended. */
+  readonly callOffAnswers: { readonly wasMarked: boolean; readonly fightEnded: boolean }[] = [];
+  /** Every `callOffFight` throws this, as the client does when the runtime is down. */
+  callOffFails: string | null = null;
+  /** Every `callOffFight` never answers (until the test ends). */
+  callOffHangs = false;
+
+  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
+    this.callOffs.push(player);
+    if (this.callOffHangs) await new Promise<never>(() => undefined);
+    if (this.callOffFails !== null) throw new Error(this.callOffFails);
+    return this.callOffAnswers.shift() ?? { wasMarked: false, fightEnded: false };
+  }
+
+  /** The `fight` evidence a successful `fight_player` settles with (`src/actions/fight-player/contract.ts` `fightEvidenceSchema`); none: a bare success. */
+  fightEvidence: Readonly<Record<string, unknown>> | null = null;
+
   /** A stale revision changes nothing; the other policy fields stay, as the runtime's merge keeps them. */
   private editPolicy(revision: string, change: Partial<NonNullable<BotSnapshot["policy"]>>): boolean {
     if (this.snapshot.policy === null || this.snapshot.policy.revision !== revision) return false;
@@ -773,7 +792,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

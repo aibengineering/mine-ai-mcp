@@ -107,11 +107,16 @@ function nearbyEntities(bot: Bot) {
     }));
 }
 
+/** The artifact writer the observer saves through: `writeIncidentArtifact` in production, an in-memory one in a test. */
+export type IncidentWriter = typeof writeIncidentArtifact;
+
 export interface IncidentObserverOptions {
   readonly survival?: () => SurvivalStatus;
   readonly directory: string;
   readonly perception?: Pick<CombatPerception, "read">;
   readonly retention?: IncidentRetention;
+  /** The artifact writer; absent: `writeIncidentArtifact` (a test passes one that touches no disk). */
+  readonly write?: IncidentWriter;
   readonly identity: object;
   readonly owner: () => {
     requestId: number | null;
@@ -231,7 +236,7 @@ export function observeIncidents(
   const recorder = new NavigationIncidentRecorder(
     { ...options.identity, runtimeId: randomUUID(), hostPid: process.pid, minecraftVersion: bot.version },
     ({ trigger, requestId, contents, precedingRequestId }) =>
-      writeIncidentArtifact(options.directory, trigger, requestId, contents, precedingRequestId, options.retention),
+      (options.write ?? writeIncidentArtifact)(options.directory, trigger, requestId, contents, precedingRequestId, options.retention),
     options.published,
     undefined,
     () => (options.survival ? { survival: options.survival() } : {}),

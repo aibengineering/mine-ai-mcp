@@ -14,6 +14,7 @@ import { gearDataFor } from "../../../world/gear-rank.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { Budgets } from "../../state/budgets.js";
 import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { swingReadiness } from "../../weapons/swing-readiness.js";
 
@@ -30,7 +31,7 @@ for (const rate of [20, 10]) test(`a diamond axe's full swings are 20 server tic
   const scene = {
     bot, target: bot.entities[7]!, policy: DEFAULT_SURVIVAL_POLICY,
     signal: new AbortController().signal, movement: "pursue", position: { plan: null },
-    perception: { read: () => [], resolvedIds: new Set(), attackerIds: new Set() },
+    perception: { read: () => [], resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES },
     dead: new Set(), attacks: 0, stylesUsed: new Set(), weaponsUsed: new Set(),
     settled: () => false,
   } as unknown as FightScene;
@@ -155,7 +156,7 @@ for (const ticksPerSecond of [20, 10]) test(`a shielded lure lands ready shared 
   const scene = { bot, target, requestedTarget: target, targetId: 7, movement: "pursue", navigation: { world },
     signal: new AbortController().signal, settled: () => false, roofTargetHostile: () => true,
     elapsedTicks: 20, attacks: 0, stylesUsed: new Set(), weaponsUsed: new Set(), dead: new Set(),
-    policy: { combat: { melee: true, shield: true } }, perception: { read: () => [] },
+    policy: { combat: { melee: true, shield: true } }, perception: { read: () => [], attackerIds: new Set<number>(), resolvedIds: new Set<number>(), foes: NO_FOES },
     position: { hasHeightProtection: () => true, at: () => bot.entity.position.x < 0.7 },
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() }, reportDecision: () => {},
   } as unknown as FightScene;

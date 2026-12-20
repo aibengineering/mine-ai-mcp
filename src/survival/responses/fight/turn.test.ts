@@ -12,6 +12,7 @@ import { FightMovement } from "./movement.js";
 import type { FightScene } from "./scene.js";
 import { runFightTurn } from "./turn.js";
 import { FightWeapons } from "./weapons.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 
 let testTimers: Disposable | undefined;
 afterEach(() => { testTimers?.[Symbol.dispose](); testTimers = undefined; });
@@ -47,7 +48,7 @@ function contactTurn(options: {
         return { status: "cancelled" };
       },
     }, policy: DEFAULT_SURVIVAL_POLICY,
-    perception: { resolvedIds: dead, attackerIds: new Set([8]), read: () => Object.values(bot.entities)
+    perception: { resolvedIds: dead, attackerIds: new Set([8]), foes: NO_FOES, read: () => Object.values(bot.entities)
       .filter(entity => entity.id !== bot.entity.id).map(entity => ({ id: entity.id, meleeImminent: true })) },
     settled: () => false, reportDecision: () => {}, attacks: 0, elapsedTicks: 0,
     stylesUsed: new Set(), weaponsUsed: new Set(),

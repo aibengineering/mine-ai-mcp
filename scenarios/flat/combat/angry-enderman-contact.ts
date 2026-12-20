@@ -1,5 +1,6 @@
 import type { BotEvents } from "mineflayer";
 import { isThreat } from "../../../src/survival/perception/combat/threats.ts";
+import { NO_FOES } from "../../../src/survival/state/foe-marks.ts";
 import { meleeDistance } from "../../../src/survival/weapons/melee.ts";
 import { hasExposedBody } from "../../../src/world/entity-visibility.ts";
 import { standStill, wearArmor } from "../../src/runtime.ts";
@@ -17,7 +18,7 @@ export const run: MineAiScenario = async (context) => {
     bot.inventory.items().find((item) => item.name === "shield")!,
     "off-hand",
   );
-  const threats = { resolvedIds: new Set<number>(), attackerIds: new Set<number>() };
+  const threats = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES };
   const angry = (): boolean => isThreat(bot, enderman, threats);
   for (let ticks = 0; ticks < 60 && !angry(); ticks++) {
     signal.throwIfAborted();

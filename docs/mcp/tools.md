@@ -136,6 +136,47 @@ health is below 10 while hunger is under the regeneration bar of 18. Set
 names the floor it is waiting for. Explicit `eat_food` requests are never
 affected.
 
+## Tools that fight another player
+
+### `fight_player`
+
+Fights one named player or bot through the same combat controller the reflexes
+use, and stops on an end condition the caller passes. The player must be loaded
+within 8 blocks (`[FIGHT_TARGET_FAR]` and `[FIGHT_TARGET_NOT_LOADED]` refuse
+without marking anyone; the tool never walks to them, so use `go_to_player`
+first). Starting a fight marks the player as a foe: from then on, if they hit the
+bot, the bot's own reflexes hit back, until `call_off_fight` drops the mark or
+the bot dies. A reflex never attacks a marked player who has not hit the bot, and
+never a player who is not marked.
+
+```json
+{ "player": "Rival", "stop_when": { "hits_landed": 3, "my_health_at_most": 8, "game_seconds": 60 } }
+```
+
+Every `stop_when` field is optional and the fight ends at the first that holds
+(`outcome: goal_met`, `met` names it): `target_farther_than` (blocks, 3 to 64; a player who logs out or leaves ends the fight as
+`target_lost`), `my_health_at_most`, `target_health_at_most` (their health as the
+bot sees it), `hits_landed` (server-confirmed hits during this fight) and
+`game_seconds` (world time, 20 ticks a second at any server speed; it ends once at
+least that long has passed, up to one more second, the world clock's step). The health floor comes first:
+below `combat.engage_min_health` the controller recovers before it swings, so a
+`my_health_at_most` under the floor ends the fight as `too_hurt`.
+
+Outcomes: `goal_met`, `target_died`, `target_lost`, `called_off`, `bot_died`,
+`too_hurt`, `no_damage`, `no_hit`, `unreachable`, `interrupted`, `failed`. The
+result carries hits landed and taken, swings, both healths and whether the mark
+stays. A fight that ends any way except `called_off` keeps the mark.
+`no_damage` (swings in reach, none hurt them) is remembered for that player and
+a repeat is refused with `[FIGHT_NO_DAMAGE]` until a hit by a player is seen on
+them, they leave or die, or the bot reconnects.
+
+### `call_off_fight`
+
+Drops a player's foe mark and ends a running `fight_player` against them as
+`called_off`. It is a control action, so it runs while `fight_player` holds the
+body. The result has `wasMarked` and `fightEnded`; both false changes nothing.
+After it a hit from that player wakes only the brain.
+
 ## Tools that observe the bot and world
 
 ### `view_status`

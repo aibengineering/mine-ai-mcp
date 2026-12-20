@@ -6,6 +6,7 @@ import { createNavigationRuntime } from "../../../navigation/index.js";
 import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { FootingRecovery } from "../../responses/footing.js";
 import { survivalResources } from "../../state/resources.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
@@ -440,7 +441,7 @@ for (const exit of ["normal", "abort", "throw"] as const) {
     const { bot } = createFakeBot({ clock, carried: { diamond_sword: 1 },
       entities: { 7: { name: "cow", position: new Vec3(2, 64, 0) } } });
     await using navigation = createNavigationRuntime(bot);
-    using perception = new CombatPerception(bot);
+    using perception = new CombatPerception(bot, new FoeMarks());
     using footingRecovery = new FootingRecovery(bot, navigation.world);
     using _pace = serverTickPace(bot);
     using _readiness = swingReadiness(bot);
@@ -493,14 +494,14 @@ test("a caller goal met during a fight ends the engagement at the next turn, kee
       throw new Error("No recovery is needed.");
     },
   });
-  assert.equal(outcome.kind, "target_lost");
+  assert.equal(outcome.kind, "goal_met");
   assert.equal(outcome.attacks, 2);
   assert.equal(fights, 1);
 });
 
 // A goal already met at the first turn: abort, then death, then the goal decide (order of runEngagement).
 for (const row of [
-  { name: "ends the engagement before any fight", health: 20, aborted: false, kind: "target_lost" },
+  { name: "ends the engagement before any fight", health: 20, aborted: false, kind: "goal_met" },
   { name: "loses to an aborted signal", health: 20, aborted: true, kind: "cancelled" },
   { name: "loses to a dead bot", health: 0, aborted: false, kind: "bot_died" },
 ] as const)

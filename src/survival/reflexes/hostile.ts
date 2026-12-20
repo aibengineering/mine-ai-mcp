@@ -102,6 +102,7 @@ function hostileResponseContext(bot: Bot, driver: ReflexDriver, controller: Comb
     perception,
     resolvedIds: perception.resolvedIds,
     attackerIds: perception.attackerIds,
+    foes: perception.foes,
     survival: driver,
     get policy() { return policy.combat; },
     get food() { return policy.food; },

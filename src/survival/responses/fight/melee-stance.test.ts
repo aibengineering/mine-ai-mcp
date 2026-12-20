@@ -8,6 +8,7 @@ import { meleeApproachGoal, meleeStanceSafe } from "../../weapons/melee.js";
 import { meleeAttackers, meleeStanceKey } from "./melee-stance.js";
 import type { FightScene } from "./scene.js";
 import { FightWeapons } from "./weapons.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 
 test("passive quarry and defenders do not reject a lip-side stance; hostile contacts still do", () => {
   for (const { target, defender, imminent, safe, approachSafe } of [
@@ -77,7 +78,7 @@ function bowFight(options: { ticksPerSecond: number; target: Vec3; contacts?: re
   const scene = {
     bot, target: bot.entities[7]!, dead, movement: "pursue", position: { plan: null },
     signal: new AbortController().signal, navigation: { world: flatWorld() },
-    perception: { read: () => [], resolvedIds: resolved, attackerIds: new Set<number>() },
+    perception: { read: () => [], resolvedIds: resolved, attackerIds: new Set<number>(), foes: NO_FOES },
     policy: { combat: { bow: options.bow ?? true, melee: true, shield: true } },
   } as unknown as FightScene;
   const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });

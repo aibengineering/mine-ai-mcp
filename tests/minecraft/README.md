@@ -275,6 +275,22 @@ read the arena frame, so its coordinates would stay at offset zero) also gets a 
 names the reason (`placement.ts`, T7e4). The next scenario on a reusable server of its own logs in under another player
 name (body 1, 2...: `<name>L0<body>`), like the trials of a lane, so no air or hotbar slot is saved from its predecessor.
 
+A scenario that needs a setting of the server itself, not of its world (`pvp`, a `server.properties` line), names it:
+
+```yaml
+server:
+  properties:
+    pvp: "false"
+```
+
+Every value is a string (quote `"false"` and numbers). There is no list of known keys: a key of letters, digits, `_`,
+`.` and `-` is passed as written, and so is a value with no newline and no single `\` at its end; Mine Labs refuses any
+other when it makes the server. It writes the lines into the server's `server.properties`, replacing a line of the same
+key. Do not set `server-ip`, `server-port`, `rcon.*` or `level-name`: the harness reads or assumes them. Such a scenario is exclusive without the tag: a new server of its own
+for each trial, never a lane, never reused, and a timing trial. `--tick-rate` still applies unless it is also tagged
+`exclusive`. Add its file to `REFUSED` in `arena/shift-all-scenarios.test.ts` (reason `/server\.properties/u`). A daemon
+started from a checkout without this key refuses the YAML (`Unrecognized key`).
+
 - **Admission is detected; the one fixed count is for a server not read yet.** A shared server with no tick sample yet
   takes at most `FRESH_SERVER_LANES` (10) lanes; the next trial waits for its first sample (`held=fresh-server`).
   Every 5 s the daemon reads each server's tick time P95 (`tick query`),

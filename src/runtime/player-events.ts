@@ -5,6 +5,9 @@ import { isChatCommandLine, type ChatCommandRing } from "./chat-commands.js";
 import { damageSourceEntity } from "./damage-source.js";
 import { aliveReading, readDeathContext, type LastAliveReading } from "./death-context.js";
 import { recordWake, retainRespawnKnowledge } from "../actions/portal-entry/respawn-knowledge.js";
+import { isHostile } from "../survival/perception/combat/threats.js";
+import { registryNameSchema } from "../actions/registry-name.js";
+import { damageSourceName } from "../world/damage-registry.js";
 
 type PlayerMessageListener = BotEvents["chat"];
 type DeathListener = BotEvents["death"];
@@ -145,7 +148,27 @@ function observeChat(bot: Bot, data: SqlBotData, guarded: GuardedWrite, commands
   };
 }
 
-type DamagePacket = { entityId?: number; sourceCauseId?: number; sourceDirectId?: number };
+type DamagePacket = { entityId?: number; sourceTypeId?: number; sourceCauseId?: number; sourceDirectId?: number };
+
+/** A hostile within this many blocks of the bot when it is hit is named in `near`. */
+const NEAR_HOSTILE_BLOCKS = 4;
+
+/** The damage type's registry name without `minecraft:` (`player_attack`); `unknown` when the packet gives no type or the registry lacks it. */
+function damageKindOf(bot: Bot, typeId: number | undefined): string {
+  const name = typeId === undefined ? null : damageSourceName(bot, typeId);
+  const kind = name === null ? null : registryNameSchema.safeParse(name);
+  return kind?.success ? kind.data : "unknown";
+}
+
+/** The hostiles within 4 blocks of the bot now: their registry names, sorted, each once. */
+function hostilesBeside(bot: Bot): string[] {
+  const names = new Set<string>();
+  for (const entity of Object.values(bot.entities)) {
+    if (!isHostile(entity) || entity.position.distanceTo(bot.entity.position) > NEAR_HOSTILE_BLOCKS) continue;
+    names.add(entity.name ?? "unknown");
+  }
+  return [...names].sort();
+}
 
 /** Records each hit a player (by hand or by arrow) lands on the bot as `hurt_by`; mobs, the environment and self-damage record nothing; returns the stop. */
 function observeHurts(bot: Bot, data: SqlBotData, guarded: GuardedWrite): () => void {
@@ -155,12 +178,20 @@ function observeHurts(bot: Bot, data: SqlBotData, guarded: GuardedWrite): () => 
     if (cause === undefined || cause.id === bot.entity.id || cause.type !== "player" || !cause.username) return;
     const direct = damageSourceEntity(bot, packet.sourceDirectId ?? 0)?.entity;
     const attacker = cause.username;
+    const kind = damageKindOf(bot, packet.sourceTypeId);
+    const near = hostilesBeside(bot);
     guarded(() =>
       recordEvent(data, bot.username, {
         type: "hurt_by",
         observedAt: new Date().toISOString(),
-        summary: `${attacker} hurt ${bot.username}.`,
-        payload: { attacker, direct: direct === undefined || direct.id === cause.id ? null : (direct.name ?? null), at: Date.now() },
+        summary: `${attacker} hurt ${bot.username} (${kind}).`,
+        payload: {
+          attacker,
+          direct: direct === undefined || direct.id === cause.id ? null : (direct.name ?? null),
+          kind,
+          near,
+          at: Date.now(),
+        },
       }),
     );
   };

@@ -65,7 +65,8 @@ function requestEndsFight(scene: HostileScene, start: ResponseStart): boolean {
 /** A fight the request ended through its `satisfied` read is settled as released, and no failure is remembered for its target. */
 function withRelease(start: ResponseStart, settlement: HostileSettlement): HostileSettlement {
   return start.released && settlement.kind === "completed" && settlement.physical.response === "fight"
-    && settlement.physical.result.kind === "target_lost" ? { ...settlement, released: start.released } : settlement;
+    && (settlement.physical.result.kind === "goal_met" || settlement.physical.result.kind === "target_lost")
+    ? { ...settlement, released: start.released } : settlement;
 }
 
 /** Hits the reflex's preparation spends taking back a boat she stands on (about 4.5 s): a mob attacks meanwhile, and the next movement action takes it back with the full time bound (run 20). */

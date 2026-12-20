@@ -4,7 +4,7 @@ import type { ForegroundTool } from "./runtime-client.ts";
 /**
  * The kinds of work a character spends its time on (spec 2026-10-03-specialisations-preferences): our vocabulary, like
  * the skill names, not game knowledge. Preferences name them, the time per activity is counted in them, and the
- * opportunities a character sees are tagged with them. Some have no skill yet (pvp, guarding): a persona may
+ * opportunities a character sees are tagged with them. Some have no skill yet (guarding): a persona may
  * still love or hate them, the feeling is in the prompt until the skill exists. Storing has `store_items`, but that is an
  * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet.
  */
@@ -128,6 +128,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "go_to":
     case "go_to_player": return "travelling";
     case "follow_player": return "following";
+    case "fight_player":
+    case "call_off_fight": return "pvp";
     case "collect_block": return gatheringActivity(step.block, facts);
     case "craft_item": return making(step.item, facts);
     case "get_items": {
@@ -172,6 +174,8 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   go_to: ["travelling"],
   go_to_player: ["travelling", "socialising"],
   follow_player: ["following"],
+  fight_player: ["pvp"],
+  call_off_fight: ["pvp"],
   hunt: ["hunting", "mob_combat"],
   collect_block: ["woodcutting", "mining", "digging", "foraging"],
   craft_item: ["crafting", "cooking"],

@@ -9,6 +9,7 @@ import { carriedCountField } from "../../test-support/carried-counts.js";
 import { engagingCombat } from "../../test-support/combat.js";
 import { type FakeClock, type FakeEntitySpec, type FakeHarness, type FakeServerOptions, createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { type HuntMobDependencies, type TargetEngagement } from "./hunt-mob.js";
+import { NO_FOES } from "../../survival/state/foe-marks.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
 
@@ -181,7 +182,7 @@ export function dependencies(
     // Shield and pursuit tests isolate those boundaries; margin cases supply the production policy's 1.5.
     fightMargin: () => 0,
     combatPolicy: () => fakeCombat.policy.combat,
-    combatContext: { resolvedIds: new Set(), attackerIds: new Set() },
+    combatContext: { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES },
     declareQuarry: () => {},
   };
 }

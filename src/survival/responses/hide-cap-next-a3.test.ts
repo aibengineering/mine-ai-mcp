@@ -9,6 +9,7 @@ import { executeHostileResponse } from "../control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../control/combat/settlement.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { HIDE_SETTLE_MS, knockedHide, leave, type KnockedHide } from "./hide-knock-fixture.test.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 const SHAFT = { carried: { cobblestone: 5, iron_pickaxe: 1 } };
 const CAP = new Vec3(0, 63, 0);
@@ -77,7 +78,7 @@ for (const rate of [20, 10]) {
 
   test(`the hostile receipt keeps the first refused placement after the retry closed the shaft at ${rate} tps`, async () => {
     await using f = knockedHide({ ...SHAFT, rate });
-    using perception = new CombatPerception(f.bot);
+    using perception = new CombatPerception(f.bot, new FoeMarks());
     refuseCap(f, 1);
     const controller = engagingCombat(f.bot, unexpectedEngage);
     const request = { kind: "hide" as const, reason: "hurt" as const, threats: [] };

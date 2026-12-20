@@ -26,6 +26,7 @@ import { FightMovement } from "./movement.js";
 import { runRangedTurn } from "./ranged-turn.js";
 import { FightScene } from "./scene.js";
 import { FightWeapons } from "./weapons.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 /** An exposed charge off the quarry's obstructed firing line. */
 function obstructedBow(rate: number, spare = false, lagMs = 0, simulatePhysics = false) {
@@ -77,7 +78,7 @@ test(`${mode === "cover" ? "compatibility: the cover plan keeps the obstructed b
   using _timers = clock.install();
   using _pace = serverTickPace(bot);
   await using runtime = createNavigationRuntime(bot);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footingRecovery = new FootingRecovery(bot, runtime.world);
   const survival = survivalResources(), policy = new SurvivalPolicyState(bot);
   using protectedProgress = new ProtectedAttackProgress(survival.budgets, target.id, 300);

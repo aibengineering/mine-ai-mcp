@@ -38,6 +38,21 @@ export const FOLLOW_OWN_MINUTES = 5;
 /** The runtime's limit for a centre and radius (src/actions/protect-region/contract.ts `MAX_REGION_RADIUS`). */
 const MAX_AREA_RADIUS = 31;
 
+/**
+ * The runtime's `fight_player` `stop_when` ranges (src/actions/fight-player/contract.ts): `target_farther_than` starts
+ * above one hit's knockback (a stone-sword hit pushed a player 1.99 blocks, `facts/survival-pvp.md`); health is 0-20 points.
+ */
+const FIGHT_FARTHER_MIN = 3;
+export const FIGHT_FARTHER_MAX = 64;
+const FIGHT_SECONDS_MAX = 600;
+const stopWhen = z.strictObject({
+  target_farther_than: z.number().min(FIGHT_FARTHER_MIN).max(FIGHT_FARTHER_MAX).optional(),
+  my_health_at_most: z.number().min(0).max(20).optional(),
+  target_health_at_most: z.number().min(0).max(20).optional(),
+  hits_landed: z.number().int().min(1).optional(),
+  game_seconds: z.number().min(1).max(FIGHT_SECONDS_MAX).optional(),
+});
+
 /** The ids of the house templates the brain knows, read from the template files at load: a `build` step may name any of them. */
 const TEMPLATE_IDS = [...TEMPLATES.keys()] as [string, ...string[]];
 
@@ -160,9 +175,33 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("set_home") }),
   // No spacing key: the grid's spacing is code, from the light of the block placed (owner 2026-12-11, spec 2026-12-11-l6-light-at-home O2).
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
+  z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
+  z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
+
+const nestedEnd = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() });
+const keyedEnd = z.union([z.strictObject({ done: z.string() }), z.strictObject({ give_up: z.string() })]);
+
+/**
+ * A work reply that ends the objective, read from its "step": "give_up" or "done" written as a skill (live 2026-10-03,
+ * twice in a row: the reason, "all nearby oak logs are in protected areas", was lost with the rejected reply), or as the
+ * step's own key (live 2026-12-08 s1: 4 calls, 2 failed, all in a hit event's later decision). The text it carries is
+ * kept, the thought when it carries none. Null for any other step.
+ */
+export function endOfWorkReply(step: unknown, thought: string): { kind: "done"; summary: string } | { kind: "give_up"; reason: string } | null {
+  const nested = nestedEnd.safeParse(step);
+  if (nested.success) {
+    // A step that also carries an end key names two endings: refused, as a step with a skill and a done key is.
+    if (typeof step === "object" && step !== null && ("done" in step || "give_up" in step)) return null;
+    const text = nested.data.reason ?? nested.data.summary ?? thought;
+    return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
+  }
+  const keyed = keyedEnd.safeParse(step);
+  if (!keyed.success) return null;
+  return "done" in keyed.data ? { kind: "done", summary: keyed.data.done } : { kind: "give_up", reason: keyed.data.give_up };
+}
 
 /**
  * Why a step was refused, in words a model can act on: zod's text, plus, when the skill is known and the step carried
@@ -185,8 +224,11 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "wait",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "wait", "fight_player", "call_off_fight",
 ] as const satisfies readonly SkillName[];
+
+/** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
+export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
@@ -194,6 +236,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, wait: {},
+  fight_player: {}, call_off_fight: {},
 };
 
 /** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
@@ -254,6 +297,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
     case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
+    case "fight_player": return `{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
+    case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
   }
 }
 
@@ -336,7 +381,15 @@ export function describeStep(step: Step): string {
     case "wait": return `wait up to ${step.seconds} s for ${step.for} to move`;
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
+    case "fight_player": return `fight ${step.player} until ${describeStops(step.stop_when)}`;
+    case "call_off_fight": return `call off the fight with ${step.player}`;
   }
+}
+
+/** The stops a fight step sets, as the field names with their numbers; the fight's own ends when it sets none. */
+function describeStops(stops: z.infer<typeof stopWhen> | undefined): string {
+  const set = Object.entries(stops ?? {});
+  return set.length === 0 ? "one of you dies, runs out of reach or you call it off" : `the first stop holds (${set.map(([name, value]) => `${name} ${String(value)}`).join(", ")})`;
 }
 
 /** ` with wall dirt, roof dirt` for the roles a build step gives other blocks; nothing without. */

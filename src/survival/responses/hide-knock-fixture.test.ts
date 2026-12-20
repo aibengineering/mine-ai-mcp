@@ -16,6 +16,7 @@ import { attachHostileReflex } from "../reflexes/hostile.js";
 import { guardFooting } from "../weapons/footing-guard.js";
 import { FootingRecovery } from "./footing.js";
 import { hideInPlace, type HideOptions } from "./hide.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 export const HIDE_SETTLE_MS = 150_000;
 
@@ -116,7 +117,7 @@ export async function knockedReflexes(f: KnockedHide) {
   const runner = new ActionRunner({ clock: f.clock, worldAge: () => f.bot.time.age });
   const driver = resources.use(new ReflexDriver(f.bot, runner, { now: f.clock.now }));
   const controller = engagingCombat(f.bot, unexpectedEngage);
-  const perception = resources.use(new CombatPerception(f.bot));
+  const perception = resources.use(new CombatPerception(f.bot, new FoeMarks()));
   let fireDanger = false;
   let footingTakeovers = 0;
   resources.use(driver.register({ name: "fire_reflex",

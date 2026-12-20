@@ -13,6 +13,7 @@ import { FightHistory, type FightRecord } from "./fight-record.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 import { blockKindSchema, type BlockKind } from "./runtime-blocks.ts";
 import { isLostSession } from "./runtime-errors.ts";
+import { callOffFightSchema, craftingRequirementsSchema, policyEditSchema, smeltingRecipesSchema } from "./runtime-reply-schemas.ts";
 import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 import { peerAreasOfReply, peerRegionsInput, regionResultSchema, type AreaOutcome, type AreaRequest, type ProtectedArea } from "./runtime-regions.ts";
@@ -63,7 +64,7 @@ export type ActionStatus = "succeeded" | "partial" | "failed" | "cancelled";
 export type ForegroundTool =
   | "navigate" | "collect_block" | "drop_item" | "pick_up_items" | "place_block"
   | "use_container" | "craft_item" | "smelt_item" | "eat_food" | "equip" | "sleep" | "collect_mob_drop" | "build_structure" | "note_save" | "note_delete"
-  | "tend_crops" | "use_bucket" | "raw_action" | "place_sign";
+  | "tend_crops" | "use_bucket" | "raw_action" | "place_sign" | "fight_player";
 
 export type ForegroundState =
   | { readonly state: "pending"; readonly actionId: string }
@@ -269,6 +270,11 @@ export interface BotRuntime extends WorldReadsRuntime {
   /** The blocks routes may place as scaffolding (runtime survival policy `navigation.scaffold_blocks`). */
   setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean>;
   /**
+   * Drops the foe mark on a player and ends a running `fight_player` against them (`call_off_fight`, a control action
+   * that runs beside the fight, so it never waits for the body). Throws when the runtime cannot take it.
+   */
+  callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }>;
+  /**
    * The values the runtime's contract lets input `property` of `tool` take (its schema's enum: the liquids `use_bucket`
    * fills); none when the tool or property is unknown or has no enum.
    */
@@ -306,28 +312,6 @@ export interface BotRuntime extends WorldReadsRuntime {
 
 /** The part of a tool's JSON input schema that tells the values a property accepts. */
 const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ enum: z.array(z.string()).optional() })).optional() });
-
-const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
-
-const craftingRequirementsSchema = z.object({ result: z.object({
-    status: z.string(), error: z.string().optional(),
-    requirements: z.object({ plan: z.object({
-        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]), missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
-        requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
-        carriedMaterials: z.array(z.object({ item: z.string(), count: z.number() })).default([]),
-        steps: z.array(z.object({ item: z.string().optional(), ingredients: z.array(z.object({ item: z.string(), count: z.number().optional() })).optional() })).optional(),
-      }).optional() }).optional(),
-  }) });
-
-const smeltingRecipesSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    smelting: z.object({
-      items: z.array(z.object({ item: z.string(), recipes: z.array(z.object({ output: z.string(), count: z.number(), inputs: z.array(z.string()) })) })),
-      fuels: z.array(z.object({ item: z.string(), itemsSmelted: z.number() })),
-    }).optional(),
-  }),
-});
 
 export const viewBoxSchema = z.object({
   result: z.object({
@@ -484,6 +468,12 @@ export class McpBotRuntime implements BotRuntime {
     const input = { operation: "set", expected_revision: revision, changes: { navigation: { report_open_sky: on } }, lifetime: { kind: "session" }, reason };
     const { result } = policyEditSchema.parse(await this.call("set_survival_policy", input, reason));
     return result.status === "succeeded";
+  }
+
+  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
+    const { result } = callOffFightSchema.parse(await this.call("call_off_fight", { player }, `Call off the fight with ${player}.`));
+    if (result.status !== "succeeded") throw new Error(result.error ?? `call_off_fight ${result.status}`);
+    return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
   }
 
   async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = [], avoid: readonly string[] = []): Promise<CraftingNeeds> {

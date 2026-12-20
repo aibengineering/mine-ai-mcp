@@ -78,6 +78,7 @@ function refuseWhatIsServerWide(scenario: Scenario): void {
   if (scenario.world.type !== "flat") throw new Refusal(`world.type is '${scenario.world.type}': only flat worlds share a server (natural terrain sits at fixed places)`);
   if (scenario.world.dimension !== "overworld") throw new Refusal(`world.dimension is '${scenario.world.dimension}': lanes are in the overworld`);
   if (scenario.world.spawn !== undefined) throw new Refusal("world.spawn sets the spawn of the whole server");
+  if (scenario.server !== undefined) throw new Refusal("server.properties are the whole server's: it needs a server made with them");
   if (scenario.verification !== undefined) throw new Refusal("verification travels the shared world around its spawn, outside any lane");
   if (scenario.tags.includes(EXCLUSIVE_TAG)) throw new Refusal("tagged 'exclusive': it measures time or ticks, or changes a server-wide setting while it runs, and must not share the server");
   scenario.players.forEach((player, index) => {

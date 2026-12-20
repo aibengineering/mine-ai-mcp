@@ -5,6 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot } from "../../../test-support/fake-bot/index.js";
 import { assessContacts, observeCombatDecision } from "./observation.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks, NO_FOES } from "../../state/foe-marks.js";
 import { survivalResources } from "../../state/resources.js";
 import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import { responseScope } from "./scopes/response.js";
@@ -20,8 +21,8 @@ test("unobserved hoglin melee blocks automatic fighting alone or beside a priced
       3: { name: "hoglin", position: new Vec3(2.5, 64, 0.5) },
     } });
     if (withZombie) entities.spawn({ id: 2, name: "zombie", position: new Vec3(2.5, 64, -0.5) });
-    using perception = new CombatPerception(bot);
-    const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds,
+    using perception = new CombatPerception(bot, new FoeMarks());
+    const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes,
       policy: { ...DEFAULT_COMBAT_POLICY, fight_margin: 0.1 } };
     const facts = observeCombatDecision(bot, context);
     assert.equal(facts.assessment.weapon.item, null);
@@ -45,14 +46,14 @@ test("an answered fight for a contact is still found", () => {
   const entry = survival.answered.remember(responseScope(bot, () => DEFAULT_SURVIVAL_POLICY, "fight", 2),
     { kind: "unreachable", why: "No route reached this target." },
     { premise: "unreachable", ticks: 600, why: "The previous approach failed." });
-  const facts = observeCombatDecision(bot, { survival, resolvedIds: new Set(), attackerIds: new Set() });
+  const facts = observeCombatDecision(bot, { survival, resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES });
   assert.ok(facts.contacts.some(contact => contact.id === 2));
   assert.equal(facts.answeredFights.get(2), entry.id);
 });
 
 test("a live observation carries the contact-health version, so a contact defence under critical_health hands over", () => {
   const { bot } = createFakeBot({ health: 7, entities: { 2: { name: "zombie", position: new Vec3(1.5, 64, 0.5) } } });
-  const facts = observeCombatDecision(bot, { resolvedIds: new Set(), attackerIds: new Set() });
+  const facts = observeCombatDecision(bot, { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES });
   assert.equal(facts.contactHealthVersion, 1);
   assert.ok(facts.contacts.some((contact) => contact.id === 2 && contact.inReach));
   const response = decideCombatResponse(facts, { kind: "contact_defence", targetId: 2 });
@@ -67,7 +68,7 @@ function answeredContact(kind: string) {
   const entry = survival.answered.remember(scope,
     { kind, why: kind === "no_melee_stance" ? "No supported melee stance: no path found." : "Combat approach stopped: no path." },
     { premise: "unreachable", ticks: 600, why: "The previous fight failed." });
-  const context = { survival, resolvedIds: new Set<number>(), attackerIds: new Set<number>() };
+  const context = { survival, resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES };
   return { ...fixture, survival, scope, entry, context };
 }
 
@@ -124,7 +125,7 @@ test("hiding requires dry ground rather than water or lava", () => {
 
 test("contact assessment weighs a nearby zombie with bare hands and finite live health", () => {
   const { bot } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
-  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>() };
+  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES };
   const observed = observeCombatDecision(bot, context);
   const contacts = observed.contacts;
   const assessment = assessContacts(bot, contacts, context);
@@ -144,8 +145,8 @@ test("assessment reads held bonuses, observations, explosion fuses and varying m
     3: { name: "creeper", position: new Vec3(2.5, 64, 1.5) },
     4: { name: "slime", position: new Vec3(2.5, 64, -0.5) },
   }, carried: { stone_sword: 1 } });
-  using perception = new CombatPerception(bot);
-  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  using perception = new CombatPerception(bot, new FoeMarks());
+  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
   const contacts = observeCombatDecision(bot, context).contacts;
   bot.entities[2]!.equipment[0] = bot.inventory.items()[0]!;
   let assessed = assessContacts(bot, contacts, context);
@@ -164,7 +165,7 @@ test("the observation carries the shell estimate only with a contact: stone unde
   const lone = createFakeBot({ health: 6 });
   assert.equal(observeCombatDecision(lone.bot).shelter, undefined, "no contact: no estimate, the old order decides");
   const { bot } = createFakeBot({ health: 6, entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
-  const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+  const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES });
   assert.equal(facts.shelter?.closes, false);
   assert.equal(facts.shelter?.path, "shaft");
   assert.equal(facts.shelter?.why, "no block to cap a shelter, and stone drops nothing without a pickaxe");
@@ -172,7 +173,7 @@ test("the observation carries the shell estimate only with a contact: stone unde
   assert.deepEqual((evidence as unknown as { inputs: { shelter?: unknown } }).inputs.shelter, { ...facts.shelter }, "the receipt records the estimate");
   const carrying = createFakeBot({ health: 6, carried: { cobblestone: 4 },
     entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
-  const withBlock = observeCombatDecision(carrying.bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+  const withBlock = observeCombatDecision(carrying.bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES });
   assert.equal(withBlock.shelter?.closes, true, "a cap block makes the same stone shaft close");
   // The analysis replays a recorded receipt: the estimate it carries decides again as it did live.
   const recorded = (input: typeof facts) => JSON.parse(JSON.stringify(
@@ -186,7 +187,7 @@ test("in water or lava the stance permits no hide and the shell estimate changes
   for (const body of [{ isInWater: true }, { isInLava: true }]) {
     const { bot } = createFakeBot({ health: 6, entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
     Object.assign(bot.entity, body);
-    const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+    const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES });
     assert.equal(facts.hideAllowed, false, JSON.stringify(body));
     assert.equal(facts.protectiveHideAllowed, false, JSON.stringify(body));
     const { shelter: _shelter, ...without } = facts;

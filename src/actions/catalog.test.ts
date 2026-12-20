@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
+import { createFightEvents } from "../bot-data/index.js";
 import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
+import { FoeMarks } from "../survival/state/foe-marks.js";
 import { createActions, type ActionCatalogOptions } from "./index.js";
 import { describeActionTools } from "./describe.js";
 
@@ -16,6 +18,8 @@ const PUBLISHED: ReadonlyArray<
   readonly [name: string, execution: string, readOnly: boolean, destructive: boolean | null]
 > = [
   ["set_survival_policy", "control", false, null],
+  ["fight_player", "task", false, true],
+  ["call_off_fight", "control", false, false],
   ["destroy_end_crystal", "resumable_task", false, true],
   ["attack_dragon_perch", "resumable_task", false, true],
   ["shoot_dragon", "resumable_task", false, true],
@@ -83,6 +87,9 @@ function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptio
       navigation: {} as never,
       strongholdEyeFlights: {} as never,
       combat: { policy: { declareQuarry() {}, reserveArrows() {} } } as never,
+      foes: new FoeMarks(),
+      perception: { forgetAttacker() {} },
+      fightEvents: createFightEvents(botData, "TestBot"),
       cancelForegroundAction: () => ({}) as never,
       observeStatusActivity: () => ({}) as never,
     },

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createFakeBot, itemOf } from "../../../test-support/fake-bot/index.js";
 import { decideCombatTactic } from "../../policy/combat/tactics.js";
 import { observeProjectileDefence } from "../../weapons/shield-facing.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { CombatPerception } from "./observations.js";
 
 /** A sword-armed fortress skeleton, inside its own reach, in the open. */
@@ -25,9 +26,27 @@ function closingMeleeFixture() {
   return { bot, combat, skeleton };
 }
 
+test("a player is imminent only as a marked attacker, and only in reach", async () => {
+  const { bot, combat, clock } = createFakeBot({
+    entities: { 5: { name: "player", username: "Kevin", position: { x: 2.5, y: 64, z: 0.5 } } },
+  });
+  const foes = new FoeMarks();
+  using perception = new CombatPerception(bot, foes);
+  const imminent = () => perception.read().find((entry) => entry.id === 5)!.meleeImminent;
+  assert.equal(imminent(), false, "an unmarked player in reach is a passer-by");
+  foes.mark("Kevin");
+  assert.equal(imminent(), false, "marked, but they have not hit us");
+  combat.hurtBot(1, 5, undefined, "player_attack");
+  assert.equal(imminent(), true, "a foe already hitting us");
+  await clock.advance(50);
+  bot.entities[5]!.position.x = 20.5;
+  bot.emit("physicsTick");
+  assert.equal(imminent(), false, "out of melee reach");
+});
+
 test("an armed hostile in reach is observed as imminent before it swings, not after", () => {
   const { bot, combat, skeleton } = closingMeleeFixture();
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
 
   const before = perception.read().find((entry) => entry.id === skeleton.id);
   assert.notEqual(before, undefined, "the skeleton is observed as a threat");

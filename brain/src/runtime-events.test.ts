@@ -17,6 +17,15 @@ test("readEventPages reads every page until none remains, asking for the largest
   assert.deepEqual(events.hurts, [{ attacker: "Zed", direct: null, at: 5 }]);
 });
 
+test("readEventPages keeps a hurt's damage kind and the hostiles beside the bot, and reads an older hurt without them", async () => {
+  const withKind = { type: "hurt_by", payload: { attacker: "Zed", direct: null, kind: "player_attack", near: ["creeper", "zombie"], at: 6 } };
+  const events = await readEventPages(async () => page([withKind, { type: "hurt_by", payload: { attacker: "Zed", direct: "arrow", at: 7 } }], 0));
+  assert.deepEqual(events.hurts, [
+    { attacker: "Zed", direct: null, kind: "player_attack", near: ["creeper", "zombie"], at: 6 },
+    { attacker: "Zed", direct: "arrow", at: 7 },
+  ]);
+});
+
 test("readEventPages drops the bot's own lines and events it does not read", async () => {
   const events = await readEventPages(async () => page([said("Ayla", "my own line", "outgoing"), { type: "block_broken", payload: {} }, said("Theo", "hi")], 0));
   assert.deepEqual(events.messages.map((m) => m.message), ["hi"]);

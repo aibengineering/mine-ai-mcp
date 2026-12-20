@@ -28,7 +28,7 @@ export const combatPolicySchema = z.strictObject({
     .finite()
     .min(0)
     .max(20)
-    .describe("Health points required for a pursuing hostile engagement; immediate contact defence remains separate."),
+    .describe("Health points required for a pursuing hostile or player engagement; immediate contact defence remains separate."),
   critical_health: z
     .number()
     .finite()
@@ -42,7 +42,7 @@ export const combatPolicySchema = z.strictObject({
     .finite()
     .min(0)
     .max(20)
-    .describe("Health sought before resuming combat; never lower than engage_min_health for hostile pursuit."),
+    .describe("Health sought before resuming combat; never lower than engage_min_health for hostile or player pursuit."),
   quarry_wait_ticks: z.number().int().positive().describe(
     "Server ticks of fighting without confirmed quarry damage before ending unreachable. Recovery and the guard execution phase pause this engagement window.",
   ),

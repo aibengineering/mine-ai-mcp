@@ -1,4 +1,6 @@
+import type { CombatPerception } from "../survival/perception/combat/observations.js";
 import type { Budgets } from "../survival/state/budgets.js";
+import type { FoeMarks } from "../survival/state/foe-marks.js";
 import { createSetSurvivalPolicyAction } from "./set-survival-policy/index.js";
 /**
  * Every model-runnable action this host offers, built once with its dependencies.
@@ -9,7 +11,7 @@ import { createSetSurvivalPolicyAction } from "./set-survival-policy/index.js";
  * signal rather than becoming a service bag.
  */
 import type { Bot } from "mineflayer";
-import { snapshotBotStatus, updateBotStatus, type SqlBotData } from "../bot-data/index.js";
+import { snapshotBotStatus, updateBotStatus, type FightEvents, type SqlBotData } from "../bot-data/index.js";
 import type { ProtectedRegionStore } from "../bot-data/protected-regions.js";
 import type { NavigationRuntime } from "../navigation/index.js";
 import { seenInWorld, type SessionFrontier } from "../runtime/frontier.js";
@@ -33,6 +35,7 @@ import { createDropItemAction } from "./drop-item/index.js";
 import { createEatFoodAction } from "./eat-food/index.js";
 import { createEquipAction } from "./equip/index.js";
 import { createExploreFrontierAction } from "./explore-frontier/index.js";
+import { createFightActions } from "./fight-player/index.js";
 import { createCollectMobDropAction } from "./hunt-mob/index.js";
 import { createLocateStrongholdAction, type StrongholdEyeFlights } from "./locate-stronghold/index.js";
 import { createNavigateAction } from "./navigate/index.js";
@@ -77,6 +80,12 @@ export interface ActionDependencies {
   /** The one combat controller; the hunt fights through it and the hostile reflex reads its state. */
   readonly combat: CombatController;
   readonly combatContext?: import("../survival/control/combat/context.js").HostileContext;
+  /** The players this bot's brain chose to fight: `fight_player` marks them, `call_off_fight` drops the mark. */
+  readonly foes: FoeMarks;
+  /** What `fight_player` tells combat's perception when a fight ends: this target's hits no longer arm a defence. */
+  readonly perception: Pick<CombatPerception, "forgetAttacker">;
+  /** The one writer of fight rows: both fight actions write through it, and so does the runtime's death clear. */
+  readonly fightEvents: FightEvents;
   readonly cancelForegroundAction: (reason: string) => ForegroundCancellation;
   readonly observeStatusActivity: ObserveStatusActivity;
   /** The bot's protected regions (ADR-012); routes read them through the provider, these tools write them. */
@@ -98,6 +107,7 @@ export function createActions(
     strongholdEyeFlights,
     combat,
     combatContext,
+    foes, perception, fightEvents,
     cancelForegroundAction,
     observeStatusActivity,
     protectedRegions,
@@ -112,6 +122,7 @@ export function createActions(
   const seen = seenInWorld(bot, frontier);
   const actions: Action[] = [
     createSetSurvivalPolicyAction(combat.policy),
+    ...createFightActions({ bot, combat, foes, perception, events: fightEvents }),
     createDestroyEndCrystalAction(bot, combat),
     createAttackDragonPerchAction(bot, combat),
     createShootDragonAction(bot, combat),
@@ -182,6 +193,7 @@ export * from "./destroy-end-crystal/index.js";
 export * from "./drop-item/index.js";
 export * from "./eat-food/index.js";
 export * from "./explore-frontier/index.js";
+export * from "./fight-player/index.js";
 export * from "./hunt-mob/index.js";
 export * from "./locate-stronghold/index.js";
 export * from "./markdown.js";

@@ -19,6 +19,7 @@ import { mobCombatData, combatDataSource } from "../../../src/world/combat-data.
 import { defendsOnContact } from "../../../src/survival/perception/combat/contact.ts";
 import { isRangedAttacker } from "../../../src/survival/perception/combat/observations.ts";
 import { hostileRelationship } from "../../../src/survival/perception/combat/threats.ts";
+import { NO_FOES } from "../../../src/survival/state/foe-marks.ts";
 import { isSafeSupport, liveBlockReader, standsOnDryGround } from "../../../src/navigation/index.ts";
 
 const outcomeSchema = z.object({ response: z.literal("fight"), outcome: z.string(), attacks: z.number().int().nonnegative(),
@@ -126,7 +127,7 @@ async function summonRangedTarget(context: ScenarioContext, leg: Leg, ticks: num
   const target = witness.target;
   assert.ok(target);
   assert.ok(target.equipment.every(item => !item), "fixture equipment must be empty");
-  assert.equal(hostileRelationship(bot, target, { resolvedIds: new Set(), attackerIds: new Set() }).defend, true);
+  assert.equal(hostileRelationship(bot, target, { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES }).defend, true);
   assert.equal(defendsOnContact(bot, target), false);
   assert.equal(isRangedAttacker(bot, target), false);
   const data = mobCombatData(species.name, bot.version);

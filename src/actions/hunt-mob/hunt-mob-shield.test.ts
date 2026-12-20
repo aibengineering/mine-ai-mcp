@@ -16,6 +16,7 @@ import { parseHuntMobRequest, type HuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, huntMob, huntMobDependencies, type HuntMobDependencies } from "./hunt-mob.js";
 import { shieldRefusal } from "./shield-gate.js";
 import { died, dependencies, pursueLoaded, fakeCombat, huntBot, harnesses, mob, fakeNavigation, unseen } from "./hunt-mob-fixtures.test.js";
+import { FoeMarks, NO_FOES } from "../../survival/state/foe-marks.js";
 
 // The shield gate. The refusal's whole value is that it lands before the bot
 // walks up to the thing, so the first test counts pursuits as well as reading
@@ -106,7 +107,7 @@ test("an armed selected zombie is refused on the live leg despite an admitted sp
     if (++gathers === 2 && armedAtContact) bot.entities[7]!.equipment[0] = itemOf(bot.registry, "stone_sword");
     return 0;
   } });
-  const live = assessContacts(bot, [{ id: 7, name: "zombie", distance: 3, inContact: true }], { resolvedIds: new Set(), attackerIds: new Set() }).margin!;
+  const live = assessContacts(bot, [{ id: 7, name: "zombie", distance: 3, inContact: true }], { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES }).margin!;
   assert.equal(Number(fresh.toFixed(2)), 2.13);
   assert.ok(live < fresh);
   assert.equal(result.termination, "outmatched");
@@ -119,8 +120,8 @@ test("an armed selected zombie is refused on the live leg despite an admitted sp
 test("a later-leg gate reads the connection's observed hit rather than only the species damage", () => {
   const { bot, effects } = marginScene();
   carriedCountField(harnesses.get(bot)!, "stone_sword").count = 1;
-  using perception = new CombatPerception(bot);
-  const combatContext = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  using perception = new CombatPerception(bot, new FoeMarks());
+  const combatContext = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
   const checks = huntAdmissionChecks(bot, huntRequest("zombie"), { ...effects, combatContext }, () => 0, () => {});
   assert.equal(checks.admit(), null);
   harnesses.get(bot)!.combat.hurtBot(5, 7);

@@ -10,6 +10,7 @@ import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, type FakeB
 import { observation } from "../../test-support/navigation.js";
 import type { Goal } from "../../navigation/index.js";
 import { CombatPerception } from "../perception/combat/observations.js";
+import { FoeMarks } from "../state/foe-marks.js";
 import { DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
 import { evade } from "./evade.js";
 import { EvadeObservation } from "./evade-observation.js";
@@ -74,7 +75,7 @@ export function reachFixture({ shooter = false, distance = 17, budget = 15_000, 
       if (stopSignal?.aborted || signal?.aborted) finish();
     });
   } };
-  const perception = new CombatPerception(harness.bot);
+  const perception = new CombatPerception(harness.bot, new FoeMarks());
   after(() => perception[Symbol.dispose]());
   const context = { ...combatTestContext(harness.bot), perception, policy: { ...DEFAULT_COMBAT_POLICY, evade_timeout_ms: budget } };
   const request = { kind: "evade" as const, threats: [{ id: 7, name: species,
