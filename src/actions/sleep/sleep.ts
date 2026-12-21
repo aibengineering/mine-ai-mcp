@@ -228,6 +228,12 @@ async function setRespawnAtBed(
     };
   }
 
+  // The server accepts a daytime bed interaction and moves the personal spawn to it
+  // (vanilla since 19w36a), exactly as it does for a night sleep. Record it so the
+  // portal-entry guard reads the same evidence either way; a refused interaction
+  // throws above and is never recorded.
+  recordPersonalRespawn(bot, bedPosition(bed));
+
   return {
     status: "succeeded",
     sleep: {
@@ -253,8 +259,9 @@ async function sleepInBed(
 
   try {
     await bot.sleep(bed.block);
-    // Mineflayer resolves only after the native entitySleep event. Daytime
-    // activateBlock has no equivalent acknowledgement and is not recorded.
+    // Mineflayer resolves only after the native entitySleep event, so this records the
+    // night sleep's confirmation. The daytime activateBlock path records too, in
+    // setRespawnAtBed, once the server accepts the interaction.
     recordPersonalRespawn(bot, bedPosition(bed));
   } catch (cause) {
     signal?.throwIfAborted();

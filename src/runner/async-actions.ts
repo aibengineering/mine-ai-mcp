@@ -17,6 +17,8 @@ export const acceptanceSchema = z.strictObject({
 });
 export type Refusal = z.output<typeof refusalSchema>;
 export type Acceptance = z.output<typeof acceptanceSchema>;
+/** A settled execution whose full result no caller has retrieved yet. */
+export type UnretrievedResult = { actionId: string; action: string };
 export type LiveProgress = { actionId: string; action: string; progress: Progress; request: RequestSnapshot | null };
 export type WaitOutcome = Refusal | {
   state: "pending"; wakeReason: "timeout"; actionId: string;
@@ -78,12 +80,15 @@ export class AsyncActions {
   readonly #submissions = new Map<string, Execution>();
   #active: Execution | null = null;
   #checkpointTimer: ReturnType<typeof setInterval> | null = null;
+  #onUnretrievedChange: ((unretrieved: UnretrievedResult[]) => void) | null = null;
 
   constructor(
     readonly runner: ActionRunner,
     private readonly run: ActionRunner["run"],
     private readonly store?: Pick<ExecutionStore, "load" | "write">,
+    onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void,
   ) {
+    this.#onUnretrievedChange = onUnretrievedChange ?? null;
     for (const record of store?.load() ?? []) {
       if (!record.terminal) {
         const last = record.checkpoint?.progress;
@@ -102,6 +107,10 @@ export class AsyncActions {
       this.#records.set(record.actionId, retained);
       this.#submissions.set(record.submissionId, retained);
     }
+    // A host that restarted while results were owed learns of them here, before
+    // any call; a clean start owes nothing and stays quiet.
+    const orphaned = this.#unretrievedRecords();
+    if (orphaned.length > 0) this.#announce(orphaned);
   }
 
   submit(action: Action, input: unknown, metadata: SubmissionMetadata, requestId: number, rationale: string | null = null): Acceptance | Refusal {
@@ -159,6 +168,10 @@ export class AsyncActions {
       admitted.settle();
       for (const listener of admitted.listeners) listener();
       admitted.listeners.clear();
+      // The terminal output is durable before this point; announce the debt the
+      // moment it exists, so a runtime that dies next still leaves the host a
+      // name for the result nobody retrieved.
+      this.#announce(this.#unretrievedRecords());
     });
     return this.#acceptance(record);
   }
@@ -193,6 +206,8 @@ export class AsyncActions {
         }
         retained.record.resultRetrieved = true;
         retained.persistenceError = null;
+        // The debt is settled; tell the host it may name nothing on a future failure.
+        this.#announce(this.#unretrievedRecords());
       }
       return { state: "settled", wakeReason: "settled", actionId, output: structuredClone(terminal.output) };
     }
@@ -224,6 +239,17 @@ export class AsyncActions {
 
   #acceptance(record: RecordData): Acceptance {
     return { state: "accepted", actionId: record.actionId, action: record.action, admittedAt: record.admittedAt };
+  }
+  #unretrievedRecords(): UnretrievedResult[] {
+    return [...this.#records.values()]
+      .filter((item) => item.record.terminal && !item.record.resultRetrieved)
+      .map(({ record }) => ({ actionId: record.actionId, action: record.action }));
+  }
+  /** A broken reporter must never break settlement: the debt outlives a failed announcement. */
+  #announce(unretrieved: UnretrievedResult[]): void {
+    if (!this.#onUnretrievedChange) return;
+    try { this.#onUnretrievedChange(unretrieved); }
+    catch { /* The host's channel is gone; the gate still refuses successors. */ }
   }
   #live(retained: Execution): LiveProgress | null {
     const progress = this.runner.progress();

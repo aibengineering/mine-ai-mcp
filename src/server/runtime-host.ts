@@ -16,6 +16,7 @@ import { snapshotInventory } from "../bot-data/bot-status.js";
 import type { SourceIdentity } from "../diagnostics/incident-recorder.js";
 import { createMinecraftRuntime, type MinecraftRuntime } from "../runtime/minecraft-runtime.js";
 import type { HostOptions } from "./config.js";
+import type { UnretrievedResult } from "../runner/async-actions.js";
 import { registerIncidentCaptureRoute } from "./incident-route.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 import { processNotices, type OperatorNotices } from "./operator-notices.js";
@@ -132,11 +133,16 @@ export interface RuntimeHost extends AsyncDisposable {
  * `notices` receives every line this host writes for its operator, including
  * the bot-data store's lifecycle records, so they keep one route; production
  * omits it and writes to the process streams.
+ *
+ * `onUnretrievedChange` receives the settled results no caller has retrieved,
+ * on every change. The supervising child process turns it into an IPC report;
+ * the host itself never needs it.
  */
 export async function startRuntimeHost(
   source: SourceIdentity,
   configuration: HostOptions,
   notices: OperatorNotices = processNotices,
+  onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void,
 ): Promise<RuntimeHost> {
   await using resources = new AsyncDisposableStack();
   const { bot, identity } = resources.use(await connectBot(configuration));
@@ -196,7 +202,9 @@ export async function startRuntimeHost(
       botData: botDataOptions,
       debugExecuteJavaScript: configuration.debugExecuteJavaScript,
       vanillaItemUseMovement: configuration.vanillaItemUseMovement,
+      ...(configuration.searchLimits && { searchLimits: configuration.searchLimits }),
       onDisconnect: (reason) => connectionEnded(new Error(reason)),
+      ...(onUnretrievedChange && { onUnretrievedChange }),
       incidents: {
         retention: configuration.incidentRetention,
         provenance: {

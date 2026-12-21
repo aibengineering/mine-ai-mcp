@@ -460,6 +460,29 @@ function ascend(context: MovementGenerationContext, a: Approach, out: MovementCa
   }
 }
 
+/**
+ * Where a body slides to when it enters a climbable column from the side.
+ *
+ * A vine or ladder clamps the descent but never holds the body up: the slide
+ * ends at the column's foot and physics takes over there, so the entry is only
+ * a step if the foot is footing. `false` covers a foot that is air, unloaded,
+ * or a hazard — the search cannot price a fall it cannot see, and a hanging
+ * column is exactly the drop `maximumDrop` will not undo.
+ *
+ * Observed live 2026-11-15 at 91,50,0 in the nether: a weeping vine hung from a
+ * nether_wart canopy at y 52 down to y 46, fourteen blocks of air, then a lava
+ * lake at y 31. The traverse read the vine as support, walked into it, and the
+ * body slid off the tip into the lake.
+ */
+function columnEndsOnFooting(context: MovementGenerationContext, x: number, y: number, z: number): boolean {
+  let foot = isClimbable(look(context, x, y, z)) ? y : y - 1;
+  for (;;) {
+    const support = look(context, x, foot - 1, z);
+    if (!isClimbable(support)) return isSafeSupport(support);
+    foot -= 1;
+  }
+}
+
 /** Across at the same height on a safe floor, swimming when that floor is under source water: Baritone's MovementTraverse. */
 function traverse(context: MovementGenerationContext, a: Approach, out: MovementCandidates): boolean {
   if (a.feet === NO_CELL || a.head === NO_CELL || !isSafeSupport(a.below)) return false;
@@ -473,6 +496,7 @@ function traverse(context: MovementGenerationContext, a: Approach, out: Movement
   // keeps the lateral entry a ladder shaft needs at mid-height. A climbable
   // standing on its own floor is unaffected; only its support is read here.
   const hangingEntry = isClimbable(a.below);
+  if (hangingEntry && !columnEndsOnFooting(context, a.x, a.y, a.z)) return false;
   const kind = isWater(a.target)
     ? "swim"
     : canSprint(context) && !hangingEntry && sprintLookaheadClear(context, a.x, a.y, a.z, a.dx, a.dz)
@@ -772,7 +796,17 @@ function climb(context: MovementGenerationContext, out: MovementCandidates): voi
   const overClimbable = below.kind === "loaded" && below.traits.climbable;
   if (!insideClimbable && !overClimbable) return;
   if (overClimbable || insideClimbable) {
-    const feet = prepareCell(x, y - 1, z, context);
+    // Leaving a climbable downward is a step onto a floor, not a slip into the
+    // air beneath its foot: the column catches the body only while the body is
+    // in a climbable cell. Admit the descent only when the cell below keeps the
+    // column going, or stands on safe, non-lava footing — the same rule `fall`
+    // and `descend` already apply to a tread. Observed live 2026-11-13: a
+    // weeping vine hung from a nether_wart canopy with fourteen blocks of air
+    // and then a lava lake under its tip; the unguarded descent stepped off the
+    // tip into the air and the body fell into the lava.
+    const landing = look(context, x, y - 2, z);
+    const exitSafe = overClimbable || (isStandableTop(landing) && !isClimbable(landing));
+    const feet = exitSafe ? unlessLava(context, prepareCell(x, y - 1, z, context), x, y - 1, z) : NO_CELL;
     if (feet !== NO_CELL)
       out
         .open("climb", x, y - 1, z)

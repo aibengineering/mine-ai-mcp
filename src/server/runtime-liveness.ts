@@ -1,10 +1,17 @@
 import { z } from "zod";
 import { observeExecution, type ExecutionEvent } from "../execution/execution-scope.js";
+import type { UnretrievedResult } from "../runner/async-actions.js";
 
 // Four liveness observations per second; five seconds leaves 25 seconds before
 // the observed Minecraft keepalive timeout. This never limits action duration.
 export const RUNTIME_HEARTBEAT_MS = 250;
 export const RUNTIME_UNRESPONSIVE_MS = 5_000;
+// A request the supervisor forwarded but the child has not answered is work in
+// progress, not a hang: one honest multi-second read starves the heartbeat until
+// it answers, exactly as a wedge does. The supervisor holds its verdict while a
+// request is pending — three windows at most — so a wedged child still dies by
+// the request it swallowed, within fifteen seconds of going quiet.
+export const RUNTIME_PENDING_REQUEST_WINDOWS = 3;
 
 const ownerSchema = z.object({
   bot: z.string(),
@@ -46,6 +53,15 @@ export const runtimeMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("execution"),
     event: executionSchema,
     activity: activitySchema,
+  }),
+  // The settled results no caller retrieved yet, pushed whenever the ledger's
+  // debt changes — at recovery after a restart and on every settlement. The
+  // supervisor keeps the latest snapshot so a runtime death can still name the
+  // result the caller is owed. At most one record is ever outstanding: the
+  // retrieval gate refuses successors while any result is unretrieved.
+  z.object({
+    kind: z.literal("unretrieved"),
+    unretrieved: z.array(z.object({ actionId: z.string().min(1), action: z.string().min(1) })),
   }),
 ]);
 
@@ -117,4 +133,14 @@ export function reportRuntimeLiveness(): Disposable {
       remove();
     },
   };
+}
+
+/**
+ * Push the current unretrieved set to the supervisor over the same IPC channel
+ * as the heartbeat. Safe to call from any settlement or retrieval; a stopped or
+ * absent parent is ignored, because the debt is also refused at the gate.
+ */
+export function reportUnretrievedResults(unretrieved: UnretrievedResult[]): void {
+  if (!process.connected || !process.send) return;
+  process.send({ kind: "unretrieved", unretrieved });
 }
