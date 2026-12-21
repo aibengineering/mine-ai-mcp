@@ -1,0 +1,48 @@
+template: ../../templates/flat-single-action.yaml
+
+name: retaliation-after-mark-slow-server
+tags: [acceptance]
+description: >-
+  The retaliation-after-mark scenario at ten ticks per second: a player is hit back only after the bot marked it, with the same
+  200 and 100 tick windows measured in server ticks (driver drivers/player-hit.ts, plan 2026-12-05-pvp-by-relationship-w1 T6b).
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/player-hit.ts
+
+setup:
+  - difficulty normal
+  - gamerule naturalRegeneration false
+  - tick rate 10
+
+tick: []
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 4 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+    inventory: []
+
+params:
+  actor: 0
+  target: 1
+  scene: retaliation
+  watch_ticks: 2400
+
+goal:
+  kind: all
+  timeout: 360
+  # Longest still span of the passing runs at 10 tps (game ticks, 2026-12-06): 204; the 20 tps sibling's 460 covers it.
+  stillTicks: 460
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }

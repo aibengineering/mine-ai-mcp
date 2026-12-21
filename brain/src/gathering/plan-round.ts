@@ -123,8 +123,8 @@ export async function readyCrafts(runtime: BotRuntime, items: readonly ItemCount
   return ready;
 }
 
-/** What the next rounds need, or why it cannot be done. */
-export async function planRound(runtime: BotRuntime, missing: readonly ItemCount[], inventory: Stacks, knowledge: Knowledge, facts: RoundFacts = { asked: new Set(), foods: new Set() }): Promise<Round | string> {
+/** What the next rounds need, or why it cannot be done. `free`: the bag without what open trades owe, the furnace jobs' input and fuel. */
+export async function planRound(runtime: BotRuntime, missing: readonly ItemCount[], inventory: Stacks, knowledge: Knowledge, facts: RoundFacts = { asked: new Set(), foods: new Set() }, free: Stacks = inventory): Promise<Round | string> {
   const tally = new RoundTally(runtime, knowledge);
   for (const entry of missing) {
     const problem = await tally.need(entry.item, entry.count);
@@ -139,7 +139,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   let tools: string[] = [];
   let furnaceNeedsTool: boolean | undefined;
   for (let pass = 0; pass < 8; pass += 1) {
-    const jobProblem = await addSmeltJobs(tally, inventory, missing, facts);
+    const jobProblem = await addSmeltJobs(tally, free, missing, facts);
     if (jobProblem !== null) return jobProblem;
     if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
       furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
@@ -289,7 +289,7 @@ function carriedPartOnly(count: number, input: string, inventory: Stacks): numbe
   return Math.min(count, carried(inventory, input));
 }
 
-/** Plans a furnace job for each smelted item not yet planned, and counts what its input, fuel and furnace still need; the reason one cannot be had, or null. */
+/** Plans a furnace job for each smelted item not yet planned, and counts what its input, fuel and furnace still need; the reason one cannot be had, or null. `inventory`: the free bag (what open trades owe left out). */
 async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: readonly ItemCount[], { asked, foods }: RoundFacts): Promise<string | null> {
   const { knowledge, smelts, jobs, crafted, refused } = tally;
   for (const [output, wanted] of smelts) {

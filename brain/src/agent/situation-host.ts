@@ -2,67 +2,27 @@
 import { randomUUID } from "node:crypto";
 import { CAUTION_CURVE_VERSION, NIGHT_FACTOR, OVERWORLD_CAVE_DANGER, nightCautionChance } from "../../../src/world/risk-score.ts";
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
-import type { AgentOptions } from "../agent.ts";
-import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
+import type { SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
-import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
+import { hitSituation, hitsToRaise, replacedHits } from "./hit-situations.ts";
 import { chosenOfferedForm, matchesOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
-import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
+import type { DecisionsHost, PendingDecision, PendingStop } from "./pending-decision.ts";
 import { checkShelterOffer } from "./shelter-ground.ts";
 import { situationView, type SituationCaution, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
-import { pushSituation, situationOf, topWork } from "./stack.ts";
+import { pushSituation, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
 type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home" | "noGround" | "options" | "hidden">;
-
-export interface DecisionsHost {
-  readonly options: AgentOptions;
-  readonly stack: Work[];
-  places(): readonly KnownPlace[];
-  /** The protected areas the shelter search keeps out of (the same the dig flow reads). */
-  areas(): readonly ProtectedArea[];
-  runSignal(): AbortSignal;
-  wake(): void;
-  /** Aborts the work-tier model call in flight, if any: a night or bedtime question just raised makes its answer stale. */
-  stopWorkCall?(reason: Error): void;
-  journal(event: BrainEvent): void;
-  narrate(order: Work, line: string): void;
-  /** The combat stance's view of the snapshot given; absent when the host has no stance. */
-  combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
-  /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */
-  readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
-}
-
-interface PendingDecision {
-  readonly generation: number;
-  readonly observedAtRaise: BotSnapshot | null;
-  info: SituationInfo;
-  running: Work | undefined;
-  runningStep: Work["running"];
-  ordinary: Work | undefined;
-  order: Work | null;
-  input: WorkInput;
-  /** The menu as built, before any ground check: every request checks it again, so a retry reads the ground anew. */
-  offered: SituationView;
-  readonly controller: AbortController;
-  told: boolean;
-}
-
-interface PendingStop {
-  readonly situation: Work;
-  readonly work: Work;
-  readonly controller: AbortController;
-  reading: boolean;
-}
 
 /** A `sleep` step in the shelter it dug for its bed (spec 2026-12-07-l4b-shelter-bed D5). */
 function inBedShelterPhase(running: Work["running"] | undefined): boolean {
@@ -84,6 +44,7 @@ export function objectiveText(info: SituationInfo): string {
   if (info.kind === "bedtime") return "beds work now: decide what to do until day";
   if (info.kind === "night") return "night has fallen: decide what to do until day";
   if (info.kind === "respawn") return "you died and respawned: decide what to do now";
+  if (info.kind === "hit") return "someone hit you: decide what to do now";
   return `your health is low (${info.health}/20): decide what to do now`;
 }
 
@@ -126,7 +87,25 @@ export class SituationDecisions implements SituationHost {
       for (const stop of this.stops) void this.checkStop(stop);
     }).catch((error: unknown) => this.host.options.log(`situation observation failed: ${String(error)}`));
   }
-  poll(): Promise<void> { return this.host.runSignal().aborted ? Promise.resolve() : this.watch.poll(); }
+  /**
+   * Each agent tick re-reads every pending stop whose step a read can stop (plan w2-a3 T2): live 2026-12-08, a hit's
+   * answer waited 41 s for a land read, because the observations that drain a stop came only every 10 s (fallback poll)
+   * or 30 s (gain sample) during a long step, and 5 of the 6 reads in that wait were off the ground.
+   */
+  poll(): Promise<void> {
+    if (this.host.runSignal().aborted) return Promise.resolve();
+    for (const stop of this.stops) if (this.stopCanFire(stop)) void this.checkStop(stop);
+    return this.watch.poll();
+  }
+
+  /** Whether a read can stop this stop's step: a step that finishes in place or answers the night is never stopped by one (checked with no read), except a sleep another event's answer chose over. */
+  private stopCanFire(stop: PendingStop): boolean {
+    const step = stop.work.running?.step;
+    if (step === undefined) return false;
+    const traits = SKILL_TRAITS[step.skill];
+    if (traits.endsForChoice === true && stop.situation !== stop.work) return true;
+    return traits.finishesInPlace !== true && traits.answersNight !== true;
+  }
 
   /** Every drained observation (fallback polls included) sets the open-sky report; its write never holds a stop back. */
   observed(snapshot: BotSnapshot): void {
@@ -178,6 +157,31 @@ export class SituationDecisions implements SituationHost {
 
   raise(info: SituationInfo, snapshot: BotSnapshot): void {
     if (this.host.runSignal().aborted || this.busy().includes(info.kind)) return;
+    this.enqueue(info, snapshot);
+  }
+
+  /**
+   * Hits taken from players raise one situation per attacker (spec D7): a thorns hit raises none, and an attacker whose
+   * situation is queued or deciding adds nothing. One status read serves the batch; `recorded` settles the relation
+   * scores first, so the attacker's line shows the hit it was given.
+   */
+  async raiseHits(hurts: readonly HurtBy[], recorded: Promise<unknown>): Promise<void> {
+    if (this.hitsToRaise(hurts).length === 0) return;
+    await recorded;
+    if (this.host.runSignal().aborted) return;
+    // Through `status()`, so a death this read shows ends the old life's events before any hit is raised.
+    const snapshot = await this.status();
+    if (this.host.runSignal().aborted || snapshot.health <= 0) return;
+    for (const hurt of this.hitsToRaise(hurts)) this.enqueue(hitSituation(hurt, this.host.relationLine(hurt.attacker)), snapshot);
+  }
+
+  /** Busy for `hit` is keyed by attacker and reads the queue and the deciding request only, never the work stack (spec D7). */
+  private hitsToRaise(hurts: readonly HurtBy[]): HurtBy[] {
+    return hitsToRaise(hurts, this.host.stack, [...this.queue, ...(this.active === null ? [] : [this.active])].map(({ info }) => info));
+  }
+
+  /** Queues one decision for a raised situation: its view and input, and the work it sets aside. */
+  private enqueue(info: SituationInfo, snapshot: BotSnapshot): void {
     const running = this.host.stack.at(-1);
     const runningStep = running?.running ?? null;
     const ordinary = topWork(this.host.stack);
@@ -188,7 +192,7 @@ export class SituationDecisions implements SituationHost {
     const label = runningStep === null ? null : describeStep(runningStep.step);
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
-      places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective),
+      places: this.host.places(), areas: [], claims: [...this.host.claims()], steps: [], paused: this.host.stack.map((work) => work.objective),
       situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true }, combatStance,
     };
     this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), told: false });
@@ -216,9 +220,12 @@ export class SituationDecisions implements SituationHost {
 
   private isCurrent(pending: PendingDecision): boolean { return this.active?.generation === pending.generation; }
 
-  /** A night menu with carry on alone is no decision to ask the model (owner 2026-11-17, answer 2); also after the ground read withheld the dig. */
+  /**
+   * A night menu with carry on alone is no decision to ask the model (owner 2026-11-17, answer 2); also after the ground read withheld the dig.
+   * A hit is always told: carry on is its answer, and any step is open to the model.
+   */
   private oneOption(info: SituationInfo, view: SituationView): boolean {
-    return info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1;
+    return info.kind !== "low_health" && info.kind !== "hit" && this.watch.nightActive() && view.options.length === 1;
   }
 
   private skipped(info: SituationInfo, view: SituationView): void {
@@ -362,7 +369,9 @@ export class SituationDecisions implements SituationHost {
     // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).
     const running = topWork(this.host.stack)?.running;
     if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
+    // Before the push: pushing sets every planned step below aside, the older choice's too, and its journal line names that step.
     const older = this.waitingChoice();
+    const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
     const stopped = this.stopped;
     if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {
@@ -370,11 +379,12 @@ export class SituationDecisions implements SituationHost {
       if (!valid) { situation.planned = null; this.end("bedtime", "no longer eligible", snapshot ?? pending.input.snapshot); }
       return valid;
     };
-    const handedOver = older === undefined ? [] : this.replaceChoice(older, `the ${pending.info.kind} choice`, pending.input.snapshot);
     const controller = pending.info.kind === "bedtime"
       ? pending.running !== undefined && this.host.stack.includes(pending.running) ? pending.running.running?.controller : undefined
       : pending.runningStep?.controller;
     for (const toStop of new Set(controller === undefined ? handedOver : [...handedOver, controller])) this.stopAtSafePoint(situation, toStop);
+    for (const work of replacedHits(this.host.stack, situation)) this.endWork(work, "replaced by a newer hit by the same player");
+    this.finishEndings();
     this.host.wake();
   }
 
@@ -405,6 +415,12 @@ export class SituationDecisions implements SituationHost {
   private stopAtSafePoint(situation: Work, controller: AbortController): void {
     const work = this.host.stack.find((entry) => entry.running?.controller === controller);
     if (work === undefined) return;
+    const step = work.running!.step;
+    // No stop ends a dig (`answersNight`), so a hit's answer would run at its end, hours later: the model is asked again then.
+    if (situation.situation?.info.kind === "hit" && situation.planned !== null && SKILL_TRAITS[step.skill].answersNight === true) {
+      this.dropChoice(situation, `the running ${describeStep(step)}`);
+      return;
+    }
     const stop = { situation, work, controller, reading: false };
     this.stops.add(stop);
     void this.checkStop(stop);
@@ -415,7 +431,7 @@ export class SituationDecisions implements SituationHost {
       this.host.stack.includes(stop.work) && stop.work.running?.controller === stop.controller;
   }
 
-  /** Each attempt reads safety anew; failed transport leaves the stop for the next observation. */
+  /** Each attempt reads safety anew; failed transport leaves the stop for the next tick or observation. */
   private async checkStop(stop: PendingStop): Promise<void> {
     if (!this.ownsStop(stop)) { this.stops.delete(stop); return; }
     if (stop.reading) return;
@@ -440,7 +456,7 @@ export class SituationDecisions implements SituationHost {
       if (traits.answersNight === true) return;
       this.stops.delete(stop);
       stop.controller.abort();
-    } catch { /* The next observation retries the fresh read. */ }
+    } catch { /* The next tick or observation retries the fresh read. */ }
     finally { stop.reading = false; }
   }
 
@@ -464,12 +480,17 @@ export class SituationDecisions implements SituationHost {
   /** Watch endings detach decisions immediately; pushed events leave after their exact step returns. */
   end(kind: SituationKind, detail: string, _snapshot: BotSnapshot): void {
     this.dropDecisions((pending) => pending.info.kind === kind, detail);
-    const work = situationOf(this.host.stack, kind);
-    if (work === undefined || this.endings.has(work)) return;
+    // Every pushed event of the kind ends: several hits from different attackers can be on the stack at once.
+    for (const work of this.host.stack) if (work.situation?.info.kind === kind) this.endWork(work, detail);
+    this.finishEndings();
+  }
+
+  /** Marks one pushed event as ending: its stops are dropped, and a running step stops at its safe point unless the detail is a heal. */
+  private endWork(work: Work, detail: string): void {
+    if (this.endings.has(work)) return;
     this.dropStops(work);
     this.endings.set(work, detail);
     if (work.running !== null && !detail.startsWith("health back")) this.stopAtSafePoint(work, work.running.controller);
-    this.finishEndings();
   }
 
   /** No model call or old-life queued decision may survive a death, even before respawn is reported. */

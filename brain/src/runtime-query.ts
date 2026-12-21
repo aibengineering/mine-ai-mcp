@@ -3,6 +3,7 @@ import { z } from "zod";
 import { botDataQueryResultSchema, type QueryBotDataCell } from "#src/actions/query-bot-data/contract.ts";
 import { seenPlacesSql } from "./bot-data-sql.ts";
 import type { Position, ProtectedArea } from "./runtime-client.ts";
+import { ownRegionsSql, protectedAreaOfRow } from "./runtime-regions.ts";
 
 /** Values from one knowledge query, with explicit evidence that its page was complete. */
 export interface KnowledgeRead<T> {
@@ -60,16 +61,8 @@ export async function readSeenPlaces(query: ReadQuery, block: string, from: Posi
   };
 }
 
-/** Map protected boxes while preserving whether every box was returned. */
-export async function readProtectedRegions(query: ReadQuery): Promise<KnowledgeRead<ProtectedArea>> {
-  const read = await query(
-    "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions ORDER BY region_id",
-  );
-  return { complete: read.complete, values: read.values.map((row) => ({
-    regionId: Number(row[0]),
-    label: String(row[1]),
-    owner: String(row[2]),
-    min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
-    max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
-  })) };
+/** Map the protected boxes `self` created (the file is shared by a world's bots) while preserving whether every box was returned. */
+export async function readProtectedRegions(query: ReadQuery, self: string): Promise<KnowledgeRead<ProtectedArea>> {
+  const read = await query(ownRegionsSql(self));
+  return { complete: read.complete, values: read.values.map(protectedAreaOfRow) };
 }

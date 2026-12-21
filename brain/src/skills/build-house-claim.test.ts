@@ -1,26 +1,22 @@
 // House claims across preparation, construction, cancellation and improvement.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stepSchema } from "../actions.ts";
+import { stepSchema, type Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
 import { memoryNote, recall } from "../memory.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { Position, SignReading } from "../runtime-client.ts";
-import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, HOUSE_RECIPES, SIGNED_MEDIEVAL, SIGNED_TEMPLATES } from "./skill-fixtures.test.ts";
 
 const STEP = { skill: "build", structure: "house", size: "small" } as const;
 const SITE = { door: { x: 0, y: 64, z: 2 }, facing: "north" } as const;
-const SPOT = planHouse(styleOrDefault("medieval"), "small", SITE).sign!;
+const SPOT = planTemplate(SIGNED_MEDIEVAL, SITE).sign!;
 const EMPTY: SignReading["front"] = ["", "", "", ""];
-
-test("a build step defaults to a small house; the style is always the persona's, never the model's", () => {
-  assert.deepEqual(stepSchema.parse({ skill: "build" }), { skill: "build", structure: "house", size: "small" });
-  assert.equal(stepSchema.safeParse({ skill: "build", style: "japanese" }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "build", structure: "castle" }).success, false);
-});
+/** The game's sign recipe (6 planks and a stick make 3, as `claim-sign.test.ts` writes it) and the stick's (`HOUSE_RECIPES`). */
+const SIGN_RECIPES = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] }, stick: HOUSE_RECIPES.stick };
 
 /** Script the read separately: FakeRuntime's place_sign success does not observe a block or text. */
 function sign(front: SignReading["front"] = EMPTY): SignReading {
@@ -36,7 +32,7 @@ function setup() {
   const places: KnownPlace[] = [];
   const controller = new AbortController();
   const context = contextFor(runtime, {
-    self: "Ayla", style: "medieval", building, signal: controller.signal,
+    self: "Ayla", style: "medieval", templates: SIGNED_TEMPLATES, building, signal: controller.signal,
     body: new Body(runtime, () => {}, INSTANT_TYPING), remember: (place) => places.push(place),
     signLines: async () => ["Welcome"],
   });
@@ -100,12 +96,15 @@ for (const failure of ["refusal", "throw", "read throws", "part failure"]) test(
     assert.match(result.status === "failed" ? result.detail : "", /Part could not finish/u);
   } else assert.equal(building.unfinished, null);
   assert.match(result.detail, failure === "throw" ? /claim sign placed:/u : /no claim sign yet:/u);
+  if (failure !== "throw") assert.doesNotMatch(result.detail, /the build is complete/u, "a house whose claim sign is still to write is not finished");
 });
 
 for (const blank of [false, true]) test(`a resumed ${blank ? "blank" : "standing"} wall claim retains its attachment for improvement`, async () => {
   const { runtime, context, building, places } = setup();
   runtime.signs = [{ ...sign(blank ? EMPTY : ["Ayla", "", "", ""]), block: "oak_wall_sign" }];
   const claim = { position: SPOT.position, facing: "north", attach: "wall", placed: true } as const;
+  // The roof is dirt: carried, or the stage that places it ends the step before the house is whole.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "dirt", count: 100 }] };
   runtime.world.set("1,64,2", "oak_planks");
   building.unfinished = { kind: "small medieval house", site: SITE, part: 0, prepared: true, owner: "Ayla", dimension: "minecraft:overworld", materials: { roof: "dirt" }, claim };
   assert.equal((await runStep(STEP, context)).status, "done");
@@ -154,7 +153,7 @@ test("the new house's bill includes one sign; a resume's does not", async () => 
   const { runtime, context, building } = setup();
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL_HOUSE };
   runtime.itemFamilies = { sign: ["oak_sign"] };
-  runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }] } };
+  runtime.recipes = SIGN_RECIPES;
   const fresh = await runStep(STEP, context);
   assert.equal(fresh.status, "failed");
   assert.match(fresh.status === "failed" ? fresh.detail : "", /missing 1 oak_sign/u);
@@ -164,6 +163,86 @@ test("the new house's bill includes one sign; a resume's does not", async () => 
   assert.equal(resumed.status, "done");
   assert.equal(runtime.submitted.some(({ tool }) => tool === "craft_item"), false);
   assert.match(resumed.status === "done" ? resumed.detail : "", /no claim sign yet:/u);
+});
+
+/** A fresh house whose first step lacks only its sign (the bill of a small medieval house is carried): the step the refusal tells the model to repeat, parsed. */
+async function repeatOfSignless(step: Step, context: SkillContext, runtime: FakeRuntime): Promise<Extract<Step, { skill: "build" }>> {
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL_HOUSE };
+  runtime.itemFamilies = { sign: ["oak_sign"] };
+  runtime.recipes = SIGN_RECIPES;
+  const refused = await runStep(step, context);
+  assert.equal(refused.status, "failed");
+  const detail = refused.status === "failed" ? refused.detail : "";
+  assert.match(detail, /^missing 1 oak_sign /u);
+  const parsed = stepSchema.parse(JSON.parse(/, then (\{"skill":"build".*\}) again/u.exec(detail)?.[1] ?? "null"));
+  assert.equal(parsed.skill, "build");
+  return parsed as Extract<Step, { skill: "build" }>;
+}
+
+/** The repeat run with its sign carried: the claim sign's line 1 and the remembered house's owner. */
+async function ownerAfterRepeat(repeat: Step, context: SkillContext, runtime: FakeRuntime, places: readonly KnownPlace[]) {
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL_HOUSE, { name: "oak_sign", count: 1 }] };
+  const result = await runStep(repeat, context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  return { line1: (runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines as string[] | undefined)?.[0], owner: places[0]?.house?.owner };
+}
+
+test("an own house ordered by a player keeps its owner when the missing-items hint is repeated", async () => {
+  const { runtime, context, places } = setup();
+  const ordered = { ...context, requester: "Tester" };
+  const repeat = await repeatOfSignless({ ...STEP, own: true }, ordered, runtime);
+  assert.equal(repeat.own, true);
+  assert.deepEqual(await ownerAfterRepeat(repeat, ordered, runtime, places), { line1: "Ayla", owner: "Ayla" });
+});
+
+test("a house started for the bot's own goal keeps its owner when the hint is repeated inside an order", async () => {
+  const { runtime, context, places } = setup();
+  const repeat = await repeatOfSignless(STEP, { ...context, requester: undefined }, runtime);
+  assert.equal(repeat.own, true);
+  assert.deepEqual(await ownerAfterRepeat(repeat, { ...context, requester: "Tester" }, runtime, places), { line1: "Ayla", owner: "Ayla" });
+});
+
+test("a fresh house's hint keeps the step's materials (and an ordered house's names no own)", async () => {
+  const { runtime, context } = setup();
+  const repeat = await repeatOfSignless({ ...STEP, materials: { wall: "dirt" } }, { ...context, requester: "Tester" }, runtime);
+  assert.deepEqual(repeat.materials, { wall: "dirt" });
+  assert.equal("own" in repeat, false, "an ordered house is the asker's: own false is not printed");
+  assert.equal(repeat.for, "Tester", "the asker is named instead");
+});
+
+for (const requester of [undefined, "Tester"]) test(`an ordered house stays its player's when the hint is repeated ${requester === undefined ? "with no order running" : "inside the order"} (plan sign-claims-a5 T21)`, async () => {
+  const { runtime, context, places } = setup();
+  const repeat = await repeatOfSignless(STEP, { ...context, requester: "Tester" }, runtime);
+  assert.deepEqual(await ownerAfterRepeat(repeat, { ...context, requester }, runtime, places), { line1: "Tester", owner: "Tester" });
+});
+
+test("a step's \"for\" names the owner over a running order's requester", async () => {
+  const { runtime, context, places } = setup();
+  const step = stepSchema.parse({ ...STEP, for: "Bob" });
+  assert.deepEqual(await ownerAfterRepeat(step, { ...context, requester: "Alex" }, runtime, places), { line1: "Bob", owner: "Bob" });
+});
+
+test("a \"for\" naming the bot herself, in any letter case, is her own house, and its hint says own, not for", async () => {
+  for (const self of ["Ayla", "ayla"]) {
+    const { runtime, context, places } = setup();
+    const result = await runStep({ ...STEP, for: self }, { ...context, requester: "Tester" });
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal((runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines as string[] | undefined)?.[0], "Ayla", self);
+    assert.deepEqual([places[0]?.own, places[0]?.house?.owner], [true, "Ayla"], self);
+  }
+  const fresh = setup();
+  const repeat = await repeatOfSignless({ ...STEP, for: "Ayla" }, { ...fresh.context, requester: "Tester" }, fresh.runtime);
+  assert.equal(repeat.own, true);
+  assert.equal("for" in repeat, false);
+});
+
+test("a resumed house's hint names neither own nor materials", async () => {
+  const { runtime, context, building } = setup();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  building.unfinished = { kind: "small medieval house", template: "medieval-small", site: SITE, part: 0, prepared: true, owner: "Ayla", dimension: "minecraft:overworld", materials: { wall: "dirt" } };
+  const result = await runStep(STEP, context);
+  assert.equal(result.status, "failed");
+  assert.equal(/, then (\{"skill":"build".*\}) again/u.exec(result.status === "failed" ? result.detail : "")?.[1], '{"skill":"build","template":"medieval-small","x":0,"y":64,"z":2}');
 });
 
 /** Every construction and audit request must protect cells outside the blueprint itself. */

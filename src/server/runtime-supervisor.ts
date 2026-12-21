@@ -1,135 +1,56 @@
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { spawn } from "node:child_process";
-import { createServer, request as httpRequest, type ClientRequest, type ServerResponse } from "node:http";
-import { z } from "zod";
-import { writeIncidentArtifact, type IncidentReference, type IncidentRetention } from "../bot-data/incident-log.js";
-import {
-  INCIDENT_HISTORY_BYTES,
-  INCIDENT_HISTORY_MS,
-  IncidentRecorder,
-  type SourceIdentity,
-} from "../diagnostics/incident-recorder.js";
+import type { Request, Response } from "express";
+import { createServer, request as httpRequest, type Server as HttpServer } from "node:http";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { writeIncidentArtifact } from "../bot-data/incident-log.js";
+import { INCIDENT_HISTORY_BYTES, INCIDENT_HISTORY_MS, IncidentRecorder } from "../diagnostics/incident-recorder.js";
 import type { ProcessFault } from "./process-faults.js";
+import { NO_STREAK, readyAgain } from "./restart-policy.js";
 import {
   RUNTIME_HEARTBEAT_MS,
   RUNTIME_UNRESPONSIVE_MS,
-  RUNTIME_RESTART_WINDOW_MS,
   RUNTIME_STARTUP_MS,
   runtimeMessageSchema,
-  type RuntimeActivity,
 } from "./runtime-liveness.js";
+import { answerFailure, failRuntime } from "./runtime-supervisor-failure.js";
+import type { IpcChannel } from "./ipc-transport.js";
+import { envelopeSchema, LinkHub } from "./runtime-supervisor-links.js";
+import {
+  printSupervisorLine,
+  requestContextOf,
+  TICK_HISTORY_MS,
+  type McpSupervisorOptions,
+  type ObservedFailureCode,
+  type PendingRequest,
+  type RuntimeChild,
+  type RuntimeState,
+  type SupervisorClock,
+  type SupervisorParts,
+  type SupervisorState,
+} from "./runtime-supervisor-state.js";
 
-const envelopeSchema = z.object({
-  id: z.union([z.string(), z.number()]).optional(),
-  method: z.string().optional(),
-  params: z.object({ name: z.string().optional() }).optional(),
-});
-interface PendingRequest {
-  readonly response: ServerResponse;
-  readonly upstream: ClientRequest;
-  readonly id: string | number | null;
-  readonly method: string | null;
-  readonly tool: string | null;
-  readonly path: string;
-  readonly httpMethod: string;
-}
-/** What the watchdog or the child's exit observed; a failed restart has a code of its own. */
-type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
-interface RuntimeFailure {
-  readonly actionId?: string;
-  readonly code: ObservedFailureCode | "RUNTIME_RESTART_FAILED";
-  readonly observedAt: string;
-  readonly message: string;
-  readonly incident: IncidentReference;
-  readonly activity: RuntimeActivity | null;
-}
-type RuntimeState =
-  | { kind: "starting" }
-  | { kind: "ready"; port: number }
-  | { kind: "failing" }
-  | { kind: "failed"; failure: RuntimeFailure };
-
-/** Monotonic watchdog time and cancellable timers, shared with the manual test clock. */
-export interface SupervisorClock {
-  now(): number;
-  every(tick: () => void, ms: number): () => void;
-  after(ms: number, fire: () => void): () => void;
-}
-
-/** Only the child-process lifecycle and IPC surface the supervisor owns. */
-export interface RuntimeChild {
-  readonly pid?: number;
-  readonly exitCode: number | null;
-  readonly signalCode: NodeJS.Signals | null;
-  on(event: "message", listener: (message: unknown) => void): this;
-  once(event: "error", listener: (error: Error) => void): this;
-  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
-  kill(signal: NodeJS.Signals): boolean;
-}
+export type { McpSupervisorOptions, RuntimeChild, SupervisorClock } from "./runtime-supervisor-state.js";
 
 const realClock: SupervisorClock = {
   now: () => performance.now(),
   every: (tick, ms) => { const timer = setInterval(tick, ms); return () => clearInterval(timer); },
-  after: (ms, fire) => { const timer = setTimeout(fire, ms); return () => clearTimeout(timer); },
+  after: (ms, fire, options) => {
+    const timer = setTimeout(fire, ms);
+    if (options?.unref) timer.unref();
+    return () => clearTimeout(timer);
+  },
 };
 
 /** Production retains the inherited logs and IPC channel of the runtime process. */
 const spawnRealRuntime = (executable: string, args: readonly string[]): RuntimeChild =>
   spawn(executable, [...args], { windowsHide: true, stdio: ["ignore", "inherit", "inherit", "ipc"] });
 
-export interface McpSupervisorOptions {
-  readonly executable: string;
-  readonly args: readonly string[];
-  readonly host: string;
-  readonly port: number;
-  readonly instanceId: string;
-  readonly source: SourceIdentity;
-  readonly incidents: { directory: string; retention: IncidentRetention };
-  readonly clock?: SupervisorClock;
-  /** Wall-clock reading of the incident ring's row times and ageing (default `Date.now`); tests pass their manual clock's `now`. */
-  readonly wallClock?: () => number;
-  readonly spawnRuntime?: (executable: string, args: readonly string[]) => RuntimeChild;
-  /**
-   * Silence allowed before `ready` and after it, the watchdog's interval (default {@link RUNTIME_HEARTBEAT_MS}) and the
-   * wait between SIGTERM and SIGKILL at close (default {@link RUNTIME_UNRESPONSIVE_MS}). Tests can inject a clock and
-   * child to move these deadlines without waiting for real time.
-   */
-  readonly deadlines?: {
-    readonly startupMs: number;
-    readonly unresponsiveMs: number;
-    readonly heartbeatMs?: number;
-    readonly killGraceMs?: number;
-  };
-  /** One restart of a killed runtime per this window (default {@link RUNTIME_RESTART_WINDOW_MS}); 0 never restarts. For tests. */
-  readonly restartWindowMs?: number;
-  /** How far back the supervisor's incident ring keeps rows (default {@link INCIDENT_HISTORY_MS}); a test shortens it to see rows age out. */
-  readonly incidentHistoryMs?: number;
-}
-
 /** The supervisor's incident ring budget: the age from the options, else production's. */
 const incidentHistoryBudget = (options: Pick<McpSupervisorOptions, "incidentHistoryMs">) => ({
   durationMs: options.incidentHistoryMs ?? INCIDENT_HISTORY_MS,
   bytes: INCIDENT_HISTORY_BYTES,
 });
-
-type HeartbeatMessage = Extract<z.infer<typeof runtimeMessageSchema>, { kind: "heartbeat" }>;
-/** What the supervisor changes while it runs; the steps below the supervisor take it explicitly. */
-interface SupervisorState {
-  readonly options: McpSupervisorOptions;
-  readonly clock: SupervisorClock;
-  readonly recorder: IncidentRecorder;
-  runtime: RuntimeState;
-  lastHeartbeat: number;
-  observationResumedAt: number;
-  /** When the watchdog last ran, and how late that run was past its interval (the supervisor's own blind gap). */
-  lastWatchdogTick: number;
-  watchdogDelayMs: number;
-  stopping: boolean;
-  child: RuntimeChild | null;
-  lastRestartAt: number | null;
-  activity: RuntimeActivity | null;
-  heartbeat: HeartbeatMessage | null;
-}
 
 /** The supervisor's own incident recorder: artifacts go to the options' directory, history age from {@link incidentHistoryBudget}. */
 const supervisorIncidentRecorder = (options: McpSupervisorOptions) =>
@@ -170,140 +91,28 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     watchdogDelayMs: 0,
     stopping: false,
     child: null,
-    lastRestartAt: null,
+    streak: NO_STREAK,
+    restartTimer: null,
+    tickDelays: [],
     activity: null,
     heartbeat: null,
   };
 
-  const answerFailure = (response: ServerResponse, id: string | number | null, failure: RuntimeFailure) => {
-    if (response.writableEnded || response.destroyed) return;
-    const body = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32603, message: `[${failure.code}] ${failure.message}`, data: failure },
-    });
-    if (response.headersSent) {
-      if (String(response.getHeader("content-type")).includes("text/event-stream"))
-        response.end(`\n\nevent: message\ndata: ${body}\n\n`);
-      else response.destroy(new Error(failure.message));
-      // A completed JSON-RPC exchange uses HTTP 200 even when its result is an
-      // error. HTTP 503 makes the SDK discard the structured MCP error as a
-      // transport failure. Observational HTTP requests still receive 503.
-    } else response.writeHead(id === null ? 503 : 200, { "content-type": "application/json" }).end(body);
-  };
-  const fail = async (code: ObservedFailureCode, message: string) => {
-    if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing") return;
-    sup.runtime = { kind: "failing" };
-    const observedAt = new Date().toISOString();
-    const { requestId, precedingRequestId } = requestContextOf(sup.activity);
-    recorder.record("runtime_failure", {
-      code,
-      message,
-      pid: sup.child?.pid,
-      heartbeatAgeMs: clock.now() - sup.lastHeartbeat,
-      supervisorTickDelayMs: sup.watchdogDelayMs,
-      activity: sup.activity,
-      activityAgeMs: sup.activity === null ? null : Date.now() - sup.activity.observedAt,
-      pending: [...pending].map(({ id, method, tool, path, httpMethod }) => ({ id, method, tool, path, httpMethod })),
-    });
-    // Stop only the child we spawned. SIGKILL also covers an event loop that
-    // cannot process SIGTERM; it never asks that loop to perform its own rescue.
-    sup.child?.kill("SIGKILL");
-    const captured = await recorder.capture(
-      incidentTriggerOf(code),
-      requestId,
-      precedingRequestId,
-    );
-    const incident: IncidentReference =
-      captured.kind === "completed"
-        ? captured.reference
-        : {
-            incidentId: "supervisor-write-failed",
-            trigger: incidentTriggerOf(code),
-            requestId,
-            precedingRequestId,
-            artifact: { kind: "failed", error: captured.kind === "failed" ? captured.error : "Capture was coalesced." },
-          };
-    const failure: RuntimeFailure = {
-      ...(sup.activity?.active.find((scope) => scope.owner.actionId)?.owner.actionId
-        ? { actionId: sup.activity.active.find((scope) => scope.owner.actionId)!.owner.actionId! } : {}),
-      code,
-      observedAt,
-      message: `${message} Failure observed at ${observedAt}; this runtime has been stopped and requires a restart.`,
-      incident,
-      activity: sup.activity,
-    };
-    for (const entry of pending) {
-      pending.delete(entry); // Its upstream error below is ours, not a second failure of the restarted runtime.
-      entry.upstream.destroy();
-      answerFailure(entry.response, entry.id, failure);
-    }
-    console.error(`[minecraft-supervisor] ${JSON.stringify(failure)}`);
-    restartOrStayFailed(sup, code, failure, startChild);
+  const links = new LinkHub({
+    accepts: () => sup.runtime.kind === "ready",
+    log: (line) => printSupervisorLine(sup, { event: "link_problem", observedAt: new Date().toISOString(), message: line }),
+  });
+
+  const parts: SupervisorParts = {
+    sup,
+    pending,
+    links,
+    fail: (code, message) => failRuntime(parts, code, message),
+    startChild: () => startRuntimeChild(parts),
   };
 
   const app = createMcpExpressApp({ host: options.host, allowedHosts: ["127.0.0.1", "localhost", "[::1]"] });
-  app.use((request, response) => {
-    if (request.method === "GET" && request.path === "/diagnostics/runtime") {
-      response.json({ state: sup.runtime.kind, heartbeatAgeMs: clock.now() - sup.lastHeartbeat, activity: sup.activity, heartbeat: sup.heartbeat });
-      return;
-    }
-    const parsed = envelopeSchema.safeParse(request.body);
-    const envelope = parsed.success ? parsed.data : null;
-    if (sup.runtime.kind !== "ready") {
-      const failure = sup.runtime.kind === "failed" ? sup.runtime.failure : null;
-      if (failure && request.path === "/mcp" && envelope?.id !== undefined) {
-        answerFailure(response, envelope.id, failure);
-        return;
-      }
-      response.status(503).json({
-        ok: false,
-        runtime: { state: sup.runtime.kind, failure },
-        minecraft: { connected: false },
-        error: failure
-          ? `[${failure.code}] ${failure.message}`
-          : "Minecraft runtime is starting or saving its failure.",
-      });
-      return;
-    }
-    const body = request.body === undefined ? undefined : JSON.stringify(request.body);
-    const headers = { ...request.headers };
-    delete headers["transfer-encoding"];
-    if (body !== undefined) headers["content-length"] = String(Buffer.byteLength(body));
-    const upstream = httpRequest({
-      hostname: "127.0.0.1",
-      port: sup.runtime.port,
-      method: request.method,
-      path: request.originalUrl,
-      headers,
-    });
-    const entry: PendingRequest = {
-      upstream,
-      response,
-      id: envelope?.id ?? null,
-      method: envelope?.method ?? null,
-      tool: envelope?.params?.name ?? null,
-      path: request.path,
-      httpMethod: request.method,
-    };
-    pending.add(entry);
-    recorder.record("http_request", { id: entry.id, method: entry.method, tool: entry.tool, path: request.path });
-    upstream.on("response", (reply) => {
-      response.writeHead(reply.statusCode ?? 502, reply.headers);
-      reply.pipe(response);
-    });
-    upstream.on("error", (error) => {
-      if (!pending.has(entry)) return; // A cancelled HTTP request does not mean the runtime failed.
-      if (sup.runtime.kind === "failed") answerFailure(response, entry.id, sup.runtime.failure);
-      else if (sup.runtime.kind !== "failing" && !sup.stopping)
-        void fail("RUNTIME_EXITED", `Runtime transport failed: ${error.message}`);
-    });
-    response.once("close", () => {
-      pending.delete(entry);
-      upstream.destroy();
-    });
-    upstream.end(body);
-  });
+  app.use((request, response) => routeHttpRequest(parts, request, response));
   const server = createServer(app);
   // Actions and SSE have natural lifetimes; only lost event-loop liveness is timed.
   server.requestTimeout = 0;
@@ -314,52 +123,154 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       resolve();
     });
   });
-  /** Starts the runtime child; a handler ignores any child but the current one (a killed one still exits later). */
-  const startChild = () => {
-    const started = (options.spawnRuntime ?? spawnRealRuntime)(options.executable, options.args);
-    sup.child = started;
-    started.on("message", (raw: unknown) => handleRuntimeMessage(sup, started, raw));
-    started.once("error", (error) => {
-      if (started === sup.child) void fail("RUNTIME_EXITED", error.message);
-    });
-    started.once("exit", (code, signal) => {
-      if (started === sup.child) void fail("RUNTIME_EXITED", `Runtime exited: code=${code}, signal=${signal}.`);
-    });
+  parts.startChild();
+  const watchdog = startWatchdog(sup, parts.fail);
+  const close = () => (closing ??= stopSupervisor(parts, server, watchdog));
+  /** A session to the runtime over its IPC channel, for the brain's MCP client; refused while the runtime is not `ready`. */
+  const openLink = async (): Promise<Transport> => {
+    if (sup.runtime.kind !== "ready") throw new Error(linkRefusal(sup.runtime));
+    const link = links.open();
+    if (link === null) throw new Error("[RUNTIME_EXITED] the runtime's IPC channel is closed; its failure is being recorded: try again shortly.");
+    return link;
   };
-  startChild();
-  const watchdog = startWatchdog(sup, fail);
-  const stop = async () => {
-    sup.stopping = true;
-    watchdog();
-    if (sup.child?.pid !== undefined && sup.child.exitCode === null && sup.child.signalCode === null) {
-      const stopped = new Promise<void>((resolve) => sup.child!.once("exit", () => resolve()));
-      sup.child.kill("SIGTERM");
-      // Normal disposal gets the same liveness allowance as execution. A
-      // cleanup loop must not keep the owned child alive after service stop.
-      const force = clock.after(options.deadlines?.killGraceMs ?? RUNTIME_UNRESPONSIVE_MS, () => { sup.child?.kill("SIGKILL"); });
-      try {
-        await stopped;
-      } finally {
-        force();
-      }
-    }
-    for (const entry of pending) {
-      entry.response.destroy();
-      entry.upstream.destroy();
-    }
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await recorder.flush();
-  };
-  const close = () => (closing ??= stop());
   return {
     server,
+    openLink,
     get child(): RuntimeChild { return sup.child!; },
     /** For the supervisor process's own unhandled rejections (the runtime's arrive over IPC). */
     reportProcessFault: (fault: ProcessFault) => reportProcessFault(sup, fault, "supervisor"),
     close,
     [Symbol.asyncDispose]: close,
   };
+}
+
+/** One HTTP request: the diagnostics route, the saved failure while the runtime is not `ready`, else a proxy to the runtime. */
+function routeHttpRequest(parts: SupervisorParts, request: Request, response: Response): void {
+  const { sup, pending } = parts;
+  if (request.method === "GET" && request.path === "/diagnostics/runtime") {
+    response.json({ state: sup.runtime.kind, heartbeatAgeMs: sup.clock.now() - sup.lastHeartbeat, activity: sup.activity, heartbeat: sup.heartbeat });
+    return;
+  }
+  const parsed = envelopeSchema.safeParse(request.body);
+  const envelope = parsed.success ? parsed.data : null;
+  if (sup.runtime.kind !== "ready") {
+    const failure = sup.runtime.kind === "failed" ? sup.runtime.failure : null;
+    if (failure && request.path === "/mcp" && envelope?.id !== undefined) {
+      answerFailure(response, envelope.id, failure);
+      return;
+    }
+    response.status(503).json({
+      ok: false,
+      runtime: { state: sup.runtime.kind, failure },
+      minecraft: { connected: false },
+      error: failure
+        ? `[${failure.code}] ${failure.message}`
+        : "Minecraft runtime is starting or saving its failure.",
+    });
+    return;
+  }
+  const body = request.body === undefined ? undefined : JSON.stringify(request.body);
+  const headers = { ...request.headers };
+  delete headers["transfer-encoding"];
+  if (body !== undefined) headers["content-length"] = String(Buffer.byteLength(body));
+  const upstream = httpRequest({
+    hostname: "127.0.0.1",
+    port: sup.runtime.port,
+    method: request.method,
+    path: request.originalUrl,
+    headers,
+  });
+  const entry: PendingRequest = {
+    upstream,
+    response,
+    id: envelope?.id ?? null,
+    method: envelope?.method ?? null,
+    tool: envelope?.params?.name ?? null,
+    path: request.path,
+    httpMethod: request.method,
+  };
+  pending.add(entry);
+  sup.recorder.record("http_request", { id: entry.id, method: entry.method, tool: entry.tool, path: request.path });
+  upstream.on("response", (reply) => {
+    response.writeHead(reply.statusCode ?? 502, reply.headers);
+    reply.pipe(response);
+  });
+  upstream.on("error", (error) => {
+    if (!pending.has(entry)) return; // A cancelled HTTP request does not mean the runtime failed.
+    if (sup.runtime.kind === "failed") answerFailure(response, entry.id, sup.runtime.failure);
+    else if (sup.runtime.kind !== "failing" && !sup.stopping)
+      void parts.fail("RUNTIME_EXITED", `Runtime transport failed: ${error.message}`);
+  });
+  response.once("close", () => {
+    pending.delete(entry);
+    upstream.destroy();
+  });
+  upstream.end(body);
+}
+
+/** Starts the runtime child; a handler ignores any child but the current one (a killed one still exits later). */
+function startRuntimeChild(parts: SupervisorParts): void {
+  const { sup, links } = parts;
+  const started = (sup.options.spawnRuntime ?? spawnRealRuntime)(sup.options.executable, sup.options.args);
+  sup.child = started;
+  links.attach(ipcChannelOf(started));
+  started.on("message", (raw: unknown) => {
+    // Link frames of the current, ready child go to their link; everything else is the runtime's own report.
+    if (started === sup.child && sup.runtime.kind === "ready" && links.route(raw)) return;
+    handleRuntimeMessage(sup, started, raw);
+  });
+  started.once("error", (error) => {
+    if (started === sup.child) void parts.fail("RUNTIME_EXITED", error.message);
+  });
+  started.once("exit", (code, signal) => {
+    if (started === sup.child) void parts.fail("RUNTIME_EXITED", `Runtime exited: code=${code}, signal=${signal}.`);
+  });
+}
+
+/** The link's view of a child's channel; a child without one (a test fixture) answers every write with an error. */
+function ipcChannelOf(child: RuntimeChild): IpcChannel {
+  return {
+    get connected() {
+      return child.connected;
+    },
+    send: (message, callback) => {
+      if (child.send === undefined) {
+        callback?.(new Error("the runtime child has no IPC channel"));
+        return false;
+      }
+      return child.send(message, callback);
+    },
+    on: (event, listener) => child.on(event, listener),
+    off: (event, listener) => child.off(event, listener),
+  };
+}
+
+/** Stops the supervisor: links closed, the child asked to end (SIGKILL after the grace), calls in flight cut, HTTP closed, incidents flushed. */
+async function stopSupervisor(parts: SupervisorParts, server: HttpServer, watchdog: () => void): Promise<void> {
+  const { sup, pending, links } = parts;
+  sup.stopping = true;
+  links.closeAll();
+  watchdog();
+  sup.restartTimer?.();
+  if (sup.child?.pid !== undefined && sup.child.exitCode === null && sup.child.signalCode === null) {
+    const stopped = new Promise<void>((resolve) => sup.child!.once("exit", () => resolve()));
+    sup.child.kill("SIGTERM");
+    // Normal disposal gets the same liveness allowance as execution. A
+    // cleanup loop must not keep the owned child alive after service stop.
+    const force = sup.clock.after(sup.options.deadlines?.killGraceMs ?? RUNTIME_UNRESPONSIVE_MS, () => { sup.child?.kill("SIGKILL"); });
+    try {
+      await stopped;
+    } finally {
+      force();
+    }
+  }
+  for (const entry of pending) {
+    entry.response.destroy();
+    entry.upstream.destroy();
+  }
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await sup.recorder.flush();
 }
 
 /**
@@ -373,6 +284,8 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
     const now = sup.clock.now();
     sup.watchdogDelayMs = Math.max(0, now - sup.lastWatchdogTick - heartbeatMs);
     sup.lastWatchdogTick = now;
+    sup.tickDelays.push({ at: now, delayMs: sup.watchdogDelayMs });
+    while (sup.tickDelays[0]!.at < now - TICK_HISTORY_MS) sup.tickDelays.shift();
     // A watchdog that missed its own liveness window cannot attribute that
     // gap to the child. Resume observation before judging it; queued IPC and
     // a child recovering from the same scheduling pause get a full window.
@@ -412,60 +325,15 @@ function handleRuntimeMessage(sup: SupervisorState, from: RuntimeChild, raw: unk
     sup.runtime = { kind: "ready", port: event.port };
     // Ready shows a live loop; the shorter deadline counts from here, not from the last start-up heartbeat.
     sup.lastHeartbeat = sup.clock.now();
+    sup.streak = readyAgain(sup.streak, sup.lastHeartbeat);
+    if (sup.streak.attempts > 0) printSupervisorLine(sup, { event: "runtime_ready", observedAt: new Date().toISOString(), attempt: sup.streak.attempts });
   }
 }
 
-/** After a failure: starts the runtime once per restart window, else the supervisor stays failed with that failure. */
-function restartOrStayFailed(
-  sup: SupervisorState,
-  code: ObservedFailureCode,
-  failure: RuntimeFailure,
-  startChild: () => void,
-): void {
-  const now = sup.clock.now();
-  const window = sup.options.restartWindowMs ?? RUNTIME_RESTART_WINDOW_MS;
-  if (sup.stopping || window <= 0 || (sup.lastRestartAt !== null && now - sup.lastRestartAt < window)) {
-    sup.runtime = { kind: "failed", failure };
-    return;
-  }
-  sup.lastRestartAt = now;
-  sup.recorder.record("runtime_restarted", { after: code, previousPid: sup.child?.pid });
-  sup.runtime = { kind: "starting" };
-  sup.lastHeartbeat = now;
-  sup.observationResumedAt = now;
-  sup.heartbeat = null;
-  sup.activity = null;
-  try {
-    startChild();
-  } catch (cause) {
-    // A spawn that throws must not leave the supervisor `failing` (it would answer 503 for ever) nor reject into `fail`'s caller.
-    stayFailedAfterRestartFailed(sup, failure, cause);
-  }
-}
-
-/** The restart itself failed: the supervisor stays failed and every later call is answered with why the runtime is not back. */
-function stayFailedAfterRestartFailed(sup: SupervisorState, failure: RuntimeFailure, cause: unknown): void {
-  const observedAt = new Date().toISOString();
-  const reason = cause instanceof Error ? cause.message : String(cause);
-  const restartFailure: RuntimeFailure = {
-    ...failure,
-    code: "RUNTIME_RESTART_FAILED",
-    observedAt,
-    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; this runtime has been stopped and requires a restart of the host.`,
-  };
-  sup.recorder.record("runtime_restart_failed", { after: failure.code, reason });
-  sup.runtime = { kind: "failed", failure: restartFailure };
-  console.error(`[minecraft-supervisor] ${JSON.stringify(restartFailure)}`);
-}
-
-/** The request an incident belongs to: the one running in the runtime's last activity, else the one that just closed. */
-function requestContextOf(activity: RuntimeActivity | null): { requestId: number | null; precedingRequestId: number | null } {
-  const requestId = activity?.active.find((scope) => scope.owner.requestId != null)?.owner.requestId ?? null;
-  return { requestId, precedingRequestId: requestId === null ? (activity?.precedingRequestId ?? null) : null };
-}
-
-function incidentTriggerOf(code: ObservedFailureCode): "runtime_unresponsive" | "runtime_exited" {
-  return code === "RUNTIME_UNRESPONSIVE" ? "runtime_unresponsive" : "runtime_exited";
+/** Why a link cannot be opened now: the saved failure, or that the runtime is not up yet. */
+function linkRefusal(runtime: Exclude<RuntimeState, { kind: "ready" }>): string {
+  if (runtime.kind === "failed") return `[${runtime.failure.code}] ${runtime.failure.message}`;
+  return `[RUNTIME_STARTING] the runtime is starting${runtime.kind === "failing" ? " again after a failure it is recording" : ""}: open the link again shortly.`;
 }
 
 /**

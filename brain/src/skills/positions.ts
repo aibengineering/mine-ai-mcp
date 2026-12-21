@@ -1,4 +1,5 @@
 // Where players and targets are: finding a player in a snapshot, navigate inputs, distances.
+import { askerWay } from "../asker-words.ts";
 import type { BotSnapshot, NearbyPlayer, Position } from "../runtime-client.ts";
 
 /** Arrival tolerance for `go_to` coordinates. */
@@ -9,12 +10,12 @@ export function findPlayer(snapshot: BotSnapshot, username: string): NearbyPlaye
   return snapshot.players.find((entry) => entry.username.toLowerCase() === wanted);
 }
 
-/** Explain why a player cannot be located from this snapshot. */
-export function unseenPlayer(snapshot: BotSnapshot, player: string): string {
+/** Explain why a player cannot be located from this snapshot; inside an order, the give-up words name the asker. */
+export function unseenPlayer(snapshot: BotSnapshot, player: string, requester?: string | null): string {
   const found = findPlayer(snapshot, player);
-  return found === undefined
-    ? `${player} is not online now`
-    : `${found.username} is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are`;
+  if (found === undefined) return `${player} is not online now`;
+  const giveUp = requester ? askerWay(requester) : "say so";
+  return `${found.username} is online but too far away for you to know where they are: go_to a place you know, or ${giveUp}`;
 }
 
 /** Whether a username named in a step is her own. */

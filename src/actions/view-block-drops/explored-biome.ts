@@ -6,7 +6,7 @@ export const exploredBiomeQuery = defineSqlQuery({
   produces: "The nearest remembered chunk containing one of the requested biomes in a dimension.",
   parameterNames: ["dimension", "biomes", "x1", "x2", "z1", "z2"] as const,
   sql: `SELECT b.biome, c.chunk_x * 16 + 8 AS x, c.chunk_z * 16 + 8 AS z
-    FROM main.frontier_chunks AS c JOIN main.frontier_chunk_biomes AS b ON c.chunk_key = b.chunk_key
+    FROM frontier_chunks AS c JOIN frontier_chunk_biomes AS b ON c.chunk_key = b.chunk_key
     WHERE c.dimension = ? AND b.biome IN (SELECT value FROM json_each(?))
     ORDER BY (c.chunk_x * 16 + 8 - ?) * (c.chunk_x * 16 + 8 - ?) +
       (c.chunk_z * 16 + 8 - ?) * (c.chunk_z * 16 + 8 - ?), c.chunk_key, b.biome LIMIT 1`,

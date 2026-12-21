@@ -129,7 +129,7 @@ export const digStarts = (h: FakeHarness) =>
 export const carried = (h: FakeHarness, name = BED) => h.bot.inventory.items().filter((item) => item.name === name).reduce((sum, item) => sum + item.count, 0);
 export const itemsLying = (h: FakeHarness) => Object.values(h.bot.entities).filter((entity) => entity.name === "item");
 export const region = (h: FakeHarness, min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }) =>
-  setProtectedRegionsProvider(h.bot, () => [{ regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min, max }]);
+  setProtectedRegionsProvider(h.bot, () => [{ regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min, max, heldBy: "TestBot", peer: false }]);
 export const REGION_TEXT = "protected region #7 'camp' (owner TestBot)";
 
 /**

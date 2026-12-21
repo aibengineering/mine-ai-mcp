@@ -14,6 +14,22 @@ export interface ChatReply {
   readonly replyTokens?: number | null;
   /** The context window the model ran with: configured, or read from Ollama; null when unknown. */
   readonly contextTokens: number | null;
+  /** Milliseconds the call was held by the brain's model queue before it ran; set by the queue only. */
+  readonly waitMs?: number;
+}
+
+/**
+ * Which share of the model server's slots a call may use (the brain's model queue, spec 2026-11-18 D1): `chat` is the
+ * chat tier's reply to a person's line and may use the slots kept for it; `shared` is every other call.
+ */
+export type ModelLane = "chat" | "shared";
+
+/** What a caller says about one call. Models ignore it; the brain's model queue reads it. */
+export interface CompleteOptions {
+  /** Which held call goes out first when a slot frees: lower first (chat 0), equal ones by arrival. */
+  readonly priority?: number;
+  /** The lane the call runs in; absent is `shared`. */
+  readonly lane?: ModelLane;
 }
 
 /**
@@ -36,7 +52,7 @@ export interface ChatModel {
    * error status, unreadable body), and the caller's own abort reason when `signal` aborted: the agent waits for the
    * first and stops on the second, and counts neither as a bad reply.
    */
-  complete(turns: readonly ChatTurn[], signal: AbortSignal): Promise<ChatReply>;
+  complete(turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply>;
 }
 
 export interface OpenAiCompatibleConfig {

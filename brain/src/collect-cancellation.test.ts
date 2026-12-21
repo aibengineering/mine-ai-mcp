@@ -45,7 +45,7 @@ function collectionBodyFixture(clock: FakeClock, ticksPerSecond: number) {
     if (typeof data === "object" && data !== null && "state" in data && data.state === "settled" && "output" in data) receipts.push(data.output);
     return { structuredContent: { response: { format: "json", data } } };
   } };
-  const body = new Body(McpBotRuntime.over(client), () => {});
+  const body = new Body(McpBotRuntime.over(client, "Ayla"), () => {});
   return { ...f, navigation, runner, service, tick, body, receipts, drawCount: () => draws,
     added: listenersAddedSince(f.bot), clientAdded: listenersAddedSince(f.bot._client), inventoryAdded: listenersAddedSince(f.bot.inventory) };
 }

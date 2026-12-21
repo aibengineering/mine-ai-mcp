@@ -3,8 +3,10 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
 import type { KnownFarm } from "../memory.ts";
+import type { SignClaimFact } from "../runtime-client.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { farmBox, farmPlot } from "./plot.ts";
 import { TillFacts } from "./site.ts";
 import { FakeRuntime } from "../testing.ts";
 
@@ -199,6 +201,23 @@ test("farmland left empty for want of seeds says so, naming the get_items step",
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms }));
   assert.equal(result.status, "done");
   assert.match(result.status === "done" ? result.detail : "", /4 farmland empty because you carry no wheat_seeds: get_items wheat_seeds 4, then farm again to plant them/u);
+  assert.equal(result.status === "done" ? result.goesOn : undefined, "empty 4");
+});
+
+test("only farmland left empty for want of seeds makes a farm go on, a partly tended one too", async () => {
+  const farms: KnownFarm[] = [{ crop: "wheat_seeds", size: 5, centre: { x: 4, y: 63, z: 6 }, madeAt: "t0", tendedAt: "t0", state: { planted: 20, ripe: 0, empty: 4 } }];
+  const tendWith = async (seeds: number, emptyFarmland: number, skipped: boolean) => {
+    const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, ...(seeds > 0 ? [{ name: "wheat_seeds", count: seeds }] : [])]);
+    runtime.tendAfter = { crops: { "wheat age 0": 20 }, emptyFarmland, dryFarmland: 0, water: 1 };
+    if (skipped) runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 3 }] };
+    const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    return result.status === "done" ? { goesOn: result.goesOn, partly: result.detail.includes(", partly: ") } : null;
+  };
+  assert.deepEqual(await tendWith(0, 4, true), { goesOn: "empty 4", partly: true });
+  // The tend plants from what is carried: 30 seeds leave some over a 5x5 plot's 24 cells.
+  assert.deepEqual(await tendWith(30, 4, false), { goesOn: undefined, partly: false }, "seeds left");
+  assert.deepEqual(await tendWith(0, 0, false), { goesOn: undefined, partly: false }, "nothing empty");
 });
 
 test("cells a tend left as they were are counted by reason, not left as a list she never sees", async () => {
@@ -268,6 +287,19 @@ test("an area that appears between the site search and the making of the farm is
   assert.match(result.status === "failed" ? result.detail : "", /overlaps protected area #4 'tom's hut' \(owned by Tom\); the nearest plot clear of them/u);
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
+});
+
+// T18 (plan 2026-11-29-build-engine-stages-order-registry-a3): a plot asked 30 blocks from the bot names its nearest clear
+// plot's way from the plot's middle, not from the bot.
+test("a plot asked 30 blocks off that overlaps an area measures its nearest clear plot from the asked middle", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  // Wide enough that no plot within the site search (16) of the asked middle is clear, so the refusal names the nearest spot.
+  runtime.areas = [{ regionId: 4, owner: "Tom", label: "tom's hut", min: { x: 5, y: 60, z: -25 }, max: { x: 55, y: 75, z: 25 } }];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9, x: 30, y: 64, z: 0 }, contextFor(runtime, { self: "Ayla" }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  // The clear middle -1 0 is 31 blocks west of the asked middle 30 0 (by hand); from the bot (0.5 0.5) it would read "2 blocks west".
+  assert.ok(detail.includes("has its middle 31 blocks west of this plot's middle, at -1 64 0"), detail);
 });
 
 test("no clear plot near gives the nearest clear spot's coordinates and protects nothing (live 2026-10-10: her own house undone)", async () => {
@@ -472,4 +504,102 @@ test("farm carrot with none carried names where a first one comes from, not get_
   runtime.dropSources = { ...runtime.dropSources, wheat_seeds: [{ block: "short_grass", chance: 0.125, planted: false }, { block: "wheat", chance: 0.5, planted: true, seed: "wheat_seeds" }] };
   const seeds = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   assert.match(seeds.status === "failed" ? seeds.detail : "", /get_items/u);
+});
+
+test("the farm's walk keeps an unfinished house's blocks: its bill by count, so the walk lays none of what the walls still take (plan 2026-11-14 Task 7b)", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  const unfinished = { kind: "small medieval house", template: "medieval-small", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 0, prepared: true, materials: {} };
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: no path." };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5, x: 40, y: 64, z: 4 }, contextFor(runtime, { building: { unfinished } }));
+  const walks = runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input);
+  assert.equal(result.status, "failed", "the could-not-reach-the-site failure stays");
+  assert.ok(walks.length >= 1, "the farm is walked to");
+  const reserved = walks[0]!.reserve_items as { item: string; count: number }[];
+  assert.ok(reserved.some((entry) => entry.item === "cobblestone" && entry.count > 0), `the walk reserves the house's cobblestone: ${JSON.stringify(walks[0])}`);
+  assert.equal(walks[0]!.keep_items, undefined, "counts, not names: a spare may bridge");
+});
+
+test("a farm's walk with no unfinished house keeps nothing", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: no path." };
+  await runStep({ skill: "farm", crop: "wheat_seeds", size: 5, x: 40, y: 64, z: 4 }, contextFor(runtime));
+  const walk = runtime.submitted.find((call) => call.tool === "navigate")!.input;
+  assert.equal(walk.reserve_items, undefined);
+  assert.equal(walk.keep_items, undefined);
+});
+
+// T5a (plan 2026-12-10-order-completion): the asker is named when an order is on; with none, the refusal asks nobody.
+test("a farm with no clear plot anywhere names the asker only when an order is on (plan 2026-12-10-order-completion T5a)", async () => {
+  const everywhere = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 }, sign: { x: -61, y: 65, z: -60 }, lines: ["Tom", "", "", ""] } as const;
+  const inventory = [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }];
+  const asked = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(farmRuntime(inventory), { claims: [everywhere], requester: "Mira" }));
+  assert.match(asked.status === "failed" ? asked.detail : "", /no plot clear of protected areas and claimed places within \d+ blocks: give the order up saying why: Mira hears your reason, or farm somewhere else/u);
+  const alone = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(farmRuntime(inventory), { claims: [everywhere] }));
+  const detail = alone.status === "failed" ? alone.detail : "";
+  assert.match(detail, /no plot clear of protected areas and claimed places within \d+ blocks: farm somewhere else/u);
+  assert.doesNotMatch(detail, /whoever asked you|ask whoever/u);
+});
+
+test("a farm with no plot clear of another's claim nearby names the claim, the nearest clear plot and ignore_claims; with ignore_claims it is made there (plan 2026-11-25-sign-claims T7b)", async () => {
+  // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
+  const claim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 }, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;
+  const inventory = [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }];
+  const kept = farmRuntime(inventory);
+  const refused = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(kept, { claims: [claim] }));
+  const detail = refused.status === "failed" ? refused.detail : "";
+  assert.match(detail, /overlaps a place claimed by a sign \("Tom", sign at 0 65 0\)/u);
+  assert.match(detail, /the nearest plot clear of them has its middle \d+ blocks .*, at -?\d+ 64 -?\d+ \(clear of protected areas and claimed places/u);
+  assert.match(detail, /"ignore_claims":true/u);
+  assert.deepEqual(kept.submitted, [], "nothing protected, nothing dug");
+
+  const ignored = farmRuntime(inventory);
+  const made = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", size: 5, ignore_claims: true }), contextFor(ignored, { claims: [claim] }));
+  assert.equal(made.status, "done", JSON.stringify(made));
+  assert.deepEqual(ignored.areas.map((area) => [area.label, area.min, area.max]), [["farm wheat_seeds", { x: -3, y: 62, z: 1 }, { x: 3, y: 65, z: 7 }]]);
+});
+
+test("a farm plot inside another bot's area is refused naming it, and the plot offered is clear of it (plan 2026-11-25-sign-claims-a3 T14)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
+  // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
+  const area = { regionId: -1, holder: "Ayla", owner: "Ayla", label: "ayla's field", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } };
+  runtime.peers = [area];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { self: "Bruno" }));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area "ayla's field" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+  const [, x, y, z] = /at (-?\d+) (-?\d+) (-?\d+) \(clear of protected areas/u.exec(detail)!;
+  const offered = farmBox(farmPlot({ x: Number(x), y: Number(y) - 1, z: Number(z) }, 5));
+  assert.deepEqual(overlapsOf([area], offered), [], `the plot offered keeps clear of the area: ${detail}`);
+});
+
+test("a farm site over a protected area and a claim names both and never offers ignore_claims, which would not lift the area", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
+  // Both wider than the site search (16) around the plot, so no plot near is clear of either.
+  runtime.areas = [{ regionId: 4, owner: "Steve", label: "steve's field", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } }];
+  const claim = { owner: "Tom", kind: "area", pending: false, dimension: "minecraft:overworld", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 }, sign: { x: 0, y: 65, z: 0 }, lines: ["Tom", "", "", ""] } as const;
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { claims: [claim] }));
+  assert.equal(result.status, "failed");
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area #4 'steve's field' \(owned by Steve\) and .*claimed by a sign \("Tom", sign at 0 65 0\)/u);
+  assert.doesNotMatch(detail, /ignore_claims/u);
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+});
+
+test("a claim that appears between the site search and the making of the farm is still refused by makeFarm, nothing protected", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
+  const claims: SignClaimFact[] = [];
+  const protectedRegions = runtime.protectedRegions.bind(runtime);
+  let reads = 0;
+  // The agent refreshes its list in place: Tom's claim is read after the site search (the first read), before the farm is made.
+  runtime.protectedRegions = async () => {
+    const areas = await protectedRegions();
+    reads += 1;
+    if (reads === 2) claims.push({ owner: "Tom", kind: "structure", pending: false, dimension: "minecraft:overworld", min: { x: -3, y: 60, z: 0 }, max: { x: 3, y: 75, z: 8 }, sign: { x: -4, y: 65, z: 0 }, lines: ["Tom", "", "", ""] });
+    return areas;
+  };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { claims }));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /overlaps a place claimed by a sign \("Tom", sign at -4 65 0\); the nearest plot clear of them/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
 });

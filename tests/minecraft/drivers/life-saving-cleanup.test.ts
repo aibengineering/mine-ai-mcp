@@ -5,6 +5,7 @@ import { loadScenario } from "mine-labs";
 import { Vec3 } from "vec3";
 import { createViewStatusAction } from "../../../src/actions/view-status/view-status.ts";
 import { temporaryBotData } from "../../../src/test-support/bot-data.ts";
+import { protectedRegion } from "../../../src/test-support/protected-region.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { removeLifeSavingPlacements } from "../../../src/world/life-saving-placements.ts";
 import { setProtectedRegionsProvider } from "../../../src/world/protected-regions.ts";
@@ -28,8 +29,8 @@ function cleanupRun(t: TestContext, stopped: boolean, ticksPerSecond: number, sc
   const clock = createFakeClock({ mode: "mocked" });
   const world = createFakeBot({ clock, server: { ticksPerSecond }, cells: { "7,-60,0": "cobblestone" }, position: new Vec3(0.5, -60, 0.5) });
   const { bot, server } = world;
-  setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", owner: "Builder", label: "test",
-    min: { x: 7, y: -60, z: 0 }, max: { x: 7, y: -60, z: 0 } }]);
+  setProtectedRegionsProvider(bot, () => [protectedRegion({ regionId: 1, dimension: "overworld", owner: "Builder", label: "test",
+    min: { x: 7, y: -60, z: 0 }, max: { x: 7, y: -60, z: 0 } })]);
   const status = createViewStatusAction(bot, temporaryBotData({ botId: "CleanupTest", closeAfter: t }), () => ({ owner: "idle", activeAction: null }));
   let owner: string | null = "remove_life_saving_placements";
   let queryAge = 0;

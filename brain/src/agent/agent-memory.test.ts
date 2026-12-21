@@ -6,7 +6,7 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { KnownContainer, Position } from "../runtime-client.ts";
+import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -15,6 +15,16 @@ import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./ag
 async function clockTo(clock: FakeClock, ms: number): Promise<void> {
   await clock.advance(ms - clock.now(), 1_000);
 }
+
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): an unfinished wall is named by its start, not a door.
+test("an unfinished wall is named in the places by its start, and its step resumes it", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  memory.building.unfinished = { kind: "stone wall", template: "stone-wall", structure: "wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" }, part: 1, prepared: true, materials: {} };
+  const place = memory.knownPlaces().find((known) => known.name === "your unfinished stone wall");
+  assert.equal(place?.detail, 'start 10 64 3; {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east"} walks there and goes on with it');
+});
 
 test("a second shelter replaces the first: one hole is kept, and no place line names it", async () => {
   const runtime = new FakeRuntime();
@@ -351,9 +361,110 @@ test("a temporary own house is a home: the goal tier sees what is temporary and 
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
-  assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
+  assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(the house's own: oak_planks\)/u);
   assert.match(request, /improving your house needs \d+ more oak_planks/u);
   assert.doesNotMatch(request, /no house of your own/u);
+});
+
+/** Another's house 30 blocks east of the fake's default position, as `signClaims` answers it (spec 2026-11-25-sign-claims D7). */
+function tomsHouse(runtime: FakeRuntime): SignClaimFact {
+  const { x, y, z } = runtime.snapshot.position;
+  return { owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom", "keep out"] };
+}
+
+test("a failed claim read keeps the last list and logs once", async () => {
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const read = runtime.signClaims.bind(runtime);
+  const house = tomsHouse(runtime);
+  runtime.claims = [house];
+  const snapshot = await runtime.status();
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house]);
+  let failing = true;
+  runtime.signClaims = async (self, at) => { if (failing) throw new Error("database is locked"); return read(self, at); };
+  const failed = () => logs.filter((line) => line.startsWith("could not read others' sign claims"));
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house], "the first failure keeps the last list");
+  assert.deepEqual(await memory.refreshClaims(snapshot), [house], "a second failure keeps it too");
+  assert.equal(failed().length, 1);
+  assert.deepEqual(memory.claims, [house]);
+  failing = false;
+  runtime.claims = [];
+  assert.deepEqual(await memory.refreshClaims(snapshot), [], "a read that works again replaces the list");
+  failing = true;
+  await memory.refreshClaims(snapshot);
+  assert.equal(failed().length, 2, "a failure after a good read is logged again");
+});
+
+test("a failed claim read after a portal keeps none of the other dimension's claims", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const overworld = await runtime.status();
+  const read = runtime.signClaims.bind(runtime);
+  const house = tomsHouse(runtime);
+  const netherHut = { ...tomsHouse(runtime), owner: "Nyx", dimension: "the_nether" };
+  runtime.claims = [house, netherHut]; // the fake's read keeps both: the SQL's dimension filter is proved in runtime-client.test.ts
+  await memory.refreshClaims(overworld);
+  runtime.signClaims = async () => { throw new Error("database is locked"); };
+  const nether = { ...overworld, dimension: "minecraft:the_nether" };
+  assert.deepEqual(await memory.refreshClaims(nether), [netherHut], "only the claims of where it stands now are kept");
+  assert.deepEqual(memory.claims, [netherHut], "a skill's context holds no other dimension's box");
+  runtime.signClaims = read;
+});
+
+/** Tom's house as `peerRegions` answers it: another bot's area, `regionId` -1, held by Tom, near the bot. */
+function tomsArea(runtime: FakeRuntime): ProtectedArea {
+  const { x, y, z } = runtime.snapshot.position;
+  return { regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: x + 1, y, z: z - 2 }, max: { x: x + 7, y: y + 4, z: z + 2 } };
+}
+
+test("the model's area list holds her own areas and the other bots' near her; her own list stays hers only", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  memory.areas.push(own);
+  const toms = tomsArea(runtime);
+  runtime.peers = [toms];
+  const snapshot = await runtime.status();
+  assert.deepEqual(await memory.areasToShow(snapshot), [own, toms]);
+  assert.deepEqual(memory.areas, [own], "the release and consent checks read her own areas only");
+});
+
+test("a failed peer read keeps her own areas, and a read asks around her position with radius 96", async () => {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const own: ProtectedArea = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
+  memory.areas.push(own);
+  const snapshot = await runtime.status();
+  const answer = runtime.peerRegions.bind(runtime);
+  runtime.peerRegions = async (center, radius) => {
+    runtime.peerReads.push({ center, radius });
+    throw new Error("[view_protected_regions] the database is locked");
+  };
+  assert.deepEqual(await memory.areasToShow(snapshot), [own], "a failed read keeps her own areas and never rejects");
+  assert.deepEqual(runtime.peerReads, [{ center: snapshot.position, radius: 96 }], "the read is around her position, radius 96");
+  runtime.peerRegions = answer;
+  runtime.peers = [];
+  assert.deepEqual(await memory.areasToShow(snapshot), [own], "an area past 96 blocks, which the tool leaves out, is not shown: her own only");
+});
+
+test("chat input carries claims", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.claims = [tomsHouse(runtime)];
+  const { agent, chat } = agentFor(t, runtime);
+  chat.reply({ spoken_to: ["Ayla"], say: "", route: "ignore", request: "" });
+  await agent.handle(say("Steve", "Ayla, whose house is that?"));
+  const prompt = (chat.requests[0] ?? []).map((turn) => turn.content).join("\n");
+  assert.match(prompt, /claimed by "Tom"/u);
+});
+
+test("the goal tier's input carries claims", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.claims = [tomsHouse(runtime)];
+  const { planner } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "rest a while" });
+  await until(() => planner.requests.length === 1);
+  assert.match((planner.requests[0] ?? []).map((turn) => turn.content).join("\n"), /claimed by "Tom"/u);
 });
 
 // The home record (plan 2026-12-11-l5-home-record Task 2): its place replaces the learned one, matched by door and dimension.
@@ -440,7 +551,7 @@ test("the home cut from the places still counts as an own home: no 'no house of 
     await until(() => planner.requests.length === 1);
     const request = planner.requests[0]?.[1]?.content ?? "";
     assert.doesNotMatch(request, /no house of your own/u);
-    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
+    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(the house's own: oak_planks\)/u);
     else assert.doesNotMatch(request, /is temporary/u);
   }
 });

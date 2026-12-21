@@ -4,6 +4,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { executeRawAction } from "./raw-action.js";
 
 test("raw off-hand lava beside a player's head over a hole is refused", async () => {
@@ -32,10 +33,10 @@ for (const hand of ["hand", "off-hand"] as const) {
         slots: { [hand === "hand" ? 36 : 45]: { name: `${liquid}_bucket` } },
       });
       let owner = "Alex";
-      setProtectedRegionsProvider(bot, () => [{
+      setProtectedRegionsProvider(bot, () => [protectedRegion({
         regionId: 7, owner, label: "garden", dimension: bot.game.dimension,
         min: { x: 0, y: 64, z: 2 }, max: { x: 0, y: 64, z: 2 },
-      }]);
+      })]);
       await bot.lookAt(new Vec3(0.5, 64, 2.5), true);
       const running = executeRawAction(bot, { operation: "use_item", hand }, {});
       await clock.advance(100);

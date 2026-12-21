@@ -3,6 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
 import { walledCells } from "./sleep-fixtures.test.js";
 
@@ -23,7 +24,7 @@ function bedScene(owner: string | "own") {
   const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), carried: { white_bed: 1 } });
   const regionOwner = owner === "own" ? harness.bot.username : owner;
   setProtectedRegionsProvider(harness.bot, () => [
-    { regionId: 5, dimension: "overworld", owner: regionOwner, label: "Tom's yard", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 } },
+    protectedRegion({ regionId: 5, dimension: "overworld", owner: regionOwner, label: "Tom's yard", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 } }),
   ]);
   return harness;
 }

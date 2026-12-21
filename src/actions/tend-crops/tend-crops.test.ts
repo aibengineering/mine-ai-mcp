@@ -3,6 +3,7 @@ import test from "node:test";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeClock } from "../../test-support/fake-bot/index.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { mineflayerFarmBody, plantFailure, plotFacts, tilledSoilNames, tillFailure } from "./farm-body.js";
 import { watch } from "../../test-support/pending.js";
 import { Vec3 } from "vec3";
@@ -97,7 +98,7 @@ test("a cancel ends the quiet look for dropped items at once when physics has st
 /** Protected regions at the farm's own digs and tills (plan 2026-11-07-p4-06a-threat T5b, ADR-012). */
 function farmerIn(owner: string | null, cells: Record<string, string>, carried: Record<string, number> = {}, options: { signal?: AbortSignal; clock?: FakeClock; ticksPerSecond?: number } = {}) {
   const harness = createFakeBot({ version: "1.21.4", position: new Vec3(0.5, 64, 0.5), cells, carried, server: { ticksPerSecond: options.ticksPerSecond }, ...(options.clock && { clock: options.clock }) });
-  const region = (name: string) => ({
+  const region = (name: string) => protectedRegion({
     regionId: 3, dimension: "overworld", owner: name, label: "Tom's farm", min: { x: 0, y: 62, z: -1 }, max: { x: 2, y: 66, z: 1 },
   });
   setProtectedRegionsProvider(harness.bot, () => (owner === null ? [] : [region(owner === "own" ? harness.bot.username : owner)]));

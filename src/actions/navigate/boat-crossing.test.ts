@@ -4,6 +4,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { boatUnderFeet, carriesBoat, crossByBoat, cutStep, deepWaterOnTheWay, launchBoat, lowBankAlong } from "./boat-crossing.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { takeBoatBack } from "./boat-take-back.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { leaveBoatSeat, prepareBotForMovement } from "../../session/prepare-body.js";
@@ -453,7 +454,7 @@ test("a crossing that starts seated and reaches the far bank takes the same boat
 });
 
 /** Protected regions at the boat crossing's own digs (plan 2026-11-07-p4-06a-threat T5b, ADR-012). */
-const regionOver = (owner: string, min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }) => ({
+const regionOver = (owner: string, min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }) => protectedRegion({
   regionId: 11, dimension: "overworld", owner, label: "Tom's bank", min, max,
 });
 const BANK = { min: { x: 41, y: 50, z: -3 }, max: { x: 47, y: 70, z: 3 } };

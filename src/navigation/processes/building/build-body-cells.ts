@@ -31,7 +31,9 @@ export async function endShortUnlessCellFreed(
   request: BuildRequest,
   targeting: BuildTargeting,
   reason: string | null,
+  routeStop = false,
 ): Promise<BuildResult | null> {
   if (await reopenBodyHeldCells(bot, request, targeting)) return null;
-  return targeting.result("stopped", request.stopSignal?.aborted ? String(request.stopSignal.reason) : reason);
+  if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
+  return targeting.result("stopped", reason, routeStop);
 }

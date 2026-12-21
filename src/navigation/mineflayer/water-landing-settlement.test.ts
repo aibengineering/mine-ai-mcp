@@ -30,9 +30,12 @@ async function pour(h: ReturnType<typeof fixture>, signal: AbortSignal, rate: nu
 async function cleaned(h: ReturnType<typeof fixture>, abort: AbortController, own: ReturnType<typeof trackIssuedWater>,
   added: ReturnType<typeof listenersAddedSince>, slots: ReturnType<typeof listenersAddedSince>) {
   own[Symbol.dispose]();
-  const sent = h.server.packets.length, selected = h.bot.quickBarSlot;
+  // The fake turns the sent pitch a step a tick, as Mineflayer does (`physics.js:169-193`): `look` packets of that turn
+  // go on for a few ticks after the aim ended, so only the continuation's own packets (a use, a slot) are counted.
+  const issued = () => h.server.packets.filter((packet) => packet.name !== "look").length;
+  const sent = issued(), selected = h.bot.quickBarSlot;
   await h.clock.advance(15001);
-  assert.equal(h.server.packets.length, sent);
+  assert.equal(issued(), sent);
   assert.equal(h.bot.quickBarSlot, selected);
   assert.equal(waterLandingAimActive(h.bot), false);
   for (const event of ["physicsTick", "game", "death", "respawn", "forcedMove", "end", `blockUpdate:${cell}`])

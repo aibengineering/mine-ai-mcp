@@ -40,7 +40,7 @@ function pocketed(tps: number = 20): FakeHarness {
 
 const placePackets = (h: FakeHarness) => h.server.packets.filter((packet) => packet.name === "block_place").length;
 const tomsRegion = (h: FakeHarness, min: Vec3, max: Vec3) =>
-  setProtectedRegionsProvider(h.bot, () => [{ regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's yard", min, max }]);
+  setProtectedRegionsProvider(h.bot, () => [{ regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's yard", min, max, heldBy: "TestBot", peer: false }]);
 const failure = (result: SleepResult) => (result.status === "failed" ? result.error : JSON.stringify(result));
 
 /** The gate refused: that code, no packet, and the bed still carried. */
@@ -234,8 +234,8 @@ test("an allowed footprint whose placement is refused answers BED_PLACEMENT_FAIL
     overrides: { _placeBlockWithOptions: async () => { throw new Error("server refused placement"); } },
   });
   setProtectedRegionsProvider(h.bot, () => [
-    { regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min: cells[0]!, max: cells[1]! },
-    { regionId: 8, dimension: "overworld", owner: h.bot.username, label: "far", min: new Vec3(15, 64, 0), max: new Vec3(16, 64, 0) },
+    { regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min: cells[0]!, max: cells[1]!, heldBy: "TestBot", peer: false },
+    { regionId: 8, dimension: "overworld", owner: h.bot.username, label: "far", min: new Vec3(15, 64, 0), max: new Vec3(16, 64, 0), heldBy: "TestBot", peer: false },
   ]);
   const result = await oneSleep(h);
   assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] .*server refused placement/);

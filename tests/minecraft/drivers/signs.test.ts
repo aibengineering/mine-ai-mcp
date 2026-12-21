@@ -242,6 +242,93 @@ test("settlement and a throwing cancellation release the packet and tick observe
   assert.equal(added("physicsTick"), 0);
 });
 
+/** The lane of the claim tests: arena-local cells move by (64, 0, 512). */
+const LANE = arenaFrame({ x: 64, z: 512 });
+/** Tom's house of `claim-of-another.yaml`, its sign at arena 1 -60 -1 (lane 65 -60 511). */
+const CLAIM_STEP = { check: "claim", sign: { x: 1, y: -60, z: -1 }, owner: "Tom", kind: "structure", min: { x: -2, y: -61, z: 0 }, max: { x: 2, y: -57, z: 4 } };
+type ClaimRow = { owner?: string; kind?: string; pending?: number; min?: number[]; max?: number[]; sign?: number[] };
+/** One row of `signClaimsQuery` as query_bot_data answers it, in lane cells; the fields not given are the house's. */
+function claimRow({ owner = "Tom", kind = "structure", pending = 0, min = [62, -61, 512], max = [66, -57, 516], sign = [65, -60, 511] }: ClaimRow = {}) {
+  return [owner, kind, pending, "overworld", ...min, ...max, ...sign, JSON.stringify([owner, "keep out", "", ""])];
+}
+const rowsAnswer = (rows: unknown[][]) => answer("query_bot_data", { status: "succeeded", query: { columns: [], rows, returnedRows: rows.length, truncated: false } });
+
+/** Run `steps` in the lane on a fake bot whose query_bot_data gives `rowsOf(n)` at its nth read (0 first); the reads counted. */
+async function runClaimSteps(steps: unknown[], rowsOf: (read: number) => unknown[][], options: { ticksPerSecond?: number; stopped?: boolean } = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const harness = createFakeBot({ clock, server: { ticksPerSecond: options.ticksPerSecond ?? 20 } });
+  if (options.stopped) harness.server.stop();
+  let reads = 0;
+  const context = setup(steps, async (action) => {
+    assert.equal(action, "query_bot_data");
+    return rowsAnswer(rowsOf(reads++));
+  });
+  const startAge = harness.bot.time.age;
+  const outcome = await clock.settle(run({ ...context, arena: LANE, bot: harness.bot }), 120_000);
+  return { outcome, reads, ticks: harness.bot.time.age - startAge };
+}
+
+/** A poll's wait: 20 server ticks plus `waitServerTicks`' time-packet margin of 20. */
+const POLL_TICKS = 40;
+
+for (const ticksPerSecond of [20, 10]) test(`claim waits for the watch's row, polling every 40 server ticks at ${ticksPerSecond} TPS`, async () => {
+  const { outcome, reads, ticks } = await runClaimSteps([CLAIM_STEP], (read) => read < 3 ? [] : [claimRow()], { ticksPerSecond });
+  assert.equal(outcome.status, "succeeded", outcome.detail ?? "");
+  assert.equal(reads, 4);
+  assert.equal(ticks, 3 * POLL_TICKS, `server age moved ${ticks} for three polls`);
+});
+
+for (const ticksPerSecond of [20, 10]) test(`claim misses after 400 server ticks, not before, at ${ticksPerSecond} TPS`, async () => {
+  const { outcome, reads, ticks } = await runClaimSteps([CLAIM_STEP], () => [claimRow({ sign: [65, -60, 512] })], { ticksPerSecond });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail ?? "", /^no claim of the sign at 65 -60 511 among 1 read after (\d+) server ticks$/u);
+  const missedAt = Number(/after (\d+) server/u.exec(outcome.detail ?? "")![1]);
+  assert.ok(missedAt >= 400 && missedAt < 400 + POLL_TICKS, `missed after ${missedAt} ticks`);
+  assert.equal(reads, 400 / POLL_TICKS + 1, "one read at the start and one per poll up to 400 ticks");
+  assert.equal(ticks, missedAt);
+});
+
+test("claim ends with the stall when the server stops", async () => {
+  const { outcome, reads, ticks } = await runClaimSteps([CLAIM_STEP], () => [], { stopped: true });
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.detail, "no claim of the sign at 65 -60 511 among 0 read; the server clock stalled");
+  assert.equal(reads, 1);
+  assert.equal(ticks, 0);
+});
+
+const WRONG_CLAIMS: [string, ClaimRow, string][] = [
+  ["owner", { owner: "Ann" }, 'owner "Ann", wants "Tom"'],
+  ["kind", { kind: "area" }, "kind area, wants structure"],
+  ["pending", { pending: 1 }, "pending"],
+  ["box min", { min: [62, -61, 513] }, "box 62 -61 513 .. 66 -57 516, wants 62 -61 512 .. 66 -57 516"],
+  ["box max", { max: [66, -56, 516] }, "box 62 -61 512 .. 66 -56 516, wants 62 -61 512 .. 66 -57 516"],
+];
+for (const [name, row, problem] of WRONG_CLAIMS) test(`claim names a wrong ${name}`, async () => {
+  const { outcome, reads } = await runClaimSteps([CLAIM_STEP], () => [claimRow(row)]);
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.detail, `The claim of the sign at 65 -60 511 is wrong: ${problem}`);
+  assert.equal(reads, 1);
+});
+
+const NO_CLAIM_STEP = { check: "noClaim", sign: { x: 1, y: -60, z: -1 } };
+const NO_CLAIM_CASES: [string, unknown[][], string | null][] = [
+  ["the claim gone", [[65, -60, 511, null], [64, -60, 511, "Tom"]], null],
+  ["the claim still there", [[65, -60, 511, "Tom"]], 'the sign at 65 -60 511 still claims for "Tom"'],
+  ["the sign not remembered", [[64, -60, 511, null]], "the sign at 65 -60 511 is not remembered"],
+];
+for (const [name, rows, problem] of NO_CLAIM_CASES) test(`noClaim with ${name}`, async () => {
+  const { outcome, reads } = await runClaimSteps([NO_CLAIM_STEP], () => rows);
+  if (problem === null) {
+    assert.equal(outcome.status, "succeeded", outcome.detail ?? "");
+    assert.equal(reads, 1);
+    return;
+  }
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail ?? "", new RegExp(`^${problem} after 4[0-3]\\d server ticks$`, "u"));
+  assert.equal(reads, 400 / POLL_TICKS + 1);
+});
+
 test("saved results feed a later call in the lane and confirmed is required", async () => {
   const calls: { action: string; input: Record<string, unknown> }[] = [];
   const context = scenarioTestContext({

@@ -9,7 +9,7 @@ import { SHELTER_FORM, withoutShelter, type SituationView } from "./situation-op
 export const GROUND_READ_MS = 5_000;
 
 export interface GroundCheck {
-  readonly runtime: Pick<BotRuntime, "status" | "blocksIn">;
+  readonly runtime: Pick<BotRuntime, "status" | "blocksIn" | "peerRegions">;
   readonly areas: readonly ProtectedArea[];
   readonly signal: AbortSignal;
 }

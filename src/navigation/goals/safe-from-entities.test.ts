@@ -143,7 +143,7 @@ test("the bot's own cell is judged where the body stands", () => {
   for (let x = -2; x <= 20; x++) for (let z = -3; z <= 3; z++) for (let y = 62; y <= 66; y++) {
     world.load({ x, y, z }, { stateId: y === 62 || (x === 10 && z === 0 && y <= 65) ? 1 : 0 });
   }
-  const ray = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z)));
+  const ray = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z), x, z));
   const threat = { id: 7, position: new Vec3(0, 63, 0), width: 0.6, height: 1.74 / 0.85,
     attack: "projectile" as const };
   const goal = safeFromEntitiesGoal([{ id: 7, position: threat.position,
@@ -219,7 +219,7 @@ test("shooter sight agrees across the verdict and the goal", () => {
     { name: "body half past the wall's edge", world: sightWorld(sightWall(1)), bodyZ: 2 },
   ];
   for (const { name, world, bodyZ, unloaded = false, exposed: expected } of cases) {
-    const ray = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z)));
+    const ray = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z), x, z));
     const position = new Vec3(0.5, 64, bodyZ);
     const body = { position, width: 0.6, height: PLAYER_STANDING_HEIGHT };
     const exposed = positionExposed(ray, body, threat);

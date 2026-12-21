@@ -12,7 +12,7 @@ import type { BuildRequest, CellKeys } from "../navigation/processes/building/bu
 import { itemTagsOf } from "../world/item-tags.js";
 import { CarriedCounts } from "./carried-counts.js";
 import { type FakeCell, type FakeClock, type FakeHarness, type FakeWorld, createFakeBot } from "./fake-bot/index.js";
-import { observation } from "./navigation.js";
+import { flatWorld, observation } from "./navigation.js";
 
 const STRUCTURE_VERSION = "1.21.4";
 
@@ -43,6 +43,35 @@ function noPath(position: Vec3) {
     search: { queued: 0, visited: 1, farthestVisited: 0, generated: 1, slices: 1, computeMs: 1 },
     closest: { position: position.floored(), heuristic: 1, routeCost: 0, basis: "best_heuristic_search_node" as const },
   };
+}
+
+/**
+ * The fake's way out of a structure (`stepOutGoal`'s revision `step-out:`): the nearest cell at y 64 within 12 blocks
+ * of `from` that the goal ends at, or undefined when none does.
+ */
+function nearestWayOut(from: Vec3, endsAt: (feet: { x: number; y: number; z: number }) => boolean): Vec3 | undefined {
+  let best: Vec3 | undefined;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let x = Math.floor(from.x) - 12; x <= Math.floor(from.x) + 12; x += 1) {
+    for (let z = Math.floor(from.z) - 12; z <= Math.floor(from.z) + 12; z += 1) {
+      const distance = Math.hypot(x + 0.5 - from.x, z + 0.5 - from.z);
+      if (distance > 12 || distance >= bestDistance || !endsAt({ x, y: 64, z })) continue;
+      best = new Vec3(x + 0.5, 64, z + 0.5);
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * The fake's step out (`stepOutGoal`'s revision `step-out:`): the bot moves to the nearest way out its goal ends at, and
+ * the leg stops when there is none (the navigator's search is not modelled here).
+ */
+function stepOutLeg(bot: Bot, endsAt: (feet: { x: number; y: number; z: number }) => boolean) {
+  const way = nearestWayOut(bot.entity.position, endsAt);
+  if (way === undefined) return { status: "stopped" as const, reason: "no way out in the fake", elapsedMs: 0 };
+  bot.entity.position = way;
+  return { status: "completed" as const, elapsedMs: 0 };
 }
 
 /** The cells of the floor: stone at y 63 from x -6 to 40 and z -6 to 6; air around and under it. */
@@ -158,6 +187,9 @@ export function structureWorld(options: StructureWorldOptions = {}) {
         const resolved = goal.resolve(observed);
         if (resolved.kind !== "active") return { status: "stopped", reason: resolved.observation, elapsedMs: 0 };
         routes.push(resolved.revision);
+        if (resolved.revision.startsWith("step-out:")) {
+          return stepOutLeg(bot, (feet) => resolved.isSatisfied({ feet, remainingScaffolds: 0, overlayId: "" }, flatWorld()));
+        }
         if (onCalculationFailure && await options.failCalculation?.(resolved.revision)) {
           calculationFailures.push(resolved.revision);
           const decision = await onCalculationFailure({

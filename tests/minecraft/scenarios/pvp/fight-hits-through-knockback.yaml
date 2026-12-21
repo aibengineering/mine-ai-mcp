@@ -1,0 +1,37 @@
+template: ../../templates/toss-rest-distance.yaml
+
+name: fight-hits-through-knockback
+tags: [regression, reliability]
+description: >-
+  A distance stop of 3 ended the fight after one hit, on that hit's own knockback, live 2026-12-08: fight_player with
+  target_farther_than 3 and hits_landed 3 walks back up after each push and ends goal_met on the third confirmed hit
+  (plan 2026-12-05-pvp-by-relationship-w2-a4 T1).
+setup:
+  - "difficulty normal"
+  - "gamerule naturalRegeneration false"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 8 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    # Full health (20, 5 left after three stone-sword hits): a declared 20 is never prepared, no health update comes.
+params:
+  scenario: stop_on_hits
+  actor: 0
+  target: 1
+  hits_landed: 3
+  target_farther_than: 3
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/fight-player.ts]
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }

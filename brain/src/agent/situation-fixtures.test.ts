@@ -32,7 +32,7 @@ export function setup(clock: FakeClock, options: Partial<AgentOptions> = {}) {
   const tiers = scriptedMind();
   const events: BrainEvent[] = [];
   const logs: string[] = [];
-  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others(), log: (line) => logs.push(line), journal: (event) => events.push(event), typing: INSTANT_TYPING, pollMs: 500, random: () => 0, noGain: { minutes: 5, sampleMs: 100 }, ...options });
+  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others(), log: (line) => logs.push(line), journal: (event) => events.push(event), typing: INSTANT_TYPING, pollMs: 500, random: () => 0, obeyRandom: () => 0, noGain: { minutes: 5, sampleMs: 100 }, ...options });
   const stack = (agent as unknown as { stack: Work[] }).stack;
   const controller = new AbortController();
   const releases: (() => void)[] = [];
@@ -60,4 +60,16 @@ export function ordinary(h: ReturnType<typeof setup>, requester: string | null =
   const work = newWork({ text: "get 2 oak logs", requester, purpose: null });
   h.stack.push(work);
   return work;
+}
+
+/**
+ * A fight against Bob runs for 50 status reads, long enough to be seen running, then settles with the evidence the runtime
+ * sends for every fight that began (`fight-player.ts` `settleFight`; a fight with no stop that loses its target succeeds).
+ */
+export function fightBackEvidence(h: ReturnType<typeof setup>): void {
+  h.runtime.durations.fight_player = 50;
+  h.runtime.fightEvidence = {
+    target: "Bob", outcome: "target_lost", met: null, hitsLanded: 2, hitsTaken: 1, swings: 3, targetDistance: null, targetHealth: 11, health: 15, marked: true,
+    reason: "Bob is no longer loaded near you (they left, logged out or went out of range)",
+  };
 }

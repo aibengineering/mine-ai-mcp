@@ -28,6 +28,8 @@ interface Rig {
   readonly pidFile: PidFile;
   /** The `root` of each `create` call of the fake Mine Labs, in order. */
   readonly roots: string[];
+  /** The `properties` of each `create` call of the fake Mine Labs, in order. */
+  readonly properties: Parameters<LabsPorts["create"]>[0]["properties"][];
   next: Behaviour;
   factory(overrides?: { ram?: boolean; wouldCopy?: boolean; worldMb?: number; labs?: Partial<LabsPorts>; /** false: the copy fails (`prepare` answers null). */ copies?: boolean }): LabsServerFactory;
 }
@@ -39,7 +41,7 @@ function request(id = "s1", overrides: Partial<ServerRequest> = {}): ServerReque
 async function withRig(body: (rig: Rig) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "labs-ram-root-"));
   const rig: Rig = {
-    serverRoot: join(dir, "disk", "servers"), ramDir: join(dir, "ram", "mine-ai-worlds-test"), lines: [], roots: [], next: {},
+    serverRoot: join(dir, "disk", "servers"), ramDir: join(dir, "ram", "mine-ai-worlds-test"), lines: [], roots: [], properties: [], next: {},
     ports: new PortPairs({ first: 25_400, last: 25_559 }), pidFile: new PidFile(join(dir, "daemon.pids")),
     factory(overrides = {}) {
       const templates: LaneWorlds = {
@@ -58,6 +60,7 @@ async function withRig(body: (rig: Rig) => Promise<void>): Promise<void> {
       const labs: LabsPorts = {
         create: async (options): Promise<LabsHandle> => {
           rig.roots.push(options.root);
+          rig.properties.push(options.properties);
           mkdirSync(options.root, { recursive: true });
           const mode = rig.next;
           rig.next = {};
@@ -173,6 +176,15 @@ test("a RAM step that fails (the link is refused) leaves no RAM root, starts on 
 function countingRequest(counter: { calls: number; rootsAtFirstCall: number }, rig: Rig): ServerRequest {
   return { ...request(), onWorldCopied: () => { if (counter.calls++ === 0) counter.rootsAtFirstCall = rig.roots.length; } };
 }
+
+test("a server is created with the properties its request holds, and with none when the request has none", async () => {
+  await withRig(async rig => {
+    const factory = rig.factory({ ram: false, wouldCopy: false });
+    await factory.create(request("s1", { kind: "single", properties: { pvp: "false" } }));
+    await factory.create(request("s2", { kind: "single" }));
+    assert.deepEqual(rig.properties, [{ pvp: "false" }, undefined]);
+  });
+});
 
 test("the pool is told the world is done: at the end of the copy into the RAM root, once", async () => {
   await withRig(async rig => {

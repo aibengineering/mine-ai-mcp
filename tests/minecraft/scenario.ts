@@ -17,6 +17,8 @@ export interface ScenarioCall extends ActionOutput<string, ActionResult> {
 }
 
 export interface ScenarioContext {
+  /** The name this client plays under, so one driver can give each declared player its own part. */
+  readonly username?: string;
   readonly signal?: AbortSignal;
   readonly log?: (message: string) => void;
   readonly onSurvivalReceipt?: (observer: (receipt: SurvivalReceipt) => void) => () => void;

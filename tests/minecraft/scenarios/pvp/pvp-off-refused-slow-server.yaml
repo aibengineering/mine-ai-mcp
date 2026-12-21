@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+
+name: pvp-off-refused-slow-server
+tags: [acceptance, exclusive]
+description: >-
+  The pvp-off refusal at ten ticks per second: fight_player ends as no_damage on a server with pvp off, and the target is not hurt
+  (driver drivers/player-hit.ts, plan 2026-12-05-pvp-by-relationship-w1 T6b).
+
+server:
+  properties:
+    pvp: "false"
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/player-hit.ts
+
+setup:
+  - difficulty normal
+  - gamerule naturalRegeneration false
+  - tick rate 10
+
+tick: []
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 4 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+    inventory: []
+
+params:
+  actor: 0
+  target: 1
+  scene: pvp_off
+  watch_ticks: 2400
+
+goal:
+  kind: all
+  timeout: 360
+  # The same game-time guard as the 20 tps sibling (1260): longest still spans 607, 609, 610 game ticks at 10 tps, n=3 (run 2026-12-06).
+  stillTicks: 1260
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }
+    - { kind: health, who: Target, health: 16 }

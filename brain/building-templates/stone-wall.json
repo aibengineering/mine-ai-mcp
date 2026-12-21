@@ -1,0 +1,20 @@
+{
+  "id": "stone-wall",
+  "structure": "wall",
+  "family": "europe",
+  "name": "stone wall",
+  "description": "Cobblestone wall on a footing, 9 blocks long and 4 high with merlons on top.",
+  "palette": { "foundation": "cobblestone", "wall": "cobblestone" },
+  "anchor": { "x": 0, "y": 1, "z": 0 },
+  "key": {
+    "F": { "role": "foundation" },
+    "W": { "role": "wall" }
+  },
+  "layers": [
+    ["FFFFFFFFF"],
+    ["WWWWWWWWW"],
+    ["WWWWWWWWW"],
+    ["WWWWWWWWW"],
+    ["W.W.W.W.W"]
+  ]
+}

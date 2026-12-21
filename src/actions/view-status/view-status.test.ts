@@ -15,6 +15,7 @@ import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
 import { createMobSightings } from "../../world/mob-sightings.js";
+import { FoeMarks } from "../../survival/state/foe-marks.js";
 
 test("status exposes recent death ages and preserves unknown old records", (t) => {
   const { bot } = createFakeBot();
@@ -167,10 +168,10 @@ test("status names unknown melee cost instead of pricing a hoglin harmless", (t)
 
 test("status uses observed hit damage and does not price a distant hostile", (t) => {
   const { bot, combat } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(4.5, 64, 0.5) } } });
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   combat.hurtBot(4, 2);
-  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
   const situation = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
   assert.equal(situation.nearby.hostiles[0]!.threat.damagePerHit, 4);
   bot.entities[2]!.position = new Vec3(12.5, 64, 0.5);
@@ -541,6 +542,22 @@ test("species-age groups expose a farther adult without losing the nearest baby 
   viewStatusResultSchema.parse(result);
   assert.match(formatViewStatusResult(result), /piglin \(hostile, age unknown\) x1/);
   assert.match(formatViewStatusResult(result), /piglin \(hostile, adult\) x2, nearest #2941/);
+});
+
+test("status lists the players the brain marked to fight, sorted; no marks, no line", (t) => {
+  const { bot } = createFakeBot({});
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const unmarked = observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(unmarked.foes, []);
+  assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: unmarked }), /Fighting \(marked\)/);
+
+  const foes = new FoeMarks();
+  foes.mark("Steve");
+  foes.mark("Kevin");
+  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes };
+  const marked = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
+  assert.deepEqual(marked.foes, ["Kevin", "Steve"]);
+  assert.match(formatViewStatusResult({ status: "succeeded", situation: marked }), /- Fighting \(marked\): Kevin, Steve/);
 });
 
 test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", (t) => {

@@ -1,12 +1,17 @@
 // Sending a planned house to the runtime part by part, shared by build and improve_house.
+import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { cellIntersectsPlayerBody } from "#src/utils/geometry.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
+import type { ActOutcome } from "../body.ts";
 import { inAnyVersionTag } from "../../../src/world/block-tags.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { areaKey, type Position } from "../runtime-client.ts";
+import { areaKey, type ItemCount, type NearbyPlayer, type Position } from "../runtime-client.ts";
+import { NO_KEEP } from "../walk-keep.ts";
+import { houseScaffoldReserveFrom } from "../walks.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+import { auditSuffix, endedForWantOfRoute, entityRefusedCells, onlyRefused, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 const DOORS_TAG = "doors";
@@ -20,6 +25,8 @@ interface PartsOptions {
   readonly reserved: readonly MaterialCount[];
   /** Claim cells stay protected during construction and the final audit alike. */
   readonly keepAlways?: readonly Position[];
+  /** The house's protected region: every call names it as `keep_region`, so the runtime keeps the earlier parts by its bounds. */
+  readonly region?: number;
   /** Told the part (batch index) to start again from when the work stops before the end, and the cells the runtime refused (none given: the stop was not a refusal). */
   readonly leave: (part: number, refused?: readonly Cell[]) => void;
   /** The cells refused when the house was last left: refused again, the house is given up. */
@@ -28,8 +35,28 @@ interface PartsOptions {
   readonly again: string;
   /** Forgets the unfinished house, when resuming it keeps meeting the same refused cell. */
   readonly abandon?: () => void;
+  /** The parts (batch indexes, inclusive) built in the first pass: a stage's (default: all of them; `to` below `from`: none). */
+  readonly from?: number;
+  readonly to?: number;
+  /** Blocks the routes of the first pass may place only while more are carried (`build_structure`'s `reserve_items`: the scaffold a later stage stands on). A call that ends for want of a route is sent once more without it. */
+  readonly reserve?: readonly { readonly item: string; readonly count: number }[];
+  /** Whether the second pass over every part, the final check, follows (default: yes; a stage that is not the last one has none). */
+  readonly audit?: boolean;
+  /** The tools made again from carried items (none near to replace them) in the whole step: the step's caller adds them to its result (`remadeClause`). */
+  readonly remadeNotes: { readonly item: string; readonly note: string }[];
   /** Cells of the bot's own chests inside the house: an air cell there is left out of every part and the final check, so the chest is never dug out (spec D1c). The light cells read by {@link buildParts} join them. */
   readonly spare?: readonly Position[];
+}
+
+/**
+ * One part's `build_structure` call with `reserve` as `reserve_items` (the scaffold a later stage stands on). A call with a
+ * reserve that ends for want of a route is sent once more without it: the stage goes on, and the next stage's check says what is short.
+ */
+async function sendPart(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string): Promise<ActOutcome> {
+  const act = (call: Record<string, unknown>) => context.body.act("build_structure", call, why, { signal: context.signal });
+  if (reserve.length === 0) return act(input);
+  const outcome = await act({ ...input, reserve_items: reserve });
+  return outcome.status !== "succeeded" && !context.signal.aborted && endedForWantOfRoute(outcome.error, outcome.result) ? act(input) : outcome;
 }
 
 /** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
@@ -86,6 +113,8 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   // dug out since (the doorstep under the door, by the gathering next to it: live 2026-10-01) is put back. The second
   // pass is the final check: anything a later part disturbed is put back before the house counts as built.
   const parts = [...plan.batches, ...plan.batches];
+  // The first pass builds the parts `from`..`to` (a stage's); the second, the final check of every part, runs unless `audit` is false.
+  const inPasses = (index: number) => (index < plan.batches.length ? index >= (options.from ?? 0) && index <= (options.to ?? plan.batches.length - 1) : options.audit !== false);
   // Each cell is built with its final intent only: the doorway is listed as air in an early part and as the door in
   // the last one, and checking the parts again must not dig the hung door out (live 2026-10-02).
   const lastPart = new Map<string, number>();
@@ -97,10 +126,21 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   // A tool worn out mid-build is made again once per kind, and the part is built again (live 2026-10-09: Tom's house
   // stopped at part 1/9, "stone_pickaxe was lost").
   const toolLosses = new ToolLosses();
+  // A call that throws (`BodyDown`, a restart) records the part reached before it goes on up (run 17b: only returns did).
+  const recordingThrows = async <T>(index: number, call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call();
+    } catch (error) {
+      options.leave(Math.min(index, plan.batches.length - 1));
+      throw error;
+    }
+  };
+  // The bot's own chests and the lights it placed inside the house are never dug out: an air cell on one is left out of every part and the final check.
   const spare = [...(options.spare ?? []), ...(await placedLightCells(context, plan))];
-  const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === "air" && spare.some((at) => sameCell(at, cell));
+  const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === DIG_CLEAR_BLOCK && spare.some((at) => sameCell(at, cell));
   for (let index = 0; index < parts.length; index += 1) {
     const partIndex = index % plan.batches.length;
+    if (!inPasses(index)) continue;
     const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex && !spared(cell)).map(({ x, y, z, block, facing, half, axis }) => ({
       x, y, z, block_name: block,
       ...(facing !== undefined && { facing }),
@@ -111,16 +151,18 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
     context.progress?.(auditing ? `checking every block of ${what} is right` : `building ${what}, ${part}`);
-    // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug).
-    const keep = [...(options.keepAlways ?? []), ...(auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = { blocks, remove_wrong_blocks: true, ...(keep.length > 0 && { keep }) };
-    const outcome = await context.body.act("build_structure", input, `Build ${what}, ${part}.`, { signal: context.signal });
+    // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug). A house
+    // with its region names it instead: the runtime keeps everything standing in the box, so no earlier part is listed.
+    const keep = [...(options.keepAlways ?? []), ...(options.region !== undefined || auditing ? [] : builtBefore(plan.batches, index, lastPart))];
+    const input = { blocks, remove_wrong_blocks: true, ...(keep.length > 0 && { keep }), ...(options.region !== undefined && { keep_region: options.region }) };
+    const outcome = await recordingThrows(index, () => sendPart(context, input, auditing ? [] : options.reserve ?? [], `Build ${what}, ${part}.`));
     if (context.signal.aborted) {
       options.leave(Math.min(index, plan.batches.length - 1));
       return { status: "stopped" };
     }
     if (outcome.status !== "succeeded") {
-      const lost = await toolLosses.handle(outcome.error, { reserved: options.reserved, inventory: async () => (await context.runtime.status()).inventory, getItems: (items, purpose) => getItems(context, items, purpose) });
+      const lost = await recordingThrows(index, () => toolLosses.handle(outcome.error, { reserved: options.reserved, ...(context.owed !== undefined && { owed: context.owed }), inventory: async () => (await context.runtime.status()).inventory, getItems: async (items, purpose) => getItems(context, items, { purpose, walkKeep: { ...NO_KEEP, scaffold: await houseScaffoldReserveFrom(context, plan, partIndex, options.reserved) }, means: true }) }));
+      if (lost.status === "remade" && lost.note !== undefined) options.remadeNotes.push({ item: lost.item, note: lost.note });
       if (lost.status === "remade") {
         index -= 1;
         continue;
@@ -130,19 +172,69 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
         return { status: "stopped" };
       }
       const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
-      // A refusal is read from the audit's structured groups, not from the error text. One refusal may be transient
-      // (an animal in the cell, a route that timed out): the house is kept with the refused cells; the same cell
-      // refused again on a resume is the one that would be refused for good, so the site is given up.
-      // A stop that is no refusal keeps the cells an earlier one named (refusal A, a tool failure, refusal A again is a repeat).
-      const refused = refusedCells(outcome.result);
-      options.leave(Math.min(index, plan.batches.length - 1), refused.length > 0 ? refused : undefined);
-      const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
-      if (repeated) options.abandon?.();
-      const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
-      return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${again}` };
+      return endFailedPart(context, what, options, { outcome, part, resumeAt: Math.min(index, plan.batches.length - 1), why });
     }
   }
   return null;
+}
+
+/** A part that failed for good: leaves the record with the cells refused, gives the site up on a repeat, and says what the model is told. */
+async function endFailedPart(context: SkillContext, what: string, options: PartsOptions, failure: { readonly outcome: ActOutcome; readonly part: string; readonly resumeAt: number; readonly why: string }): Promise<SkillResult> {
+  const { outcome, part, resumeAt, why } = failure;
+  // A refusal is read from the audit's structured groups, not from the error text. One refusal may be transient
+  // (an animal in the cell, a route that timed out): the house is kept with the refused cells; the same cell
+  // refused again on a resume is the one that would be refused for good, so the site is given up.
+  // A stop that is no refusal keeps the cells an earlier one named (refusal A, a tool failure, refusal A again is a repeat).
+  const refused = refusedCells(outcome.result);
+  options.leave(resumeAt, refused.length > 0 ? refused : undefined);
+  const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
+  if (repeated) options.abandon?.();
+  const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
+  // A site given up has no step to send again, so nothing is asked of a player there.
+  const held = entityRefusedCells(outcome.result);
+  const occupied = repeated ? NOBODY : await tellOccupied(context, what, held);
+  if (context.signal.aborted) return { status: "stopped" };
+  // Players alone in the way: every cell left is a named entity cell (so none is a policy cell, and `repeated` is false), a player in each, and no tool was lost.
+  const playersAlone = why === "" && occupied.everyCell && held.length === onlyRefused(outcome.result);
+  return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${occupied.text}${again}`, ...(playersAlone && { reason: "player_in_cell" as const }) };
+}
+
+/** Each player whose body meets one of `cells`, with the first such cell. */
+function playersIn(cells: readonly Cell[], players: readonly NearbyPlayer[]): { readonly name: string; readonly cell: Cell }[] {
+  return players.flatMap(({ username, position }) => {
+    if (position === null) return [];
+    const cell = cells.find((candidate) => cellIntersectsPlayerBody(candidate, position));
+    return cell === undefined ? [] : [{ name: username, cell }];
+  });
+}
+
+/** What {@link tellOccupied} found: the model's clauses, and whether each of the cells has a player's body in it. */
+interface Occupied {
+  readonly text: string;
+  readonly everyCell: boolean;
+}
+
+const NOBODY: Occupied = { text: "", everyCell: false };
+
+/**
+ * The model's clauses for the players standing in refused cells, each also narrated at once: no step of ours moves a
+ * player, and unasked she walked to them three times (live wall12). {@link NOBODY} when there is no cell or the body is down.
+ */
+async function tellOccupied(context: SkillContext, what: string, cells: readonly Cell[]): Promise<Occupied> {
+  if (cells.length === 0) return NOBODY;
+  let players: readonly NearbyPlayer[];
+  try {
+    players = (await context.runtime.status()).players;
+  } catch {
+    return NOBODY;
+  }
+  if (context.signal.aborted) return NOBODY;
+  const text = playersIn(cells, players).map(({ name, cell }) => {
+    const at = `${cell.x} ${cell.y} ${cell.z}`;
+    context.progress?.(`${name} stands in a cell of ${what} at ${at}: it cannot be placed until they step out`, { now: true });
+    return `; ${name} stands in a cell of it (${at}): no step moves a player: they must step out themselves; send {"skill":"wait","seconds":30,"for":"${name}"} until they have left it, then the same step again`;
+  }).join("");
+  return { text, everyCell: cells.every((cell) => playersIn([cell], players).length > 0) };
 }
 
 /** The runtime cannot replace a kept support: refuse before it reports an impossible build as progress. */
@@ -161,13 +253,13 @@ async function claimSupportConflict(context: SkillContext, plan: HousePlan, keep
 }
 
 /** The non-air cells of the parts before `index`: what a later part's routes must keep. */
-function builtBefore(batches: readonly (readonly { x: number; y: number; z: number; block: string }[])[], index: number, lastPart: ReadonlyMap<string, number>): { x: number; y: number; z: number }[] {
+export function builtBefore(batches: readonly (readonly { x: number; y: number; z: number; block: string }[])[], index: number, lastPart: ReadonlyMap<string, number>): { x: number; y: number; z: number }[] {
   const seen = new Set<string>();
   const cells: { x: number; y: number; z: number }[] = [];
   for (const cell of batches.slice(0, index).flat()) {
     const key = `${cell.x},${cell.y},${cell.z}`;
     // Only what stays as built: a cell a later part changes again (the doorway) is not kept.
-    if (cell.block === "air" || seen.has(key) || (lastPart.get(key) ?? -1) >= index) continue;
+    if (cell.block === DIG_CLEAR_BLOCK || seen.has(key) || (lastPart.get(key) ?? -1) >= index) continue;
     seen.add(key);
     cells.push({ x: cell.x, y: cell.y, z: cell.z });
   }

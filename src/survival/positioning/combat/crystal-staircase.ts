@@ -1,7 +1,7 @@
 import { crystalBlastCovered, crystalMeleeAimFrom, crystalMeleeReach } from "./crystal-melee.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { BUILD_REACH, BuildProgress, build, keptWith, type BuildCell, type BuildRequest, type BuildResult, type CellKeys } from "../../../navigation/processes/building/build-process.js";
+import { BuildProgress, build, keptWith, type BuildCell, type BuildRequest, type BuildResult, type CellKeys } from "../../../navigation/processes/building/build-process.js";
 import { createMovements, customGoal, nearGoal, observeMineflayerBlock, packKey, type BlockPosition, type Goal, type MovementPolicy, type NavigationRuntime } from "../../../navigation/index.js";
 import { DIG_REACH } from "../../../navigation/movements/excavation.js";
 import { GEOMETRY_FULL_CUBE, navigationFeet } from "../../../navigation/world/block-geometry.js";
@@ -9,9 +9,22 @@ import { isAir } from "../../../world/block-classification.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import { readDragonCloudHazards, type DragonCloud } from "../../../world/dragon-hazards.js";
 import { placeBlock, type RefusalCause } from "../../../world/index.js";
+import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 import type { SurvivalPolicy } from "../../policy/contract.js";
 
+/** Whether a staircase cell is a block the builder places, not a cell it digs clear. */
+export function placesBlock(cell: BuildCell): boolean {
+  return cell.blockName !== DIG_CLEAR_BLOCK;
+}
+
 type WorkBox = { readonly min: Vec3; readonly max: Vec3 };
+
+/**
+ * Feet cell to cell distance the staircase's work box and its approach to the first tread allow (`nearGoal` measures
+ * arrival the same way). The build works each cell from the eye (`build-reach.ts`); this only bounds where the route may
+ * walk on the island, so it stays the staircase's own margin.
+ */
+const BUILD_REACH = 4;
 
 export interface CrystalStaircaseRefusal {
   readonly reason: string;
@@ -153,7 +166,7 @@ function staircaseCells(bot: Bot, path: readonly Vec3[], pedestal: Vec3): BuildC
   }
   for (const position of staircaseClearance(path)) {
     if (floors.has(position.toString())) throw new Error("Staircase clearance overlaps a tread");
-    cells.set(position.toString(), { position, blockName: "air" });
+    cells.set(position.toString(), { position, blockName: DIG_CLEAR_BLOCK });
   }
   // The feet/head clearance above opens the attack corner. Keep the rest of
   // the cage intact; the attack checks actual reach and line of sight.
@@ -274,7 +287,7 @@ function topStance(bot: Bot, crystal: Vec3, center: Vec3, radius: number, rim: V
 export function staircaseShortfall(bot: Bot, plan: CrystalStaircase): string | null {
   const needed = new Map<string, number>();
   for (const cell of plan.cells) {
-    if (cell.blockName !== "air" && bot.blockAt(new Vec3(cell.position.x, cell.position.y, cell.position.z))?.name !== cell.blockName)
+    if (placesBlock(cell) && bot.blockAt(new Vec3(cell.position.x, cell.position.y, cell.position.z))?.name !== cell.blockName)
       needed.set(cell.blockName, (needed.get(cell.blockName) ?? 0) + 1);
   }
   for (const [name, count] of needed) {
@@ -289,7 +302,7 @@ export function staircaseShortfall(bot: Bot, plan: CrystalStaircase): string | n
 export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRuntime,
   policy: Readonly<SurvivalPolicy>, plan: CrystalStaircase, signal: AbortSignal,
   startEnclosed?: () => boolean): Promise<CrystalStaircaseRefusal | null> {
-  const needsBlocks = plan.cells.some(cell => cell.blockName !== "air" &&
+  const needsBlocks = plan.cells.some(cell => placesBlock(cell) &&
     bot.blockAt(new Vec3(cell.position.x, cell.position.y, cell.position.z))?.name !== cell.blockName);
   if (needsBlocks && (!policy.combat.terrain.place || !policy.navigation.scaffold_blocks.includes("end_stone")))
     return { reason: "[CRYSTAL_STAIRCASE_CONSTRAINED] Building this reusable staircase requires end_stone placement permitted by the survival policy." };
@@ -303,6 +316,8 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   const request: BuildRequest = {
     cells: plan.cells, removeWrongBlocks: policy.combat.terrain.dig,
     movements: digs,
+    // The route climbs the treads it has built and places no scaffold: no pillars planned from the island's level.
+    standColumns: false,
     routeMovements: live => crystalWorkRoutePolicy(bot, plan, keptWith(live, towerKeys)),
     routeObservation: () => workRouteObservation(bot, plan),
     route: options => navigateForWork(bot, navigation, plan.box, options),

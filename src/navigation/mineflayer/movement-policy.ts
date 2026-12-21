@@ -2,7 +2,7 @@ import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { readCriticalHealth } from "../../survival/state/combat-policy.js";
 import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
-import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
+import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import { createDarkStepPrice } from "./dark-step-price.js";
 /**
@@ -23,7 +23,8 @@ import { selectHarvestTool, toolSelection } from "./harvest-tool.js";
 export { selectHarvestTool };
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { BreakEvaluation, MovementPolicy, OwnRegionEscape, PolicyDecision, ToolSelection } from "../movements/policy.js";
-import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, unharvestableRefusal, type ScaffoldSelection } from "../movements/policy.js";
+import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, unharvestableRefusal } from "../movements/policy.js";
+import { NO_RESERVE, scaffoldSelection } from "./scaffold-item.js";
 import { MAXIMUM_BUCKET_DROP, TRAIT_DAMAGING, TRAIT_LAVA } from "../world/block-geometry.js";
 export { MAXIMUM_BUCKET_DROP } from "../world/block-geometry.js";
 import { feetAtSea, isDeepOpenWater, waterAtOf, type WaterAt } from "../world/deep-water.js";
@@ -34,67 +35,13 @@ import {
   type LoadedBlock,
   type WorldView,
 } from "../world/world.js";
-import { blockClass, observeMineflayerBlock } from "./world.js";
-import { tagsOf } from "../../world/block-tags.js";
+import { blockClass } from "./world.js";
 
 /** The only carried blocks standard navigation may spend to create a route: the cheap, plentiful block of each terrain. */
 export const STANDARD_SCAFFOLD_ITEMS = DEFAULT_SCAFFOLD_BLOCKS;
 
-export function scaffoldBlockNames(bot: Bot): readonly string[] {
-  return readNavigationPolicy(bot).scaffold_blocks;
-}
+export { fallbackScaffoldItem, isFallbackScaffoldBlock, isRouteBuildingItem, preferredScaffoldItem, scaffoldBlockNames } from "./scaffold-item.js";
 
-/** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
-function placesStandingCube(bot: Bot, name: string): boolean {
-  const block = bot.registry.blocksByName[name];
-  if (!block) return false;
-  const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-  return geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null;
-}
-
-/** First carried block admitted by the policy's explicit preference order. */
-export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set()) {
-  const carried = bot.inventory.items();
-  for (const name of scaffoldBlockNames(bot)) {
-    if (protectedNames.has(name)) continue;
-    const item = carried.find((candidate) => candidate.name === name);
-    if (item && placesStandingCube(bot, name)) return item;
-  }
-  return null;
-}
-/**
- * The block tags that mark the game's own common terrain and building stock: the
- * stones, dirts, planks, bricks and terracotta a player builds with freely. A
- * valuable (a metal or gem block), a log, a wool or a workstation is in none of them.
- */
-const FALLBACK_SCAFFOLD_TAGS = ["base_stone_overworld", "base_stone_nether", "dirt", "planks", "stone_bricks", "terracotta"] as const;
-
-/** Whether the item is common building stock a route may bridge with when no preferred scaffold is carried. */
-export function isFallbackScaffoldBlock(bot: Bot, name: string): boolean {
-  return tagsOf(name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag)) &&
-    placesStandingCube(bot, name);
-}
-
-/** Whether a route could bridge with the item, as a preferred scaffold or as fallback stock. */
-export function isRouteBuildingItem(bot: Bot, name: string): boolean {
-  return isFallbackScaffoldBlock(bot, name) || (scaffoldBlockNames(bot).includes(name) && placesStandingCube(bot, name));
-}
-
-/**
- * The carried block a route may bridge with when the bot has none of the survival
- * policy's `scaffold_blocks` and no route exists without one (a bot stranded on a
- * perch). Among the carried blocks that are a full solid cube to stand on, not
- * falling, not interactive and in a common-stock tag, the one carried most of; the
- * policy's own list is never consulted here, `preferredScaffoldItem` owns that.
- */
-export function fallbackScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set()) {
-  let best: InventoryItem | null = null;
-  for (const item of bot.inventory.items()) {
-    if (protectedNames.has(item.name) || (best !== null && best.count >= item.count)) continue;
-    if (isFallbackScaffoldBlock(bot, item.name)) best = item;
-  }
-  return best;
-}
 const ROUTE_PROTECTED_CROPS = [
   "wheat",
   "carrots",
@@ -112,8 +59,6 @@ const ROUTE_PROTECTED_CROPS = [
 ] as const;
 const AVOID_BLOCKS = ["fire", "soul_fire", "lava", "bubble_column"] as const;
 
-type InventoryItem = ReturnType<Bot["inventory"]["items"]>[number];
-
 /** Packed cell keys read through `has` only; a `ReadonlySet<number>` is one. */
 export interface CellKeys {
   has(key: number): boolean;
@@ -122,6 +67,8 @@ export interface CellKeys {
 export interface MineflayerMovementPolicyOptions {
   readonly protectedBlockNames?: readonly string[];
   readonly protectedScaffoldNames?: readonly string[] | ReadonlySet<string>;
+  /** Item to the count the route keeps back of it: placed only while more are carried (a name in `protectedScaffoldNames` wins). */
+  readonly reservedScaffoldCounts?: ReadonlyMap<string, number>;
   readonly scaffolding?: boolean;
   /** Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`). */
   readonly scaffoldFallback?: boolean;
@@ -143,13 +90,59 @@ export interface MineflayerMovementPolicyOptions {
   readonly breakPenalty?: number;
   /** Cells a route may never dig, as packed keys: the blocks of a structure being built. */
   readonly protectedCells?: CellKeys;
+  /** Cells a route may never place scaffold in, as packed keys: where a structure being built will hold its own blocks. */
+  readonly scaffoldRefusedCells?: ReadonlySet<number>;
   /**
    * The owner whose protected regions this caller may dig and scaffold in: a build working on its own house (ADR-012).
    * Every other region refuses both.
    */
   readonly ignoreRegionsOwnedBy?: string;
+  /** Regions (`openRegionKey`) this policy may dig and scaffold in: those shutting the bot in, for its leg out (`no-path-retries.ts`). */
+  readonly openRegions?: ReadonlySet<string>;
   /** Lets routes swim deep open water (`deep-water.ts`); off by default: it is crossed by boat (`navigate`). */
   readonly allowDeepWater?: boolean;
+}
+
+/** A region's key in `openRegions`: its holder and its id, since ids belong to one bot's file. */
+export function openRegionKey(region: Pick<ProtectedRegion, "heldBy" | "regionId">): string {
+  return `${region.heldBy}:${region.regionId}`;
+}
+
+/**
+ * The regions a policy with `open` still refuses: one frozen array per provider array (the provider replaces its array
+ * when the regions change), so priced breaks neither filter again nor rebuild the chunk index built on the array.
+ */
+export function regionsLeftShut(open: ReadonlySet<string>): (regions: readonly ProtectedRegion[]) => readonly ProtectedRegion[] {
+  let source: readonly ProtectedRegion[] | null = null;
+  let shut: readonly ProtectedRegion[] = Object.freeze([]);
+  return (regions) => {
+    if (regions !== source) {
+      source = regions;
+      shut = Object.freeze(regions.filter((region) => !open.has(openRegionKey(region))));
+    }
+    return shut;
+  };
+}
+
+/** The refusal of a dig or a placement inside a protected region, read at each check: every region but those `options`
+ *  opens (`ignoreRegionsOwnedBy`, `openRegions`) and the bot's own while its own-region escape is open. */
+type RegionRefusal = (x: number, y: number, z: number) => PolicyDecision | null;
+function regionRefusalOf(bot: Bot, options: MineflayerMovementPolicyOptions, ownRegionsOpen: () => boolean): RegionRefusal {
+  const leftShut = options.openRegions === undefined ? null : regionsLeftShut(options.openRegions);
+  return (x, y, z) => {
+    const regions = leftShut === null ? readProtectedRegions(bot) : leftShut(readProtectedRegions(bot));
+    if (regions.length === 0) return null;
+    const region = protectedRegionAt(regions, bot.game.dimension, x, y, z, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen() ? bot.username : undefined));
+    return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };
+  };
+}
+
+/** Why a placement is refused in a cell of `scaffoldRefusedCells`. */
+export const SCAFFOLD_REFUSED_REASON = "a cell kept for the structure's own block";
+
+/** The refusal of a placement in one of the cells the caller keeps for its own blocks, else null. */
+function keptCellRefusal(kept: ReadonlySet<number> | undefined, x: number, y: number, z: number): PolicyDecision | null {
+  return kept?.has(packKey(x, y, z)) ? { kind: "prohibited", reason: SCAFFOLD_REFUSED_REASON } : null;
 }
 
 /**
@@ -337,22 +330,6 @@ function stateCount(registry: Bot["registry"]): number {
   return highest + 1;
 }
 
-function scaffoldSelection(bot: Bot, protectedNames: ReadonlySet<string>, enabled: boolean, fallback: boolean): ScaffoldSelection | null {
-  if (!enabled) return null;
-  const item = preferredScaffoldItem(bot, protectedNames) ?? (fallback ? fallbackScaffoldItem(bot, protectedNames) : null);
-  if (!item) return null;
-  const block = bot.registry.blocksByName[item.name]!;
-  if (!block.states?.some((state) => state.name === "axis"))
-    return { itemType: item.type, stateId: block.defaultState };
-  const Block = blockClass(bot);
-  const stateFor = (axis: string) => Block.fromProperties(block.id, { axis }, 0).stateId;
-  return {
-    itemType: item.type,
-    stateId: block.defaultState,
-    stateIdByAxis: { x: stateFor("x"), y: stateFor("y"), z: stateFor("z") },
-  };
-}
-
 /** Build the movement policy used by production and scenarios; only its scaffold choice is live. */
 /**
  * What breaking one block costs a route beyond the ticks spent digging it.
@@ -475,17 +452,12 @@ export function createMineflayerMovementPolicy(
   const ownRegionEscape: OwnRegionEscape | undefined = options.ignoreRegionsOwnedBy === undefined
     ? {
         inside: (x, y, z) => readProtectedRegions(bot).some((region) =>
-          sameOwner(region.owner, bot.username) && protectedRegionAt([region], bot.game.dimension, x, y, z) !== null),
+          !region.peer && sameOwner(region.owner, bot.username) && protectedRegionAt([region], bot.game.dimension, x, y, z) !== null),
         open: () => { ownRegionsOpen = true; },
         close: () => { ownRegionsOpen = false; },
       }
     : undefined;
-  const regionRefusal = (x: number, y: number, z: number): PolicyDecision | null => {
-    const regions = readProtectedRegions(bot);
-    if (regions.length === 0) return null;
-    const region = protectedRegionAt(regions, bot.game.dimension, x, y, z, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen ? bot.username : undefined));
-    return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };
-  };
+  const regionRefusal = regionRefusalOf(bot, options, () => ownRegionsOpen);
 
   // Whether a route may stand in or on a cell: damaging, lava, or a block to
   // avoid. Search asks this of every arrival, so it is the observation's
@@ -548,7 +520,7 @@ export function createMineflayerMovementPolicy(
       return verdict;
     },
     decidePlace: (x, y, z) => {
-      const inRegion = regionRefusal(x, y, z);
+      const inRegion = regionRefusal(x, y, z) ?? keptCellRefusal(options.scaffoldRefusedCells, x, y, z);
       if (inRegion !== null) return inRegion;
       // The route moves our own body before placing; other bodies are live obstacles.
       const reason = occupiedCell(bot, { x, y, z }, bot.entity.id);
@@ -581,7 +553,7 @@ export function createMineflayerMovementPolicy(
       return readNavigationPolicy(bot).bucket_drops && bucketAvailable(bot) ? MAXIMUM_BUCKET_DROP : 0;
     },
     get scaffold() {
-      return scaffoldSelection(bot, protectedScaffolds, scaffolding, options.scaffoldFallback ?? false);
+      return scaffoldSelection(bot, protectedScaffolds, options.reservedScaffoldCounts ?? NO_RESERVE, scaffolding, options.scaffoldFallback ?? false);
     },
   });
 }

@@ -12,6 +12,7 @@ import { CombatPerception } from "../../perception/combat/observations.js";
 import { contextPolicy } from "./context.js";
 import { executeHostileResponse } from "./respond.js";
 import { responseScope } from "./scopes/response.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 /** An occupied shell: the zombie stands in its one open cell, so the hide refuses and the follow-up decides again. */
 function occupiedShell(ticksPerSecond: number) {
@@ -29,7 +30,7 @@ function occupiedShell(ticksPerSecond: number) {
     return { status: "completed" as const, elapsedMs: 0 };
   } } as unknown as NavigationRuntime;
   const base = combatTestContext(bot);
-  const context = { ...base, perception: new CombatPerception(bot) };
+  const context = { ...base, perception: new CombatPerception(bot, new FoeMarks()) };
   // As `hostile-respond.test.ts` occupiedShelterFixture: once the refused hide is remembered a clear sensor seam admits the
   // follow-up's fresh decision (the shell's blocks no longer hide the zombie).
   const remember = context.survival.answered.remember.bind(context.survival.answered);

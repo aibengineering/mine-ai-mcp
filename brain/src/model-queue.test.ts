@@ -4,44 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ChatModel, ChatReply, ChatTurn } from "./chat-model.ts";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 import { ModelQueue, startStaggered, type QueueSnapshot } from "./model-queue.ts";
-import { steppedClocks } from "./testing.ts";
+import { controlledModel, steppedClocks, tick } from "./testing.ts";
 
 const REPLY: ChatReply = { text: "{}", promptTokens: null, contextTokens: null };
-
-/** A model whose calls stay open until the test settles them. */
-function controlled(name = "fake"): {
-  model: ChatModel;
-  settle: (index: number, error?: Error) => void;
-  calls: () => number;
-  /** What each call that reached the model said (its first turn), in the order they reached it. */
-  entered: string[];
-  /** Settles every call that reaches the model, including those a slot lets in meanwhile, until none is left. */
-  drain: () => Promise<void>;
-} {
-  const pending: { resolve: (reply: ChatReply) => void; reject: (error: Error) => void }[] = [];
-  const entered: string[] = [];
-  let settled = 0;
-  return {
-    model: {
-      name,
-      complete: (turns) => {
-        entered.push(turns[0]?.content ?? "");
-        return new Promise<ChatReply>((resolve, reject) => pending.push({ resolve, reject }));
-      },
-    },
-    settle: (index, error) => (error === undefined ? pending[index]!.resolve(REPLY) : pending[index]!.reject(error)),
-    calls: () => pending.length,
-    entered,
-    drain: async () => {
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        if (settled >= pending.length) return;
-        while (settled < pending.length) pending[settled++]!.resolve(REPLY);
-      }
-    },
-  };
-}
 
 const say = (content: string): ChatTurn[] => [{ role: "user", content }];
 
@@ -49,7 +16,7 @@ const signal = new AbortController().signal;
 
 test("a tracked model keeps its name and counts calls in flight, per agent", async () => {
   const queue = new ModelQueue({ slots: 3, file: null });
-  const fake = controlled("qwen3");
+  const fake = controlledModel("qwen3");
   const ada = queue.track(fake.model, "ada");
   const bo = queue.track(fake.model, "bo");
   assert.equal(ada.name, "qwen3");
@@ -69,23 +36,27 @@ test("a tracked model keeps its name and counts calls in flight, per agent", asy
   assert.equal(queue.inFlight(), 0);
 });
 
-test("calls beyond the slots are counted as waiting", async () => {
+test("calls beyond the slots are held and counted as waiting, not in flight", async () => {
   const queue = new ModelQueue({ slots: 2, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const calls = [model.complete([], signal), model.complete([], signal), model.complete([], signal), model.complete([], signal)];
-  assert.equal(queue.inFlight(), 4);
+  await Promise.resolve();
+  assert.equal(queue.inFlight(), 2);
   assert.equal(queue.waiting(), 2);
   fake.settle(0);
   await calls[0];
+  await tick();
   assert.equal(queue.waiting(), 1);
-  await fake.drain();
+  for (const index of [1, 2]) fake.settle(index);
+  await tick();
+  fake.settle(3);
   await Promise.all(calls);
 });
 
 test("a rejected call still counts down", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const call = queue.track(fake.model, "ada").complete([], signal);
   assert.equal(queue.inFlight(), 1);
   fake.settle(0, new Error("boom"));
@@ -95,7 +66,7 @@ test("a rejected call still counts down", async () => {
 
 test("unknown slots never wait", async () => {
   const queue = new ModelQueue({ slots: null, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const calls = [model.complete([], signal), model.complete([], signal), model.complete([], signal)];
   assert.equal(queue.waiting(), 0);
@@ -107,7 +78,7 @@ test("unknown slots never wait", async () => {
 test("whenFree resolves at once when free, after a call ends otherwise, and rejects on abort", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
   await queue.whenFree(signal);
-  const fake = controlled();
+  const fake = controlledModel();
   const call = queue.track(fake.model, "ada").complete([], signal);
   let freed = false;
   const waited = queue.whenFree(signal).then(() => (freed = true));
@@ -132,7 +103,7 @@ test("the file holds counts, history and starts, written whole", async () => {
   const file = join(dir, "queue.json");
   let clock = 1_000;
   const queue = new ModelQueue({ slots: 2, file, now: () => clock });
-  const fake = controlled();
+  const fake = controlledModel();
   queue.started("ada");
   const call = queue.track(fake.model, "ada").complete([], signal);
   clock = 5_000;
@@ -161,7 +132,7 @@ test("writes are at most one per 500 ms, with a trailing write", async () => {
   const file = join(dir, "queue.json");
   let clock = 0;
   const queue = new ModelQueue({ slots: 3, file, now: () => clock });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const first = model.complete([], signal);
   // The first change is written at once; the next ones inside 500 ms wait for the trailing write.
@@ -191,13 +162,16 @@ test("history keeps the last hour and at most 4000 samples", async () => {
   const snapshot = JSON.parse(readFileSync(file, "utf8")) as QueueSnapshot;
   assert.deepEqual(snapshot.starts.map((start) => start.id), ["new"]);
 
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   for (let index = 0; index < 2_100; index += 1) {
     clock += 1;
     void model.complete([], signal);
   }
-  await fake.drain();
+  for (let index = 0; index < 2_100; index += 1) {
+    fake.settle(index);
+    await tick();
+  }
   queue.flush();
   assert.ok((JSON.parse(readFileSync(file, "utf8")) as QueueSnapshot).history.length <= 4_000);
 });
@@ -261,7 +235,7 @@ test("a snapshot that cannot be written (rename refused on a shared drive) is lo
   const logs: string[] = [];
   let clock = 0;
   const queue = new ModelQueue({ slots: 3, file, now: () => clock, log: (line) => logs.push(line) });
-  const fake = controlled();
+  const fake = controlledModel();
   const call = queue.track(fake.model, "ada").complete([], signal);
   clock = 100;
   queue.started("bo");
@@ -272,14 +246,208 @@ test("a snapshot that cannot be written (rename refused on a shared drive) is lo
   assert.equal(logs.length, 1);
 });
 
+test("freeFor: with known slots a free slot, with unknown slots no call of this agent in flight", async () => {
+  const fake = controlledModel();
+  const known = new ModelQueue({ slots: 2, file: null });
+  const ada = known.track(fake.model, "ada");
+  void ada.complete([], signal);
+  assert.equal(known.freeFor("ada"), true);
+  assert.equal(known.freeFor("bo"), true);
+  void known.track(fake.model, "bo").complete([], signal);
+  assert.equal(known.freeFor("bo"), false, "both slots taken");
+
+  const unknown = new ModelQueue({ slots: null, file: null });
+  const cy = unknown.track(fake.model, "cy");
+  assert.equal(unknown.freeFor("cy"), true);
+  const call = cy.complete([], signal);
+  assert.equal(unknown.free(), true, "unknown slots: free() is always true");
+  assert.equal(unknown.freeFor("cy"), false, "one call of this agent in flight is its limit");
+  assert.equal(unknown.freeFor("di"), true);
+  fake.settle(2);
+  await call;
+  assert.equal(unknown.freeFor("cy"), true);
+});
+
+test("freeWithin is true at once with a free slot and false when its signal aborts while every slot is held", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  assert.equal(await queue.freeWithin("ada", 50, signal), true, "free at once");
+  const fake = controlledModel();
+  const call = queue.track(fake.model, "ada").complete([], signal);
+  const abort = new AbortController();
+  const aborted = queue.freeWithin("bob", 5_000, abort.signal);
+  abort.abort();
+  assert.equal(await aborted, false, "abort");
+  fake.settle(0);
+  await call;
+});
+
+test("freeWithin with every slot held stays pending 1 ms short of its bound and resolves false at it; a slot freed before it resolves true", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlledModel();
+  const call = queue.track(fake.model, "ada").complete([], signal);
+  let outcome: boolean | undefined;
+  void queue.freeWithin("bob", 200, signal).then((value) => void (outcome = value));
+  await clock.advance(199);
+  assert.equal(outcome, undefined, "still pending at ms - 1");
+  await clock.advance(1);
+  assert.equal(outcome, false, "false at ms");
+  assert.equal(clock.pendingGlobalTimers(), 0, "the bound's timer is not left behind");
+  let freedOutcome: boolean | undefined;
+  void queue.freeWithin("bob", 200, signal).then((value) => void (freedOutcome = value));
+  await clock.advance(199);
+  assert.equal(freedOutcome, undefined, "pending while the slot is held");
+  fake.settle(0);
+  await call;
+  await clock.advance(1);
+  assert.equal(freedOutcome, true, "a slot freed before the bound resolves true");
+});
+
+test("the third call on two slots is held until one ends, and only it reports a wait", async () => {
+  let clock = 0;
+  const queue = new ModelQueue({ slots: 2, file: null, now: () => clock });
+  const fake = controlledModel();
+  const model = queue.track(fake.model, "ada");
+  const first = model.complete([], signal);
+  const second = model.complete([], signal);
+  const third = model.complete([], signal);
+  await tick();
+  assert.equal(fake.calls(), 2);
+  assert.equal(queue.inFlight(), 2);
+  assert.equal(queue.waiting(), 1);
+  clock = 700;
+  fake.settle(0);
+  assert.equal((await first).waitMs, 0);
+  await tick();
+  assert.equal(fake.calls(), 3);
+  assert.equal(queue.waiting(), 0);
+  fake.settle(1);
+  fake.settle(2);
+  assert.equal((await second).waitMs, 0);
+  assert.equal((await third).waitMs, 700);
+});
+
+test("a chat call held behind a work call goes first when a slot frees", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const order: string[] = [];
+  const pending: (() => void)[] = [];
+  const model: ChatModel = {
+    name: "fake",
+    complete: (turns) => new Promise<ChatReply>((resolve) => {
+      order.push(turns[0]!.content);
+      pending.push(() => resolve(REPLY));
+    }),
+  };
+  const tracked = queue.track(model, "ada");
+  const busy = tracked.complete([{ role: "user", content: "busy" }], signal);
+  const work = tracked.complete([{ role: "user", content: "work" }], signal, { priority: 2 });
+  const chat = tracked.complete([{ role: "user", content: "chat" }], signal, { priority: 0 });
+  await tick();
+  pending[0]!();
+  await busy;
+  await tick();
+  pending[1]!();
+  await chat;
+  await tick();
+  pending[2]!();
+  await work;
+  assert.deepEqual(order, ["busy", "chat", "work"]);
+});
+
+test("the same priority goes out in arrival order", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const order: string[] = [];
+  const pending: (() => void)[] = [];
+  const model: ChatModel = {
+    name: "fake",
+    complete: (turns) => new Promise<ChatReply>((resolve) => {
+      order.push(turns[0]!.content);
+      pending.push(() => resolve(REPLY));
+    }),
+  };
+  const tracked = queue.track(model, "ada");
+  const calls = ["a", "b", "c", "d"].map((name) => tracked.complete([{ role: "user", content: name }], signal, { priority: 1 }));
+  for (let i = 0; i < 4; i += 1) {
+    await tick();
+    pending[i]!();
+  }
+  await Promise.all(calls);
+  assert.deepEqual(order, ["a", "b", "c", "d"]);
+});
+
+test("a call aborted while held leaves the queue, takes no slot, and the next waiter still runs", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlledModel();
+  const tracked = queue.track(fake.model, "ada");
+  const busy = tracked.complete([], signal);
+  const abort = new AbortController();
+  const aborted = tracked.complete([], abort.signal);
+  const next = tracked.complete([], signal);
+  await tick();
+  assert.equal(queue.waiting(), 2);
+  abort.abort(new Error("stopped"));
+  await assert.rejects(aborted, /stopped/u);
+  assert.equal(queue.waiting(), 1);
+  assert.equal(queue.inFlight(), 1);
+  fake.settle(0);
+  await busy;
+  await tick();
+  assert.equal(fake.calls(), 2);
+  fake.settle(1);
+  await next;
+  assert.equal(queue.inFlight(), 0);
+  assert.equal(queue.waiting(), 0);
+});
+
+test("a signal already aborted never takes a slot", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlledModel();
+  const abort = new AbortController();
+  abort.abort(new Error("late"));
+  await assert.rejects(queue.track(fake.model, "ada").complete([], abort.signal), /late/u);
+  assert.equal(fake.calls(), 0);
+  assert.equal(queue.inFlight(), 0);
+});
+
+test("a model that throws frees its slot for the next waiter", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlledModel();
+  const tracked = queue.track(fake.model, "ada");
+  const failing = tracked.complete([], signal);
+  const next = tracked.complete([], signal);
+  await tick();
+  fake.settle(0, new Error("boom"));
+  await assert.rejects(failing, /boom/u);
+  await tick();
+  assert.equal(fake.calls(), 2);
+  assert.equal(queue.inFlight(), 1);
+  fake.settle(1);
+  await next;
+  assert.equal(queue.inFlight(), 0);
+  assert.equal(queue.free(), true);
+});
+
+test("unknown slots run five calls at once with no wait", async () => {
+  // A fixed clock: on the wall clock a loaded machine crosses a millisecond between the ask and the start (flaky, 2026-10-25).
+  const queue = new ModelQueue({ slots: null, file: null, now: () => 0 });
+  const fake = controlledModel();
+  const tracked = queue.track(fake.model, "ada");
+  const calls = [0, 1, 2, 3, 4].map(() => tracked.complete([], signal));
+  await tick();
+  assert.equal(fake.calls(), 5);
+  for (const index of [0, 1, 2, 3, 4]) fake.settle(index);
+  for (const reply of await Promise.all(calls)) assert.equal(reply.waitMs, 0);
+});
+
 test("with 3 slots a 4th call reaches the model only once one of the first three ends, and the held time is not inside the call", async () => {
   const queue = new ModelQueue({ slots: 3, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const calls = ["a", "b", "c", "d"].map((name) => model.complete(say(name), signal));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(fake.entered, ["a", "b", "c"]);
-  assert.equal(queue.inFlight(), 4);
+  assert.equal(queue.inFlight(), 3, "the held one is waiting, not in flight");
   assert.equal(queue.waiting(), 1);
   fake.settle(1);
   await calls[1];
@@ -293,7 +461,7 @@ test("with 3 slots a 4th call reaches the model only once one of the first three
 
 test("held calls get the slot in the order they asked", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const calls = ["first", "second", "third", "fourth"].map((name) => model.complete(say(name), signal));
   await fake.drain();
@@ -320,7 +488,7 @@ function listenerCounted(): { abort: AbortController; listeners: () => number } 
 
 test("a held call whose signal aborts leaves the line; the next one gets the slot; no listener is left on either signal", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const running = model.complete(say("running"), signal);
   const leaver = listenerCounted();
@@ -332,7 +500,7 @@ test("a held call whose signal aborts leaves the line; the next one gets the slo
   leaver.abort.abort(reason);
   await assert.rejects(leaving, (error) => error === reason);
   assert.equal(queue.waiting(), 1);
-  assert.equal(queue.inFlight(), 2);
+  assert.equal(queue.inFlight(), 1, "the held one is waiting, not in flight");
   assert.equal(leaver.listeners(), 0, "the aborted waiter's listener is gone");
   fake.settle(0);
   await running;
@@ -347,7 +515,7 @@ test("a held call whose signal aborts leaves the line; the next one gets the slo
 
 test("a held call whose signal is already aborted never reaches the model", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const running = model.complete(say("running"), signal);
   const gone = AbortSignal.abort(new Error("gone"));
@@ -360,7 +528,7 @@ test("a held call whose signal is already aborted never reaches the model", asyn
 
 test("a call that rejects gives its slot to the next one", async () => {
   const queue = new ModelQueue({ slots: 1, file: null });
-  const fake = controlled();
+  const fake = controlledModel();
   const model = queue.track(fake.model, "ada");
   const failing = model.complete(say("failing"), signal);
   const next = model.complete(say("next"), signal);

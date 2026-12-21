@@ -121,7 +121,8 @@ export async function prepareCraftingStation(
   const placement = await place(bot, CRAFTING_TABLE_ITEM, { signal, onPlacementSent: sent });
   if (placement.kind !== "placed") {
     forgetPlacement(hold.own);
-    return { kind: "failed", error: craftItemOutcomes.craftingTableRequired };
+    const foreign = placement.kind === "no_cell" && placement.foreignArea ? ` The only free cells are ${placement.foreignArea}: a table there would be left where it cannot be picked up again.` : "";
+    return { kind: "failed", error: craftItemOutcomes.craftingTableRequired + foreign };
   }
   // Counted before the wait below can throw an abort (a table crafted just now was carried for a moment too).
   hold.usedCarried += 1;

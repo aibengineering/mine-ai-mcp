@@ -115,12 +115,11 @@ function addToInventory(inventory: FakeInventory, registry: Registry, name: stri
 }
 
 /** Deliver the collect packet and the removal for a mob's measured pickup. */
-function mobPickup(bot: FakeBot, lying: Map<number, LyingItem>, collect: (collector: Entity, entity: Entity, count: number) => void, remove: (id: number) => void, collector: Entity, entity: Entity, count: number): void {
+function mobPickup(lying: Map<number, LyingItem>, collect: (collector: Entity, entity: Entity, count: number) => void, remove: (id: number) => void, collector: Entity, entity: Entity, count: number): void {
   const stack = lying.get(entity.id);
   if (stack === undefined || count <= 0 || count > stack.count) throw new Error(`invalid mob pickup of ${entity.id}: ${count}`);
-  collect(collector, entity, count);
   stack.count -= count;
-  bot._client.emit("collect", { collectorEntityId: collector.id, collectedEntityId: entity.id, pickupItemCount: count });
+  collect(collector, entity, count);
   if (stack.count === 0) remove(entity.id);
 }
 
@@ -183,13 +182,13 @@ export function attachFakeEntities(bot: FakeBot, parts: EntityParts): ServerEnti
     if (all) remove(entity.id);
   };
 
-  /** Mineflayer's `collect` handler: `playerCollect`, then the dropped item's metadata lowered by the packet's count. */
+  /** Mineflayer's `collect` handler (`entities.js:159-170`, the first listener): `playerCollect`, the stack lowered; then the raw packet reaches later listeners. */
   const collect = (collector: Entity, entity: Entity, pickupItemCount: number) => {
     bot.emit("playerCollect", collector, entity);
     const dropped = entity.getDroppedItem();
-    if (dropped === null) return;
-    dropped.count = Math.max(0, dropped.count - pickupItemCount);
-    entity.metadata[itemSlot] = Items.toNotch(dropped.count > 0 ? dropped : null);
+    if (dropped !== null) dropped.count = Math.max(0, dropped.count - pickupItemCount);
+    if (dropped !== null) entity.metadata[itemSlot] = Items.toNotch(dropped.count > 0 ? dropped : null);
+    bot._client.emit("collect", { collectedEntityId: entity.id, collectorEntityId: collector.id, pickupItemCount });
   };
 
   onServerTick(server, () => {
@@ -202,5 +201,5 @@ export function attachFakeEntities(bot: FakeBot, parts: EntityParts): ServerEnti
     }
   });
 
-  return { spawn, remove, restack, takenBy: (collector, entity, count) => mobPickup(bot, lying, collect, remove, collector, entity, count), countOnServer: (id) => lying.get(id)?.count ?? null };
+  return { spawn, remove, restack, takenBy: (collector, entity, count) => mobPickup(lying, collect, remove, collector, entity, count), countOnServer: (id) => lying.get(id)?.count ?? null };
 }

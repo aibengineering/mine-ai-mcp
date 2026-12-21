@@ -3,6 +3,7 @@ import { BodyAbort } from "../../../session/abort.js";
 import { type NavigationRuntime } from "../../../navigation/index.js";
 import { defendsOnContact, inDefensiveContact } from "../../perception/combat/contact.js";
 import { recoveryAvailable } from "../../perception/combat/recovery.js";
+import { isOpponent } from "../../perception/combat/threats.js";
 import { decideCombatResponse, decideFightMovement } from "../../policy/combat/decision.js";
 import { recoveryHealth } from "../../policy/combat/health.js";
 import type { ReconsiderableEvade } from "../../policy/combat/evade-reconsider-a3.js";
@@ -96,6 +97,8 @@ function watchFightContact(
     if (!removal.removed()) stopWaiting();
     else if (!missing) startWaiting();
     endWaitWhenOver();
+    // A dropped mark (a call-off, the stop word) ends the defence at once: the player is nobody's opponent any more.
+    if (target?.type === "player" && !isOpponent(target, context.foes)) return ended.abort("contact_ended");
     const { perception } = context;
     const creepers = perception.creeperClearance.observe(perception.tick, perception.resolvedIds);
     const endsOnLeavingReach = request.endsOnContactLoss === true || (target ? defendsOnContact(bot, target) : false);

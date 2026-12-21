@@ -2,11 +2,12 @@
 // there and the greedy grid. Pure code: the reads come from the brain fake's world (`FakeRuntime`), its kinds from Task 1.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { templateFor } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BlockKind, Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { houseBox } from "./build-house.ts";
+import { houseBox } from "../building/house-site.ts";
 import { areaBoxes, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
@@ -19,7 +20,7 @@ const HOUSE = { size: "small", style: "medieval", door: DOOR, facing: "north", m
 const HOME: HomeRecord = { name: "your home", door: DOOR, facing: "north", dimension: "overworld", min: at(-4, 62, -2), max: at(4, 69, 6), house: HOUSE };
 
 test("the home record of these tests is the box `build` protects", () => {
-  const box = houseBox(planHouse(styleOrDefault("medieval"), "small", { door: DOOR, facing: "north" }).batches.flat());
+  const box = houseBox(planTemplate(templateFor("medieval-small")!, { door: DOOR, facing: "north" }).batches.flat());
   assert.deepEqual({ min: HOME.min, max: HOME.max }, box);
 });
 

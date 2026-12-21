@@ -1,3 +1,5 @@
+import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { MAX_REGION_SIDE } from "#src/bot-data/protected-regions.ts";
 import { areaKey, type BlockArea, type ToolClass } from "../runtime-client.ts";
 
 /** A rectangle of columns (inclusive bounds). */
@@ -16,8 +18,11 @@ export interface TerrainCell {
   readonly block: string;
 }
 
-/** Limits of one leveling job (owner-approved spec, 2026-10-02). */
-export const LEVEL_LIMITS = { side: 32, above: 16, below: 4 } as const;
+/**
+ * Limits of one leveling job (owner-approved spec, 2026-10-02). `zoneSide`: a zone one protected area covers (the zone
+ * itself, held while its tiles are leveled), leveled `side` by `side` a step (plan 2026-11-29-build-scale).
+ */
+export const LEVEL_LIMITS = { side: 32, zoneSide: MAX_REGION_SIDE, above: 16, below: 4 } as const;
 
 /** Blocks a levelling step may move in one go (run 12: 1324 dug for "level 12" cost 68 failed minutes). */
 export const LEVEL_BLOCK_BUDGET = 256;
@@ -75,6 +80,116 @@ export function levelBox(zone: Zone, level: number): { readonly min: { x: number
 }
 
 /**
+ * The leveling jobs of a zone: each axis cut into the fewest spans of at most {@link LEVEL_LIMITS}.side, near-equal
+ * (33 → 17 + 16, 64 → 32 + 32), tiles z-major then x (plan 2026-11-29-build-scale).
+ */
+export function levelTiles(zone: Zone): Zone[] {
+  const xSpans = levelSpans(zone.minX, zone.maxX);
+  return levelSpans(zone.minZ, zone.maxZ).flatMap(([minZ, maxZ]) => xSpans.map(([minX, maxX]) => ({ minX, maxX, minZ, maxZ })));
+}
+
+/** `low..high` cut into the fewest near-equal spans of at most {@link LEVEL_LIMITS}.side, from the low end, the longer first. */
+function levelSpans(low: number, high: number): [number, number][] {
+  const parts = Math.ceil((high - low + 1) / LEVEL_LIMITS.side);
+  const spans: [number, number][] = [];
+  for (let start = low, left = parts; left > 0; left -= 1) {
+    const length = Math.ceil((high - start + 1) / left);
+    spans.push([start, start + length - 1]);
+    start += length;
+  }
+  return spans;
+}
+
+/**
+ * The part of `zone` one step levels when its plan moves more than `budget` blocks (plan 2026-11-29-build-scale-a1):
+ * whole rows of z from the first row that moves a block while their sum stays within the budget, else a run of that
+ * row's columns from its first column that moves a block (at least one). Null when the whole plan fits.
+ */
+export function budgetPart(zone: Zone, plan: LevelPlan, budget: number): Zone | null {
+  const perColumn = new Map<string, number>();
+  for (const cell of plan.batches.flat()) perColumn.set(`${cell.x},${cell.z}`, (perColumn.get(`${cell.x},${cell.z}`) ?? 0) + 1);
+  if ([...perColumn.values()].reduce((sum, count) => sum + count, 0) <= budget) return null;
+  const column = (x: number, z: number) => perColumn.get(`${x},${z}`) ?? 0;
+  const row = (z: number) => {
+    let sum = 0;
+    for (let x = zone.minX; x <= zone.maxX; x += 1) sum += column(x, z);
+    return sum;
+  };
+  let first = zone.minZ;
+  while (row(first) === 0) first += 1;
+  if (row(first) > budget) {
+    let from = zone.minX;
+    while (column(from, first) === 0) from += 1;
+    let to = from;
+    for (let sum = column(from, first); to < zone.maxX && sum + column(to + 1, first) <= budget; to += 1) sum += column(to + 1, first);
+    return { minX: from, maxX: to, minZ: first, maxZ: first };
+  }
+  let last = first;
+  for (let sum = row(first); last < zone.maxZ && sum + row(last + 1) <= budget; last += 1) sum += row(last + 1);
+  return { minX: zone.minX, maxX: zone.maxX, minZ: first, maxZ: last };
+}
+
+/** A part of a zone and its own plan. */
+export interface PartPlan {
+  readonly part: Zone;
+  readonly plan: LevelPlan;
+}
+
+/**
+ * The part of `zone` one step levels and its plan, null when `plan` fits `budget`: the first from the low end whose
+ * fill stands as the zone's does ({@link standsAsZone}). Only the far side may touch solid ground (a shore, a cliff):
+ * a part from the low end then floated, or built its column up from under water (review of T7). With none that stands,
+ * the low-end part. The caller checks the result: it may still pass the budget, or float.
+ */
+export function partPlanFor(zone: Zone, plan: LevelPlan, budget: number, planOf: (part: Zone) => LevelPlan): PartPlan | null {
+  const lowest = fittedPart(zone, plan, budget, planOf);
+  if (lowest === null || standsAsZone(lowest.plan, plan)) return lowest;
+  for (const from of laterStarts(zone, plan)) {
+    const later = fittedPart(from, plan, budget, planOf);
+    if (later !== null && standsAsZone(later.plan, plan)) return later;
+  }
+  return lowest;
+}
+
+/** True when a part's fill needs nothing the zone's does not: it does not float, and builds a column only if the zone builds one. */
+function standsAsZone(part: LevelPlan, zone: LevelPlan): boolean {
+  return !part.floating && (part.support === 0 || zone.support > 0 || zone.floating);
+}
+
+/**
+ * `zone` cut to start further on, among the cells `plan` moves: first at each later row of z (whole rows), then at
+ * each column of a single row (for rows over the budget).
+ */
+function* laterStarts(zone: Zone, plan: LevelPlan): Generator<Zone> {
+  const moving = new Set(plan.batches.flat().map((cell) => `${cell.x},${cell.z}`));
+  const columns: Zone[] = [];
+  for (let z = zone.minZ; z <= zone.maxZ; z += 1) {
+    const inRow: Zone[] = [];
+    for (let x = zone.minX; x <= zone.maxX; x += 1) if (moving.has(`${x},${z}`)) inRow.push({ minX: x, maxX: zone.maxX, minZ: z, maxZ: z });
+    if (inRow.length > 0) yield { ...zone, minZ: z };
+    columns.push(...inRow);
+  }
+  yield* columns;
+}
+
+/**
+ * {@link budgetPart} of `zone`, planned on its own by `planOf` and cut again while that plan still moves more than
+ * `budget` (a support column of its own at its edge) and it holds more than one cell; null when `plan` fits.
+ */
+function fittedPart(zone: Zone, plan: LevelPlan, budget: number, planOf: (part: Zone) => LevelPlan): PartPlan | null {
+  let part = budgetPart(zone, plan, budget);
+  if (part === null) return null;
+  let partPlan = planOf(part);
+  while (partPlan.dug + partPlan.filled > budget && (part.maxX > part.minX || part.maxZ > part.minZ)) {
+    const smaller: Zone = budgetPart(part, partPlan, budget) ?? part;
+    if (smaller.maxX - smaller.minX === part.maxX - part.minX && smaller.maxZ - smaller.minZ === part.maxZ - part.minZ) break;
+    part = smaller;
+    partPlan = planOf(part);
+  }
+  return { part, plan: partPlan };
+}
+
+/**
  * How to make `zone` flat with its walking level at `level` (feet height): every cell at `level` and above (up to
  * {@link LEVEL_LIMITS}.above) dug clear, and every hole under it (air, water, grass…: anything not solid, down to the
  * first solid block, at most {@link LEVEL_LIMITS}.below deep, or `below`) filled with `fill`. Water at or above the level
@@ -120,7 +235,7 @@ export function levelPlan(zone: Zone, level: number, area: BlockArea, fill: stri
           const tool = area.kinds[name]?.tool;
           if (tool !== null && tool !== undefined) tools.add(tool);
         }
-        digs.push({ x, y, z, block: "air" });
+        digs.push({ x, y, z, block: DIG_CLEAR_BLOCK });
       }
     }
   }

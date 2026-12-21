@@ -18,8 +18,10 @@ interface PlacementOptionsBot extends Bot {
   _placeBlockWithOptions?: (
     support: WorldBlock,
     face: Vec3,
-    options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf },
+    options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf; delta?: Vec3 },
   ) => Promise<void>;
+  /** The click alone (`generic_place.js`): no wait for the block. */
+  _genericPlace: (support: WorldBlock, face: Vec3, options: { forceLook: "ignore"; swingArm: "right"; half?: BlockHalf }) => Promise<unknown>;
 }
 
 /**
@@ -29,13 +31,30 @@ interface PlacementOptionsBot extends Bot {
  * the head turns toward it over several ticks. For a face directly beneath the
  * feet that yaw is arbitrary, which spun the bot on every pillar block.
  */
-export function placeWithoutLooking(bot: Bot, support: WorldBlock, face: Vec3, half?: BlockHalf): Promise<void> {
+export function placeWithoutLooking(bot: Bot, support: WorldBlock, face: Vec3, half?: BlockHalf, click?: Position3): Promise<void> {
   const placementBot = bot as PlacementOptionsBot;
   // A side face clicked above or below its middle gives stairs and slabs their half (ADR-013); mineflayer turns
-  // `half` into that click position and ignores it on a top or bottom face.
+  // `half` into that click position and ignores it on a top or bottom face. `click` is its `delta`, the exact point
+  // inside the clicked block (a door's hinge side), which overrides the half's.
   return placementBot._placeBlockWithOptions
-    ? placementBot._placeBlockWithOptions(support, face, { forceLook: "ignore", swingArm: "right", ...(half !== undefined && { half }) })
+    ? placementBot._placeBlockWithOptions(support, face, {
+        forceLook: "ignore",
+        swingArm: "right",
+        ...(half !== undefined && { half }),
+        ...(click !== undefined && { delta: asVec3(click) }),
+      })
     : bot.placeBlock(support, face);
+}
+
+/**
+ * Send the placement's click. A merge (a second slab into a single one) keeps the block's type, and Mineflayer's own wait
+ * ends only on a type change, else on its 5 s timer or a false "still air" (`place_block.js`; contract check
+ * `slab-merge`): the click goes alone, and `awaitPlacedBlocks` reads the server's answer.
+ */
+async function sendClick(bot: Bot, placement: BlockPlacement, face: Vec3): Promise<void> {
+  if (!placement.merges) return placeWithoutLooking(bot, placement.support, face, placement.half, placement.click);
+  const half = placement.half !== undefined && { half: placement.half };
+  await (bot as PlacementOptionsBot)._genericPlace(placement.support, face, { forceLook: "ignore", swingArm: "right", ...half });
 }
 
 export interface BlockPlacement {
@@ -48,7 +67,18 @@ export interface BlockPlacement {
   readonly lookDirection?: Position3;
   /** For stairs and slabs: the half a side-face click must give (ADR-013). */
   readonly half?: BlockHalf;
+  /** The exact point to click inside the support block, 0 to 1 on each axis, when the block's state follows it (a door's hinge). */
+  readonly click?: Position3;
+  /** The click puts the held item into the block already in the cell, whose type it keeps (a slab into its single slab). */
+  readonly merges?: true;
   readonly signal?: AbortSignal;
+  /**
+   * Asked once at the instant of the send, after the equip and the turn have given the body time to move: false means the
+   * reach the caller judged before them no longer holds, and nothing is sent (`cause: "moved"`). A bot hanging on a ladder
+   * without sneaking slides while it turns (live 2026-11-16, saltbox roof: 2 blocks lower, the click 6.1 from the cell,
+   * dropped in silence by the server); a caller that judges reach asks its own test again here.
+   */
+  readonly stillInReach?: () => boolean;
   /** Called right before the placement packet is sent: an abort after it may still leave the block placed. */
   readonly onSent?: () => void;
   /**
@@ -71,8 +101,11 @@ export type BlockPlacementResult =
   | {
       kind: "failed";
       error: string;
-      /** `entity`: a body stood in the cell; `policy`: another owner's protected region holds it; none: a placement failure. */
-      cause?: "entity" | "policy";
+      /**
+       * `entity`: a body stood in the cell; `moved`: the body left the caller's reach before the send (nothing was sent);
+       * `policy`: another owner's protected region holds it; none: a placement failure.
+       */
+      cause?: "entity" | "moved" | "policy";
     };
 
 /** The refusal for a cell inside someone else's region (ADR-012), unless a life-saving reflex places it. */
@@ -106,16 +139,17 @@ function observedCells(bot: Bot, placement: BlockPlacement): string {
     .join(", ");
 }
 
+/** Whether a state's collision shapes are the one whole cube of its cell. */
+export function isFullCube(shapes: readonly (readonly number[])[]): boolean {
+  return shapes.length === 1 && shapes[0]!.every((value, index) => value === (index < 3 ? 0 : 1));
+}
+
 /** Only an unambiguous full cube permits a cell-sized clearance test before placement. */
 function fullCubeCell(bot: Bot, placement: BlockPlacement): Position3 | null {
   if (placement.expectedCells.length !== 1) return null;
   const candidate = bot.registry?.blocksByName[placement.item.name];
   if (!candidate || candidate.minStateId !== candidate.maxStateId) return null;
-  const shapes = blockClass(bot).fromStateId(candidate.defaultState, 0).shapes;
-  const box = shapes[0];
-  return shapes.length === 1 && box && box.every((value, index) => value === (index < 3 ? 0 : 1))
-    ? placement.expectedCells[0]
-    : null;
+  return isFullCube(blockClass(bot).fromStateId(candidate.defaultState, 0).shapes) ? placement.expectedCells[0] : null;
 }
 
 /** Shared full-cell occupancy check for planning and the final placement attempt. */
@@ -174,6 +208,9 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
     placement.signal?.throwIfAborted();
     const currentBlocker = occupiedCell(bot, cubeCell);
     if (currentBlocker) return { kind: "failed", error: currentBlocker, cause: "entity" };
+    if (placement.stillInReach && !placement.stillInReach()) {
+      return { kind: "failed", error: `The bot moved out of reach of the cell while it equipped and turned; nothing was sent.`, cause: "moved" };
+    }
     setSneaking(bot, true);
     sentAtAge = bot.time?.age;
     // Written down before the packet leaves: a death or a cut after it can leave the block standing unseen.
@@ -181,7 +218,7 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
       for (const cell of placement.expectedCells) recordLifeSavingPlacement(bot, asVec3(cell), "block", placement.item.name);
     }
     placement.onSent?.();
-    await raceSignal(placeWithoutLooking(bot, placement.support, face, placement.half), placement.signal);
+    await raceSignal(sendClick(bot, placement, face), placement.signal);
   } catch (cause) {
     if (placement.signal?.aborted) throw cause;
     if (!isBlockUpdateTimeout(cause)) return { kind: "failed", error: message(cause) };

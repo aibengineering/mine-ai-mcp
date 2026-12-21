@@ -10,8 +10,12 @@ import { describeWhereabouts } from "../gathering/hunt-drops.ts";
 import type { MobSource, MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
-import type { BotSnapshot, FoundBlock, Position, SeenBlock } from "../runtime-client.ts";
+import type { ActOutcome } from "../body.ts";
+import { withPeerAreas } from "../protected-areas.ts";
+import type { BotSnapshot, FoundBlock, Position, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { houseReserve, openedClauses } from "../walks.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 /**
@@ -115,7 +119,7 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   const { block, drop, biome } = looking;
   const creatures = new Set(looking.creatures);
   const setOut = await context.runtime.status();
-  const start = setOut.position;
+  const [start, houseKeep] = [setOut.position, (await houseReserve(context)).keep]; // every leg keeps an unfinished house's blocks
   // A creature already loaded needs no walk: it is hunted where it stands.
   const loaded = setOut.mobs.find((mob) => creatures.has(mob.name));
   if (loaded !== undefined) {
@@ -150,7 +154,7 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   const known = Math.max(0, refused.unseen - SIGHT);
   const total = Math.min(EXPLORE_MAX_WALK, known + step.chunks * 16);
   context.progress?.(`exploring ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`);
-  const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block, biome });
+  const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block, biome, houseKeep });
   if ("status" in walked) return leadingNote(walked, creatureNote);
   return exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore }, walked);
 }
@@ -299,15 +303,32 @@ interface ExploreWalk extends ExploreWay {
   readonly creatures: ReadonlySet<string>;
   readonly block: string | undefined;
   readonly biome: string | undefined;
+  /** What every leg keeps (an unfinished house's blocks, `houseReserve`). */
+  readonly houseKeep: WalkKeep;
 }
 
-/** Where a walk ended, why it stopped early (null: it went its whole way), and the block or creature it found. */
+/**
+ * An explore leg's walk with the house's blocks kept (`keep`), walked once more by the one retry rule when that leaves no path.
+ * Every walk sent adds the areas it opened to `opened` and the tools it lost to `toolsLost`, the first one too (the retry drops its result).
+ */
+function exploreWalk(context: SkillContext, input: Record<string, unknown>, why: string, keep: WalkKeep, opened: Set<string>, toolsLost: ReturnType<typeof lostTools>[number][]): Promise<ActOutcome> {
+  return walkRelaxing(context, keep, [], async (kept) => {
+    const outcome = await context.body.act("navigate", { ...input, ...walkKeepInput(kept) }, why, { signal: context.signal });
+    for (const clause of openedClauses(outcome)) opened.add(clause);
+    toolsLost.push(...lostTools(outcome.result));
+    return outcome;
+  }, isNoPath);
+}
+
+/** Where a walk ended, why it stopped early (null: it went its whole way), the block or creature it found, and the areas its legs opened. */
 interface Walked {
   readonly here: Position;
   readonly stop: string | null;
   readonly toolsLost: ReturnType<typeof lostTools>;
   readonly found?: FreeBlocks;
   readonly sighted?: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position };
+  /** The "; opened <area> to leave it" clauses of the legs, in leg order, each area once. */
+  readonly opened: readonly string[];
   /** The chunk of the biome walked for, when the walk stopped within reach of it. */
   readonly biomeIn?: BiomePlace;
 }
@@ -347,12 +368,13 @@ async function waterAheadRefusal(context: SkillContext, start: Position, ahead: 
 
 /** Walks the legs of an explore until the walk is done, a creature or the block is in reach, or a leg stops; a result when the walk itself is refused or stopped. */
 async function walkLegs(context: SkillContext, step: ExploreStep, why: string, walk: ExploreWalk): Promise<Walked | SkillResult> {
-  const { start, total, boat, creatures, block, biome, knownNote } = walk;
+  const { start, total, boat, creatures, block, biome, knownNote, houseKeep } = walk;
   let here = start;
   let stop: string | null = null;
   const toolsLost: ReturnType<typeof lostTools>[number][] = [];
   let found: FreeBlocks | undefined;
   let sighted: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position } | undefined;
+  const opened = new Set<string>();
   let biomeIn: BiomePlace | undefined;
   for (let walked = 0; walked < total;) {
     const { leg, target, water } = await nextLeg(context, walk, here, total - walked);
@@ -367,8 +389,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     // Caves under the ground and trees over it make the column ambiguous (live 2026-10-04: "observed standable feet
     // heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy): the walk is to the open floor of the column,
     // also from underground (owner 2026-12-12: exploring is on the overworld; `near_y` only picks among open floors).
-    const outcome = await context.body.act("navigate", { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, { signal: context.signal });
-    toolsLost.push(...lostTools(outcome.result));
+    const outcome = await exploreWalk(context, { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, houseKeep, opened, toolsLost);
     if (context.signal.aborted) return { status: "stopped" };
     const before = here;
     const after = await context.runtime.status();
@@ -389,7 +410,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       break;
     }
     if (block !== undefined) {
-      const nearest = await nearestFree(context, block);
+      const nearest = await nearestFree(context, block, here);
       if (nearest.open !== undefined && Math.hypot(nearest.open.x - here.x, nearest.open.z - here.z) <= FETCH_RANGE) {
         found = nearest;
         break;
@@ -404,7 +425,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       }
     }
   }
-  return { here, stop, found, sighted, toolsLost, biomeIn };
+  return { here, stop, found, sighted, toolsLost, biomeIn, opened: [...opened] };
 }
 
 /**
@@ -420,7 +441,7 @@ async function biomeLine(context: SkillContext, biome: string, here: Position, w
 }
 
 /** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */
-async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creatures: ReadonlySet<string>; readonly drop: string | undefined; readonly block: string | undefined; readonly biome: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost, biomeIn }: Walked): Promise<SkillResult> {
+async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creatures: ReadonlySet<string>; readonly drop: string | undefined; readonly block: string | undefined; readonly biome: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost, biomeIn, opened }: Walked): Promise<SkillResult> {
   const { start, creatures, drop, block, biome, knownBefore } = looked;
   const crossed = await context.runtime.waterAlong(start, here).catch(() => null);
   // A creature missed names where its species lives, read from where the walk ended (spec D7). With that note the miss
@@ -437,7 +458,7 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
   if (sighted !== undefined) parts.push(`found ${sighted.mob.name} ${creatureWhere(sighted.from, sighted.mob)}: ${await creatureTail(context, sighted.mob, drop)}`);
   if (missed && leads.length === 0) parts.push(missLine);
   if (creatures.size === 0 && block !== undefined) {
-    const nearest = found ?? await nearestFree(context, block);
+    const nearest = found ?? await nearestFree(context, block, here);
     const known = nearest.nearest === undefined ? knownBefore : nearest;
     parts.push(known?.nearest === undefined
       ? `no ${block} seen on the way`
@@ -454,8 +475,9 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,
   // even when the block is in sight farther off (live 2026-10-07: "done" after 0 blocks, forty times).
-  if (stop === null || found !== undefined || sighted !== undefined || reached) return { status: "done", detail: `explored ${step.toward}: ${parts.join("; ")}` };
-  return { status: "failed", detail: `exploring ${step.toward} stopped (${stop}): ${parts.join("; ")}` };
+  const openedText = opened.join("");
+  if (stop === null || found !== undefined || sighted !== undefined || reached) return { status: "done", detail: `explored ${step.toward}: ${parts.join("; ")}${openedText}` };
+  return { status: "failed", detail: `exploring ${step.toward} stopped (${stop}): ${parts.join("; ")}${openedText}` };
 }
 
 /** How many of the nearest blocks of a name are looked through for one outside every protected area. */
@@ -465,11 +487,18 @@ const FREE_SCAN = 64;
  * The nearest block of this name outside every protected area: one she may take (live 2026-10-04: "the nearest
  * oak_log is 22 blocks" was a wall of her own house; all 48 logs near were, and she walked to them for 40 steps).
  */
-async function nearestFree(context: SkillContext, name: string): Promise<FreeBlocks> {
-  const areas = context.areas ?? [];
-  const inside = (block: FoundBlock) => areas.some((area) =>
+async function nearestFree(context: SkillContext, name: string, from: Position): Promise<FreeBlocks> {
+  const own = context.areas ?? [];
+  const inside = (areas: readonly ProtectedArea[], block: FoundBlock) => areas.some((area) =>
     block.x >= area.min.x && block.x <= area.max.x && block.y >= area.min.y && block.y <= area.max.y && block.z >= area.min.z && block.z <= area.max.z);
-  const found = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(block));
+  // Her own areas first: the other bots' are read only when a block is left to judge, within the distance of the
+  // farthest one (plan 2026-11-28-sign-claims-a5 T19: a log in another bot's house is not "the nearest").
+  const left = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(own, block));
+  if (left.length === 0) return { nearest: undefined, open: undefined };
+  const at = { x: Math.floor(from.x), z: Math.floor(from.z) };
+  const radius = Math.max(1, Math.ceil(Math.max(...left.map((block) => Math.hypot(block.x - at.x, block.z - at.z)))));
+  const areas = await withPeerAreas(own, context.runtime, from, radius);
+  const found = left.filter((block) => !inside(areas, block));
   return { nearest: found[0], open: found.find((block) => block.situation === undefined) };
 }
 
@@ -484,9 +513,10 @@ interface FreeBlocks {
  * under ground, under water or under a roof (the only one offered as an automatic fetch).
  */
 async function knownBlocks(context: SkillContext, block: string, from: Position): Promise<FreeBlocks> {
-  const loaded = await nearestFree(context, block);
+  const loaded = await nearestFree(context, block, from);
   if (loaded.nearest !== undefined) return loaded;
-  const places = await knownPlaces(context.runtime, block, from);
+  // The place get_items would go to: others' claimed places are not offered (it keeps off them unless told to).
+  const places = await knownPlaces(context.runtime, block, from, context.claims ?? []);
   return { nearest: places[0], open: places.find((place) => !notOpen(place) && !isWet(place)) };
 }
 

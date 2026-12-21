@@ -1,6 +1,6 @@
 // The home's detail in the places list (plan 2026-12-11-l5-home-record Task 4): its temporary parts, its bed and its chests, read inside its box.
 import { temporaryRoles } from "../building/materials.ts";
-import { styleOrDefault } from "../building/plan.ts";
+import { templateOfHouse } from "../building/templates.ts";
 import { heldKinds } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
@@ -13,9 +13,11 @@ export function insideHome(home: HomeRecord, at: Position): boolean {
 /** The temporary parts with their blocks, in build order (`temporary: wall cobblestone, window open`); null when none. */
 function temporaryClause(home: HomeRecord): string | null {
   const { house } = home;
-  const style = styleOrDefault(house.style);
-  const parts = temporaryRoles(house.materials, style, house.plainRoles).map((role) => {
-    const block = house.materials[role] ?? style.palette[role];
+  // A house nobody has a template for any more has nothing to swap back: no temporary parts to tell.
+  const template = templateOfHouse(house);
+  if (template === undefined) return null;
+  const parts = temporaryRoles(house.materials, template, house.plainRoles).map((role) => {
+    const block = house.materials[role] ?? template.palette[role];
     return `${role} ${block === "air" ? "open" : block}`;
   });
   return parts.length === 0 ? null : `temporary: ${parts.join(", ")}`;

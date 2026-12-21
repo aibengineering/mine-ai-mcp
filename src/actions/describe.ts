@@ -10,6 +10,14 @@ import {
   destroyEndCrystalInputSchema,
 } from "./destroy-end-crystal/contract.js";
 import {
+  CALL_OFF_FIGHT,
+  CALL_OFF_FIGHT_DESCRIPTION,
+  callOffFightInputSchema,
+  FIGHT_PLAYER,
+  FIGHT_PLAYER_DESCRIPTION,
+  fightPlayerInputSchema,
+} from "./fight-player/contract.js";
+import {
   SET_SURVIVAL_POLICY,
   SET_SURVIVAL_POLICY_DESCRIPTION,
   setSurvivalPolicyInputSchema,
@@ -29,6 +37,7 @@ import {
 import type { z } from "zod";
 import { VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema } from "./view-item-family/contract.js";
 import { READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema } from "./read-signs/contract.js";
+import { VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema } from "./view-protected-regions/contract.js";
 import { PLACE_SIGN, PLACE_SIGN_DESCRIPTION, placeSignInputSchema } from "./place-sign/contract.js";
 import { submissionMetadataSchema, waitForActionInputSchema, cancelActionInputSchema,
   WAIT_FOR_ACTION_DESCRIPTION, CANCEL_ACTION_DESCRIPTION } from "../session/async-actions.js";
@@ -146,6 +155,8 @@ import {
 import { VIEW_STATUS, VIEW_STATUS_DESCRIPTION, viewStatusInputSchema } from "./view-status/contract.js";
 
 import { NOTE_DELETE, NOTE_DELETE_DESCRIPTION, noteDeleteInputSchema } from "./note-delete/contract.js";
+import { MEMORY_FORGET, MEMORY_FORGET_DESCRIPTION, memoryForgetInputSchema } from "./memory-forget/contract.js";
+import { MEMORY_SAVE, MEMORY_SAVE_DESCRIPTION, memorySaveInputSchema } from "./memory-save/contract.js";
 import { NOTE_READ, NOTE_READ_DESCRIPTION, noteReadInputSchema } from "./note-read/contract.js";
 import { PROTECT_REGION, PROTECT_REGION_DESCRIPTION, protectRegionInputSchema } from "./protect-region/contract.js";
 import { UNPROTECT_REGION, UNPROTECT_REGION_DESCRIPTION, unprotectRegionInputSchema } from "./unprotect-region/contract.js";
@@ -179,6 +190,8 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(COLLECT_BLOCK, COLLECT_BLOCK_DESCRIPTION, collectBlockInputSchema),
     tool(CRAFT_ITEM, CRAFT_ITEM_DESCRIPTION, craftItemInputSchema),
     tool(SET_SURVIVAL_POLICY, SET_SURVIVAL_POLICY_DESCRIPTION, setSurvivalPolicyInputSchema, { foreground: false }),
+    tool(FIGHT_PLAYER, FIGHT_PLAYER_DESCRIPTION, fightPlayerInputSchema),
+    tool(CALL_OFF_FIGHT, CALL_OFF_FIGHT_DESCRIPTION, callOffFightInputSchema, { foreground: false }),
     tool(EAT_FOOD, EAT_FOOD_DESCRIPTION, eatFoodInputSchema),
     tool(DROP_ITEM, DROP_ITEM_DESCRIPTION, dropItemInputSchema),
     tool(EQUIP, EQUIP_DESCRIPTION, equipInputSchema),
@@ -192,6 +205,8 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(NOTE_SAVE, NOTE_SAVE_DESCRIPTION, noteSaveInputSchema),
     tool(NOTE_READ, NOTE_READ_DESCRIPTION, noteReadInputSchema, { foreground: false }),
     tool(NOTE_DELETE, NOTE_DELETE_DESCRIPTION, noteDeleteInputSchema),
+    tool(MEMORY_SAVE, MEMORY_SAVE_DESCRIPTION, memorySaveInputSchema, { foreground: false }),
+    tool(MEMORY_FORGET, MEMORY_FORGET_DESCRIPTION, memoryForgetInputSchema, { foreground: false }),
     tool(PROTECT_REGION, PROTECT_REGION_DESCRIPTION, protectRegionInputSchema, { foreground: false }),
     tool(UNPROTECT_REGION, UNPROTECT_REGION_DESCRIPTION, unprotectRegionInputSchema, { foreground: false }),
     tool(PLACE_BLOCK, PLACE_BLOCK_DESCRIPTION, placeBlockInputSchema),
@@ -215,6 +230,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     ),
     tool(VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema, { foreground: false }),
     tool(READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema, { foreground: false }),
+    tool(VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema, { foreground: false }),
     tool(VIEW_SMELTING_RECIPES, VIEW_SMELTING_RECIPES_DESCRIPTION, viewSmeltingRecipesInputSchema, { foreground: false }),
     tool(VIEW_BLOCK_DROPS, VIEW_BLOCK_DROPS_DESCRIPTION, viewBlockDropsInputSchema, { foreground: false }),
     tool(VIEW_FRONTIER, VIEW_FRONTIER_DESCRIPTION, viewFrontierInputSchema, { foreground: false }),

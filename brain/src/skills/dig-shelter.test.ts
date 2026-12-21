@@ -5,7 +5,6 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { dayPhase, ticksToMinutes, ticksUntilDay, ticksUntilNight } from "../../../src/world/daylight.ts";
 import { describeStep, skillUsage, stepSchema } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { styleOrDefault } from "../building/plan.ts";
 import type { ShelterHole } from "../shelter/dig-in.ts";
 import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
@@ -19,11 +18,11 @@ test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both
     assert.equal(describeStep(step), minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${minutes} min if begun by day)`);
   }
   for (const minutes of [0, 16, 1.5]) assert.equal(stepSchema.safeParse({ skill: "dig_shelter", minutes }).success, false);
-  assert.equal(skillUsage("dig_shelter", styleOrDefault(undefined)), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day');
+  assert.equal(skillUsage("dig_shelter", "europe"), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day');
 });
 
 test("the sleep line names the carried bed and the respawn point", () => {
-  assert.equal(skillUsage("sleep", styleOrDefault(undefined)), '{"skill":"sleep"}  sleep in a bed, which makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and leaves with it at dawn (sleeps at night or in thunder; by day sets respawn, but takes back a bed it put outside a region)');
+  assert.equal(skillUsage("sleep", "europe"), '{"skill":"sleep"}  sleep in a bed, which makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and leaves with it at dawn (sleeps at night or in thunder; by day sets respawn, but takes back a bed it put outside a region)');
   assert.equal(stepSchema.safeParse({ skill: "sleep" }).success, true);
 });
 

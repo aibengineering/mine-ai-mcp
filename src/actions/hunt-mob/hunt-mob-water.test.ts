@@ -20,6 +20,7 @@ import { CombatPerception } from "../../survival/perception/combat/observations.
 import { SupportedPositionHold } from "../../navigation/index.js";
 import { createCollectMobDropAction, huntMobDependencies, type HuntMobDependencies } from "./hunt-mob.js";
 import { dependencies, died, fakeCombat, fakeNavigation, outcome } from "./hunt-mob-fixtures.test.js";
+import { FoeMarks } from "../../survival/state/foe-marks.js";
 
 /** Reuse the adapter's dependency fixture; only route/physical-effect seams vary per case. */
 function fixture(rate: number, x = 20, unknownFallback = false, sharedClock?: ReturnType<typeof createFakeClock>) {
@@ -285,7 +286,7 @@ for (const rate of [20, 10]) {
       using f = fixture(rate, 2.5, mode === "unknown fallback");
       const { bot, clock } = f;
       const navigation = createNavigationRuntime(bot);
-      const perception = new CombatPerception(bot);
+      const perception = new CombatPerception(bot, new FoeMarks());
       const footing = new FootingRecovery(bot, navigation.world);
       const combat = createTestCombatController(bot, navigation, perception, footing);
       const concrete = huntMobDependencies(bot, navigation, combat);

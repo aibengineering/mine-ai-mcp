@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ import { CombatProgress } from "../survival/control/combat/progress.js";
 import { createFakeBot, createFakeClock, listenerCounts } from "../test-support/fake-bot/index.js";
 import { observeDamageRegistry } from "../world/damage-registry.js";
 import { observeIncidents } from "./incident-observer.js";
+import { memoryIncidentWriter } from "../test-support/incident-writer.js";
 
 /** Exercise the actual observer and artifact writer with navigation events, without inventing server answers. */
 async function navigationIncidents(t: TestContext) {
@@ -420,3 +421,45 @@ for (const { name, stepMs, passedMs, source } of [
     await observer.close();
   });
 }
+
+const noActionOwner = () => ({
+  requestId: null,
+  precedingRequestId: null,
+  session: { owner: "idle" as const, busy: false, activeAction: null },
+  combat: { targetId: null, position: null },
+});
+
+test("an injected writer receives each capture and no file is written", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "incident-injected-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { bot } = createFakeBot();
+  const { write, calls } = memoryIncidentWriter();
+  const published: IncidentReference[] = [];
+  const observer = observeIncidents(bot, { world: new MemoryWorld(), onEvent: () => () => undefined }, {
+    directory, identity: {}, write, published: (reference) => published.push(reference), owner: noActionOwner,
+  });
+  await observer.recorder.capture("combat_waiting", null);
+  await observer.close();
+  assert.deepEqual(calls.map((call) => call.trigger), ["combat_waiting", "runtime_closed"]);
+  assert.deepEqual(calls.map((call) => call.directory), [directory, directory]);
+  assert.deepEqual(published.map((reference) => reference.incidentId), ["memory-1", "memory-2"]);
+  assert.deepEqual(published.map((reference) => reference.artifact), [
+    { kind: "written", path: "memory:1" },
+    { kind: "written", path: "memory:2" },
+  ]);
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test("no writer: the artifact is a file in the directory", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "incident-default-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { bot } = createFakeBot();
+  const observer = observeIncidents(bot, { world: new MemoryWorld(), onEvent: () => () => undefined }, {
+    directory, identity: {}, published: () => undefined, owner: noActionOwner,
+  });
+  t.after(() => observer.close());
+  const result = await observer.recorder.capture("combat_waiting", null);
+  assert.equal(result.kind, "completed");
+  if (result.kind !== "completed" || result.reference.artifact.kind !== "written") return assert.fail("capture not written");
+  assert.deepEqual(await readdir(directory), [path.basename(result.reference.artifact.path)]);
+});

@@ -16,7 +16,7 @@ function runtimeOver(data: SqlBotData): McpBotRuntime {
     },
     close: async () => {},
   };
-  return McpBotRuntime.over(client);
+  return McpBotRuntime.over(client, "Ayla");
 }
 
 /** A chest the bot placed at `x` on row 64, z 0 (`placed_containers`). */

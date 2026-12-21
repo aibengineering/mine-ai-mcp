@@ -1,6 +1,7 @@
 // Lighting a home (plan 2026-12-11-l6-light-at-home, spec D2-D3): the zones of a home, their free spots, the lights already
 // there, and the grid of torches that still has to be placed. Pure: reads come in as `BlockArea`, nothing is sent to the game.
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { templateOfHouse } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
 import { LEVELING_LABEL } from "./protected-areas.ts";
@@ -42,9 +43,10 @@ export function lightSpacing(emitLight: number): number {
   return Math.floor((emitLight - 1) / 2);
 }
 
-/** The cells of a home's plan, re-planned from its record as `set-home.ts` does for its box. */
+/** The cells of a home's plan, re-planned from its record as `set-home.ts` does for its box; none when the record's template is no longer known. */
 function homePlanCells({ house }: HomeRecord) {
-  return planHouse(styleOrDefault(house.style), house.size, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).cells;
+  const template = templateOfHouse(house);
+  return template === undefined ? [] : planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).cells;
 }
 
 /** The cells one above each floor cell of the home's plan: the room's standing cells, doorstep and walls not among them. */

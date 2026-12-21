@@ -1,19 +1,32 @@
 import { z } from "zod";
-import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, endOfWorkReply, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
-import type { ChatModel, ChatTurn } from "./chat-model.ts";
+import { TEMPLATES } from "./building/templates.ts";
+import type { ChatModel, ChatTurn, CompleteOptions } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
-import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
+import { tierCall, type LineFacts } from "./model-lanes.ts";
+import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
+import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
+import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
 import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
+import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, SendBack } from "./chat-reply-checks.ts";
+import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
+import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
+export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
+import { describePreferences, feelings } from "./preference-feelings.ts";
+import { describeTrust } from "./order-consent.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
+import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderCheckAnswer, type OrderCheckInput } from "./order-end-check.ts";
+import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
+import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
-import { fetchablePlace } from "./skills/explore.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
 /** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
@@ -56,49 +69,35 @@ export interface TierModels {
   readonly chat: ChatModel;
   readonly action: ChatModel;
   readonly planner: ChatModel;
+  /** The order check (plan 2026-12-10-order-completion-a8 T37); absent: no check. */
+  readonly check?: ChatModel;
 }
 
-const chatReplySchema = z.object({
-  // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
-  spoken_to: z.union([z.string(), z.array(z.string())]).default([]),
-  // What the message asks of its listeners, "" for a remark: a line to everyone that asks nothing is not answered when
-  // it does not name her (owner 2026-10-09; bench: "pareil, je vois plus les skins" amid others' chat read as to everyone).
-  asks: z.string().default(""),
-  // Named before "say" is written: told only to answer in the player's language, French lines got English answers
-  // (live 2026-10-07, real world and local).
-  language: z.string().default(""),
-  work: z.string().default(""),
-  say: z.string().default(""),
-  // The model's own judgment of its line, in its own language: true when the line says she starts right now (spec
-  // 2026-10-09-chat-handling, B: replaces an English regex over the line).
-  starts_now: z.boolean().optional(),
-  route: z.enum(ROUTES),
-  // Where the request happens; the code writes the coordinates itself.
-  place: z.enum(PLACES).optional(),
-  request: z.string().default(""),
-});
-
-/** Who a line speaks to, as the chat tier read it: names, "everyone" or "unclear", trimmed, without "@". */
-function addressees(to: string | readonly string[]): string[] {
-  return (typeof to === "string" ? to.split(",") : [...to]).map((name) => name.trim().replace(/^@/u, "")).filter((name) => name !== "");
+/** What the server's Localized Chat mod does to talk, when the brain is told it runs (`MC_LOCALIZED_CHAT`). */
+export interface LocalizedChat {
+  /** Blocks (Manhattan) talk carries. */
+  readonly range: number;
+  /** Hunger a shout costs, when known. */
+  readonly foodCost?: number;
 }
 
-/** Whether a line read as speaking to `to` is for this character: its name, everyone, or nobody in particular. */
-function speaksTo(to: readonly string[], username: string): boolean {
-  return to.length === 0 || to.some((name) => ["everyone", "unclear", "you"].includes(name.toLowerCase()) || name.toLowerCase() === username.toLowerCase());
-}
 const workReplySchema = z.object({ thought: z.string().default(""), step: z.unknown().optional(), done: z.string().optional(), give_up: z.string().optional() });
-// "for" is the kind of work the objective is for (spec 2026-10-09-activity-draw); one we do not know is no purpose.
-const goalReplySchema = z.object({ objective: z.string().trim().min(1), for: z.string().optional() });
-const narrateReplySchema = z.object({ say: z.string().default("") });
 
 /** A {@link Mind} backed by chat models answering in JSON, one per tier. */
 export class LlmMind implements Mind {
   /** `onCall`: told about every model call (the brain log, read by the monitor). */
-  constructor(private readonly models: TierModels, private readonly onCall?: (call: ModelCall) => void) {}
+  constructor(private readonly models: TierModels, private readonly onCall?: (call: ModelCall) => void, private readonly localizedChat?: LocalizedChat) {}
 
   /** What each model has shown about its tokens and window: the budget of its next call is fitted to it. */
   private readonly calibration = new ModelCalibration();
+
+  get checksOrders(): boolean { return this.models.check !== undefined; }
+
+  async checkOrder(input: OrderCheckInput, signal: AbortSignal): Promise<OrderCheckAnswer> {
+    const { check } = this.models;
+    if (check === undefined) throw new Error("no check model");
+    return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
+  }
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;
@@ -109,20 +108,22 @@ export class LlmMind implements Mind {
       if (attempt === 2) return fittingSignPrefix(lines, width);
       if (fitted.lines.length <= 3 && fitted.refused.length === 0) return fitted.lines;
       throw new SendBack(signLineProblems(lines, width, fitted).join("; "));
-    }, []);
+    }, { badReplyFallback: [] });
   }
 
   /**
    * One call: the parts fitted to the tier's budget (cut to the model's window, estimated at its own characters per
-   * token), sent as one text that every repair round repeats; the first reply teaches the calibration.
+   * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
+   * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, badReplyFallback?: T): Promise<T> {
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T } = {}): Promise<T> {
+    const { line, badReplyFallback } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     const budget: PromptBudgetUse = { tokens, estimated: fitted.estimated, shrunk: fitted.shrunk, overBudget: fitted.overBudget };
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
-    return ask(model, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }) }), learn, badReplyFallback });
+    return ask(model, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }) }), learn, badReplyFallback, call: tierCall(tier, line) });
   }
 
   async chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
@@ -132,98 +133,84 @@ export class LlmMind implements Mind {
     // players chatting among themselves in French each got an answer), or when it speaks to everyone around (owner,
     // 2026-10-09: "anyone got bread?" is answered). Such a line is still read by the model, told it is not addressed,
     // and only its reading as spoken to everyone and asking them something lets it through.
-    const open = message.addressed || message.channel === "whisper" || talkingWithHer(input);
-    // Whom it names is kept with a line left alone, so a later line can be read as answering them; never the model's
-    // reading, which could name her and start a conversation she was not in.
-    const leftAlone = (): ChatDecision => {
-      const named = input.snapshot.players.map((player) => player.username)
-        .filter((name) => name.toLowerCase() !== message.username.toLowerCase() && namesWord(message.message, name));
-      return { ...(named.length > 0 && { to: named }), say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
-    };
+    const inTalk = input.conversation !== undefined;
+    // A member of her conversation is talking with her: the line is hers without her name (spec 2026-10-18).
+    const open = message.addressed || message.channel === "whisper" || talkingWithHer(input) || (inTalk && input.conversation?.others.some((name) => name.toLowerCase() === message.username.toLowerCase()) === true);
+    const leftAlone = (): ChatDecision => leftAloneDecision(input);
     // Only a line naming nobody, out of anyone else's conversation, may be to everyone; the others are left alone without
     // asking the model (bench 2026-10-09, each read as asking everyone whatever facts were given): it names someone else
     // ("teleport me Opus", "Ayla viens construire..." for Vex), the speaker's previous line spoke to others ("fix it
     // now" after a line to Opus), or others talked among themselves just before, none of it to her ("pareil, je vois
     // plus les skins" after two players' lines on it).
-    if (!open && (namesSomeoneElse(input) || conversationGoingOn(input) !== null || othersChatting(input).length > 0)) return leftAlone();
+    if (!open && (namesSomeoneElse(input) || conversationGoingOn(input) !== null || othersChatting(input).length > 0)) return { ...leftAlone(), asked: false };
     const canWait = input.canWait ?? true;
-    // Its first reading, when that left her out: a repaired reply keeps it (live 2026-10-04: "nice work today, thanks
-    // Vex", read as spoken to Vex, was sent back for answering it, and came back as spoken to the speaker, which let
-    // it through).
-    let firstReading: readonly string[] | null = null;
+    const parts = chatParts(input, canWait, this.localizedChat);
+    const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
+    let capSentBack = false;
+    const typeHold = new MessageTypeHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
-    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait), chatParts(input, canWait), signal, (json) => {
+    // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
+    // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
+    let claimed: boolean | undefined;
+    const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
+    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true), parts, signal, (json) => {
       const reply = chatReplySchema.parse(json);
-      const restated = reply.request.trim();
-      // Whoever says a line is not one it speaks to (live 2026-10-03: in a conversation with her, "no stop harvesting,
-      // this is important" was read as spoken to StarOr1, who said it, and ignored). Listed alone, nobody is left: no
-      // one in particular, so it may be for her.
-      const given = addressees(reply.spoken_to);
-      const listeners = given.filter((name) => name.toLowerCase() !== message.username.toLowerCase());
-      const to = given.length > 0 && listeners.length === 0 ? ["unclear"] : listeners;
-      // Not addressed and no conversation going on: hers only when read as spoken to everyone around and asking them
-      // something, and not when the
+      const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
+      // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
       // history shows it answering someone else (bench 2026-10-09: "yeah, restarting now" after Bob asked the speaker,
-      // read as spoken to everyone).
-      if (!open && (answering !== null || reply.asks.trim() === "" || !to.some((name) => name.toLowerCase() === "everyone"))) return leftAlone();
+      // read as spoken to everyone). It must ask them something (owner 2026-10-09), or else (owner 2026-10-19, conv5:
+      // "sups boys ?" was ignored by all five) it is hers only if she is the bot nearest the speaker, the one the brain
+      // lets answer a greeting.
+      if (!open) {
+        const toEveryone = to.some((name) => name.toLowerCase() === "everyone");
+        if (answering !== null || !toEveryone) return leftAlone();
+        if (reply.asks.trim() === "" && !claimEveryoneLine()) return leftAlone();
+      }
       // Only checks read from the reply's own fields (spec 2026-10-09-chat-handling, B, ADR-017): a reply that
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
       // what the player wrote.
       // The model's own reading, held to both ways: a line it says is for others only is never taken on or answered
-      // (live 2026-10-03: lines to "Opus" were taken as orders by both characters), and a line for her is never
+      // unless corrected (`ListenerHold`; live 2026-10-03: lines to "Opus" were taken as orders by both characters), and a line for her is never
       // dropped (she may still answer it with silence).
-      // Sent back once already: held to its first reading, the line is not hers and is left alone.
-      if (firstReading !== null && reply.route !== "ignore") return { to: firstReading, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
-      if (reply.route !== "ignore" && !speaksTo(to, input.persona.username)) {
-        firstReading ??= to;
-        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which is not you: "route" must be "ignore"`);
+      // A complaint read as someone else's stays one when the reply comes back as spoken to her.
+      const speaksToHer = speaksTo(to, input.persona.username);
+      if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
+      const notHers = listenerHold.check(reply.route, to, speaksToHer);
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
+      checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
+      const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
+      if (atCap !== null) {
+        capSentBack = true;
+        throw new SendBack(atCap);
       }
-      // Answering a line it reads as spoken to her by name ("everyone"/"unclear" do not count): held to the facts below.
-      const answersAsHers = reply.route !== "ignore" && to.some((name) => name.toLowerCase() === input.persona.username.toLowerCase());
-      // The message calls others by name and names her without calling her: a reply that speaks to her and answers it is
-      // the misreading the facts were given against (bench 2026-10-09, French). Taking an order on is not held to it:
-      // "Ayla, get wood and Vex mine stone" gives Vex an order with no comma after his name (bench: Vex 0/3 when held).
-      if (answersAsHers && reply.route !== "act" && reply.route !== "later" && called.length > 0) {
-        throw new SendBack(`"spoken_to" includes you, but the message calls ${called.join(", ")} by name and names you without calling you: it speaks to ${called.join(", ")}, about you; "route" is "ignore"`);
-      }
-      // The line answers someone else who just spoke to its speaker, and names nobody: a reply that speaks to her and
-      // answers it ignores the fact given in the prompt (bench 2026-10-09, "ok j'arrive").
-      if (answersAsHers && answering !== null) {
-        throw new SendBack(`"spoken_to" includes you, but this message names nobody and ${answering} spoke to ${message.username} just before it: it answers ${answering}, not you; "route" is "ignore"`);
-      }
-      // Only her own name, or a list that named nobody but the speaker, means her: "everyone"/"unclear" lines stay hers
-      // to let pass (the bench: held to them too, she answered every line to "Opus").
-      const named = to.some((name) => name.toLowerCase() === input.persona.username.toLowerCase()) || (given.length > 0 && listeners.length === 0);
-      if (reply.route === "ignore" && named) {
-        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which includes you: answer it ("talk", "say" may be ""), take it on, or stop; never "ignore"`);
-      }
-      if (reply.route === "later" && !canWait) throw new SendBack(`"later" is not a route now: you work for nobody else, so a request is "act"`);
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
       // though the rule says so). The model judges its own line, in the language it wrote it.
       if (reply.route === "act" && reply.starts_now === false) {
         throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`);
       }
-      if ((reply.route === "act" || reply.route === "later") && restated === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`);
       const acts = reply.route === "act" || reply.route === "later";
-      return {
-        ...(to.length > 0 && { to }),
-        say: reply.say,
-        route: reply.route,
-        request: acts ? withPlace(restated, reply.place, input) : restated,
-        ...(input.persona.preferences !== undefined && { work: reply.work.trim() }),
-        ...(acts && reply.place !== undefined && { place: reply.place }),
-        ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }),
-      };
-    });
+      // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
+      if (acts && !carriesTrade(input, reply)) {
+        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }) };
+        typeHold.check(reply.route, reply.type);
+      }
+      if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`);
+      return chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk);
+    }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
   }
 
-  /** Steps already sent back as a repeat of one that just succeeded, per objective. */
+  /** Send-back keys already used per objective: a repeat step's label, and "done after part" (work-send-backs.ts). */
   private readonly resends = new WeakMap<object, Set<string>>();
   private resent(input: WorkInput): Set<string> {
     let sent = input.sentBackSteps ?? this.resends.get(input.objective);
     if (sent === undefined) this.resends.set(input.objective, (sent = new Set()));
     return sent;
+  }
+  private finishDone(input: WorkInput, summary: string): WorkDecision {
+    const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
+    if (back !== null) throw new SendBack(back);
+    return { kind: "done", summary };
   }
 
   async next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision> {
@@ -232,13 +219,8 @@ export class LlmMind implements Mind {
     const refused = input.refused ?? new Map<string, number>();
     return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
-      // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
-      // oak logs are in protected areas", was lost with the rejected reply) is read as what it says.
-      const nested = z.object({ skill: z.enum(["give_up", "done"]), reason: z.string().optional(), summary: z.string().optional() }).safeParse(reply.step);
-      if (nested.success) {
-        const text = nested.data.reason ?? nested.data.summary ?? reply.thought;
-        return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
-      }
+      const ended = endOfWorkReply(reply.step, reply.thought);
+      if (ended !== null) return ended.kind === "done" ? this.finishDone(input, ended.summary) : ended;
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error)}`);
@@ -268,7 +250,7 @@ export class LlmMind implements Mind {
           const wanted = step.data.for;
           const player = input.snapshot.players.find((entry) => entry.username.toLowerCase() === wanted.toLowerCase());
           if (player !== undefined || wanted === "player") {
-            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, say so or ask where they are`);
+            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, ${input.objective.requester !== null ? "give it up saying where you looked: whoever asked hears it" : "say so"}`);
           }
           if (wanted === "air") throw new SendBack("air is everywhere: to find a clear site, use the coordinates the last failure gave");
           // A block the last explore already found known is fetched, not explored for again (live 2026-10-11 run 10: Kenji and
@@ -276,14 +258,8 @@ export class LlmMind implements Mind {
           const known = knownByEarlierExplore(input.steps, wanted);
           if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`);
         }
-        // A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
-        // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains, the inventory changed).
-        const label = describeStep(step.data);
-        const last = input.steps.at(-1);
-        if (last !== undefined && last.outcome === "done" && last.step === label && !this.resent(input).has(label)) {
-          this.resent(input).add(label);
-          throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`);
-        }
+        const back = repeatSendBack(describeStep(step.data), input.steps.at(-1), this.resent(input));
+        if (back !== null) throw new SendBack(back);
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
         if (earlier !== undefined) {
           // Rule 2 (owner, 2026-10-11): refused again and again with nothing changed, the objective is over.
@@ -296,7 +272,7 @@ export class LlmMind implements Mind {
         }
         return { kind: "step", step: step.data, thought: reply.thought };
       }
-      if (reply.done !== undefined) return { kind: "done", summary: reply.done };
+      if (reply.done !== undefined) return this.finishDone(input, reply.done);
       if (reply.give_up !== undefined) return { kind: "give_up", reason: reply.give_up };
       throw new Error(`answer with "step", "done" or "give_up"`);
     });
@@ -325,6 +301,30 @@ export class LlmMind implements Mind {
     const { news, tell } = narrateText(input);
     return this.ask("narrate", this.models.chat, narrateSystemPrompt(input.persona), narrateParts(input, news, tell), signal, (json) => narrateReplySchema.parse(json).say);
   }
+
+  async openConversation(input: OpeningInput, signal: AbortSignal): Promise<OpeningDecision> {
+    return this.ask("conversation", this.models.chat, openingSystemPrompt(input.persona, this.localizedChat, input.relations !== undefined), requestParts(describeOpening(input, this.localizedChat)), signal, (json) => {
+      const reply = openingReplySchema.parse(json);
+      // A line is heard as spoken to someone only when it names them (ADR-017): a nameless opening reaches nobody.
+      if (reply.open && reply.say.trim() !== "") {
+        const to = addressees(reply.to);
+        const everyone = to.some((name) => name.toLowerCase() === "everyone");
+        const listeners = everyone ? input.near.map((player) => player.username) : to;
+        if (!listeners.some((name) => namesWord(reply.say, name))) {
+          throw new SendBack(`your line names none of those it is for (${listeners.join(", ")}): they hear it as spoken to them only when it names them, so name the ones you speak to in the line`);
+        }
+      }
+      return { open: reply.open, to: addressees(reply.to), topic: reply.topic.trim(), length: reply.length, say: reply.say.trim(), ...(input.relations !== undefined && parseAsks(reply.asks_of, reply.asks_what)) };
+    });
+  }
+
+  async sumUpConversation(input: GistInput, signal: AbortSignal): Promise<Gist> {
+    const withPartners = input.relations !== undefined;
+    return this.ask("conversation", this.models.chat, gistSystemPrompt(input.persona, withPartners), requestParts(describeGist(input)), signal, (json) => {
+      const reply = gistReplySchema.parse(json);
+      return { gist: reply.gist.trim(), partners: withPartners ? parseGistPartners(reply.partners) : [] };
+    });
+  }
 }
 
 /**
@@ -334,32 +334,48 @@ export class LlmMind implements Mind {
 const REPAIR_ROUNDS = 2;
 const SEND_BACK_ROUNDS = 4;
 
-/** A content check refusing a well-formed reply: it goes back with the reason, outside the format budget. */
-class SendBack extends Error {}
-/** `onFirstReply` hears the counts of the first reply only (a repair round's count is not a sample), whether `report` is set or not. */
+/**
+ * The reply to a line left alone: whom it names is kept with it, so a later line can be read as answering them; never
+ * the model's reading, which could name her and start a conversation she was not in.
+ */
+function leftAloneDecision(input: ChatInput): ChatDecision {
+  const { message } = input;
+  const named = input.snapshot.players.map((player) => player.username)
+    .filter((name) => name.toLowerCase() !== message.username.toLowerCase() && namesWord(message.message, name));
+  return { ...(named.length > 0 && { to: named }), say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
+}
+
+/** A request already written as one text: a single part that is never shrunk. */
+function requestParts(text: string): PromptPart[] {
+  return [{ key: "request", maxLevel: 0, render: () => text }];
+}
+
+/** `learn` hears the counts of the first reply only (a repair round's count is not a sample), whether `report` is set or not. */
 async function ask<T>(
   model: ChatModel, system: string, request: string, signal: AbortSignal, read: (json: unknown, attempt: number) => T,
-  options: { report?: (call: Omit<ModelCall, "tier" | "budget">) => void; learn?: (promptTokens: number | null, contextTokens: number | null) => void; badReplyFallback?: T },
+  options: { report?: (call: Omit<ModelCall, "tier" | "budget">) => void; learn?: (promptTokens: number | null, contextTokens: number | null) => void; badReplyFallback?: T; call: CompleteOptions },
 ): Promise<T> {
   const turns: ChatTurn[] = [{ role: "system", content: system }, { role: "user", content: request }];
   const replies: string[] = [];
   const started = monotonicNow();
   let promptTokens: number | null = null;
   let contextTokens: number | null = null;
+  let waitMs: number | undefined;
   let replyTokens = 0;
   let replyTokensKnown = true;
-  const done = (outcome: { result: unknown } | { error: string }) => options.report?.({ model: model.name, ms: elapsedSince(started), turns: [...turns], replies, promptTokens, contextTokens, replyTokens: replyTokensKnown ? replyTokens : null, ...outcome });
+  const done = (outcome: { result: unknown } | { error: string }) => options.report?.({ model: model.name, ms: elapsedSince(started), turns: [...turns], replies, promptTokens, contextTokens, ...(waitMs === undefined ? {} : { waitMs }), replyTokens: replyTokensKnown ? replyTokens : null, ...outcome });
   let problem = "";
   let formatFailures = 0;
   let sendBacks = 0;
   for (;;) {
     let text: string;
     try {
-      const reply = await model.complete(turns, signal);
+      const reply = await model.complete(turns, signal, options.call);
       if (typeof reply.replyTokens === "number") replyTokens += reply.replyTokens;
       else replyTokensKnown = false;
       if (replies.length === 0) options.learn?.(reply.promptTokens, reply.contextTokens ?? null);
       text = reply.text;
+      if (reply.waitMs !== undefined) waitMs = (waitMs ?? 0) + reply.waitMs;
       if (reply.promptTokens !== null) promptTokens = Math.max(promptTokens ?? 0, reply.promptTokens);
       contextTokens = reply.contextTokens ?? contextTokens;
     } catch (error) {
@@ -389,29 +405,7 @@ async function ask<T>(
   }
 }
 
-function describeAuthority(persona: Persona): string {
-  return persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
-}
-
-/**
- * What the character prefers and avoids (ADR-015), as a feeling the models weigh, never a rule: "You love farming and
- * like building; you dislike fighting monsters and hate mining. ..." Empty without preferences.
- */
-/** "you love farming, like building, dislike fighting monsters, hate mining": the short form the chat tier's rules use. */
-function feelings(persona: Persona): string {
-  const preferences = persona.preferences;
-  if (preferences === undefined) return "";
-  return `you love ${describeActivity(preferences.loves)}, like ${describeActivity(preferences.likes)}, dislike ${describeActivity(preferences.dislikes)}, hate ${describeActivity(preferences.hates)}`;
-}
-
-export function describePreferences(persona: Persona): string {
-  const preferences = persona.preferences;
-  if (preferences === undefined) return "";
-  const [loves, likes, dislikes, hates] = [preferences.loves, preferences.likes, preferences.dislikes, preferences.hates].map(describeActivity);
-  // "In your own words": told to be "grumbling", Vex said "grumbling but I dig" (live 2026-10-04).
-  return `You love ${loves} and like ${likes}; you dislike ${dislikes} and hate ${hates}. Your feelings show whenever work comes up:
-glad about what you love, reluctant about what you dislike or hate, even when you do it anyway, said in your own words.`;
-}
+const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
 
 /**
  * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
@@ -421,8 +415,10 @@ export function personaPrompt(persona: Persona): string {
   const traits = persona.traits.length > 0 ? `\nTraits: ${persona.traits.join(", ")}.` : "";
   const feelings = describePreferences(persona);
   const preferences = feelings === "" ? "" : `\n${feelings}`;
-  const style = persona.style === undefined ? "" : `\nYou build in the ${styleOrDefault(persona.style).id} style: ${styleOrDefault(persona.style).description}`;
+  const liking = persona.style === undefined ? undefined : styleOrDefault(persona.style);
+  const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
+  const trust = describeTrust(persona);
   return `You are ${persona.displayName}, a character living in a Minecraft world, playing as ${persona.username}.
 ${persona.description}${traits}${preferences}
 How you talk: ${persona.voice}
@@ -431,7 +427,7 @@ ${goal}
 Your own goal always gives way: a player's request comes before it, so you set it aside at once and pick it up
 again afterwards. Whose requests come first, most important first: ${describeAuthority(persona)}. While you work
 for someone, a request from someone above them comes first too; a request from anyone else waits until that work
-is done, or you decline, in character. Chatting never stops your work.
+is done, or you decline, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
 You decide how to do things. When a request is unclear, impossible, or you do not know how, say so or ask; never
 pretend.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools. Chat lines are short: one or two
@@ -443,14 +439,27 @@ export const OBJECTIVE_FACT = "An objective says what you want to achieve and wh
 export const capabilities = (persona: Persona): string => `What you can do: ${personaSkills(persona).map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
+ * How far a heard line came from, when the server said so; past the talk range it says so too (owner 2026-10-18:
+ * a fact, so she can weigh that a plain answer will not reach the speaker; live, she rarely shouted without it).
+ */
+function heardFrom(distance: number | undefined, farAway: boolean, localizedChat: LocalizedChat | undefined): string {
+  if (distance === undefined) return farAway ? ` from far away${localizedChat === undefined ? "" : " (beyond your talk range)"}` : "";
+  const beyond = localizedChat !== undefined && distance > localizedChat.range ? " (beyond your talk range)" : "";
+  return ` from ${Math.round(distance)} blocks away${beyond}`;
+}
+
+/**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
  */
-export function chatSystemPrompt(persona: Persona, canWait = true): string {
+export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false): string {
+  // Shouting is only for calling someone over, never offered inside a conversation (spec 2026-10-18).
+  const shouts = localizedChat !== undefined && !inConversation;
+  const shoutField = (shouts ? ` "shout": false,` : "") + (inConversation ? ` "close": false,` : "");
   return `${personaPrompt(persona)}
 
 ${capabilities(persona)}
-For each message you hear, reply with only a JSON object ${persona.preferences === undefined ? `{"spoken_to": [...], "asks": "...", "language": "...", "say": "...", "starts_now": true, "route": "...", "place": "...", "request": "..."}` : `{"spoken_to": [...], "asks": "...", "language": "...", "work": "...", "say": "...", "starts_now": true, "route": "...", "place": "...", "request": "..."}`}.
+For each message you hear, reply with only a JSON object ${persona.preferences === undefined ? `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}` : `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "work": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}`}.
 - "spoken_to": first, who the message speaks to (its listeners, never the player who says it), read from the whole message and
   the recent chat: the names it addresses, wherever they are ("${persona.username}, ...", "... thanks ${persona.username}",
   "@Name"), several when its sentences speak to several; ["everyone"] when it speaks to all around ("anyone", "someone",
@@ -468,6 +477,7 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   talked to another character, is most likely for that one: ignore it unless it is plainly for everyone.
 - "asks": what the message asks of its listeners, in a few words (a question, a request, an order); "" when it asks
   nothing (a remark, news, agreeing, thanks).
+${messageTypeInstructions(persona.username)}
 - "language": the language the new message's own words are written in (e.g. "French", "English"); the recent chat
   and your own lines may be in another one (live 2026-10-07: an English line after French chat was named French).
 - "route":
@@ -476,7 +486,10 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   "talk" = just answer: greetings, questions, chit-chat, refusals, asking what they mean.
   "stop" = they want you to stop what you are doing, and only that (stop, halt, wait, enough). Any other request, even a
   short one (release that area, put it back, undo), is "act", never "stop".
-  "act" = you take on what they ask now, setting your current work aside (you resume it afterwards), so your reply
+  A complaint, a remark or news is never a request, even when you could guess something to do about it: answer it
+  ("talk": say sorry, explain, or ask what they want done), or "stop" when it objects to what you are doing now;
+  never make up a task from it.
+  "act" = you take on what they ask now (its "type" is "request"), setting your current work aside (you resume it afterwards), so your reply
   says you start now, never that you finish something first. Walking to someone, following, fetching and building are
   things you can do: "come here", "follow me", "get me 5 logs" are "act" even though your line answers them
   ("On my way!"); "talk" would start nothing.${canWait ? `
@@ -487,7 +500,9 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   something safe) is "act" when you agree to it: a promise in words only is forgotten.
 - "starts_now": after "say": true when your line says you start right now, false when it says you finish something
   first, wait or do it after something else. With "act" it is true (a false one is sent back).
-- "place": where the request happens (act and later; otherwise "none"): "speaker" = where the speaker stands now
+${inConversation ? `- "close": optional, after "say": true when your line is your goodbye and ends the conversation for you; "This conversation" says when to. Otherwise false.
+` : ""}${!shouts ? "" : `- "shout": optional, after "say": true sends your line as a shout. Talk carries about ${localizedChat?.range} blocks: nobody farther away hears it, and you are not told when nobody did. A shout reaches everyone and costs a little hunger${localizedChat?.foodCost === undefined ? "" : ` (${localizedChat.foodCost})`}. A whisper is private and carries any distance.
+`}- "place": where the request happens (act and later; otherwise "none"): "speaker" = where the speaker stands now
   ("here", "come", "to me", around them), "you" = where you stand (their words for your own position, in any
   language: "where you are", "where you stand", "around you"; the speaker's "you" is you: "build yourself a house where you are" and "protect the area around you" are "you", never "speaker"; "come here", "build me a house here", "around me" are "speaker"), "named" = a place or coordinates the message gives, "none" = nowhere in particular. Never write
   coordinates for "speaker" or "you" in "request": they are added for you. When "Players online" has the speaker far
@@ -496,7 +511,8 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   not your own plan), in one standalone sentence keeping every username, Minecraft id, number and named place the
   player gave, word for word (e.g. "give Steve 5 oak_log", "level the zone between the gold_block markers"); it also keeps
   whom the work is for, word for word when the speaker says it ("for yourself", "your own house", "for <name>"):
-  dropping it changes who gets the result; otherwise "".
+  dropping it changes who gets the result; otherwise "". With "stop",
+  only what the message asks besides stopping, word for word, "" when it asks only to stop.
 - "say": your chat line; "" to stay silent. Write it in "language", the message's language (a message in French
   gets a French line), whatever language you think in. Fit it to the route, in your own words, never claiming work is done.
   With "act" you start right away: never say you will finish something first or need a moment.${canWait ? ` Only "later" waits,
@@ -509,8 +525,10 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   "none" (chat, or an errand like giving or following); mining is anything dug with a pickaxe (stone, ores). Your
   "say" shows how you feel about that work (${feelings(persona)}), in your own words: glad about what you love,
   reluctant about what you dislike or hate; and how you take it (gladly,
-  grudgingly, bargaining, or declining) is yours, in character, as your stance and whose requests come first allow.
-`}Understand casual phrasing, typos, slang and other languages.`;
+  grudgingly, bargaining, or declining) is yours, in character, as your stance and whose requests come first allow, and how you feel about who asks.
+`}${tradeOn ? `${tradeInstructions()}
+${askFieldsInstructions()}
+` : ""}Understand casual phrasing, typos, slang and other languages.`;
 }
 
 export function narrateSystemPrompt(persona: Persona): string {
@@ -524,7 +542,8 @@ export function signLinesSystemPrompt(persona: Persona): string {
 }
 
 function skillList(persona: Persona, improveHouse = true, hasHome = false): string {
-  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+  const { family } = styleOrDefault(persona.style);
+  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, family, TEMPLATES, stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */
@@ -569,237 +588,36 @@ first, else the second), using the things that could use doing. Things marked (c
 ${capabilities(persona)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
 - Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
-serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".`;
-}
-
-/**
- * Where the last explore for `block` said `get_items` goes to one ("20 blocks east, around 30 4"), or null: none explored
- * for it, its result named no such place, or a `get_items` of it failed since (exploring is fair). From the step records only.
- */
-function knownByEarlierExplore(steps: readonly StepRecord[], block: string): string | null {
-  for (const record of steps.toReversed()) {
-    if (record.step.startsWith("get ") && record.outcome === "failed" && record.step.split(/[^a-z0-9_]+/u).includes(block)) return null;
-    if (!record.step.startsWith("explore ") || !record.step.endsWith(` for ${block}`)) continue;
-    // Done or failed: a walk that stopped still names the block it knows (`skills/explore.ts` adds that before it decides the outcome).
-    return fetchablePlace(record.detail, block);
-  }
-  return null;
-}
-
-/** Lines back a conversation with her still counts as going on... */
-const EXCHANGE_LINES = 6;
-/** ... and how long since its last line (a pause this long ends it). */
-const EXCHANGE_MS = 3 * 60_000;
-
-/**
- * The speaker's latest exchange with her within the last {@link EXCHANGE_LINES} lines: a line of theirs spoken to her (as
- * she read it) or one of hers answering them; undefined when there is none.
- */
-function lastExchange(input: Pick<ChatInput, "message" | "persona" | "history">): ChatLine | undefined {
-  const [speaker, self] = [input.message.username.toLowerCase(), input.persona.username.toLowerCase()];
-  return input.history.slice(-EXCHANGE_LINES).findLast((line) => {
-    const by = line.speaker.toLowerCase();
-    const to = (line.to ?? []).map((name) => name.toLowerCase());
-    return (by === speaker && to.includes(self)) || (by === self && to.includes(speaker));
-  });
-}
-
-/**
- * Whether a conversation between the speaker and her is going on: within the last {@link EXCHANGE_LINES} lines and
- * {@link EXCHANGE_MS}, the speaker spoke to her (as she read it) or she answered the speaker. Only an addressed line
- * starts one, so her own answers cannot start one by themselves.
- */
-export function talkingWithHer(input: Pick<ChatInput, "message" | "persona" | "history">, now = Date.now()): boolean {
-  const last = lastExchange(input);
-  return last !== undefined && (last.at === undefined || now - last.at <= EXCHANGE_MS);
-}
-
-/**
- * Who else spoke to the speaker since the speaker's last exchange with her, within the last {@link EXCHANGE_LINES}
- * lines (the latest one); null when nobody did.
- */
-function answeringSomeoneElse(input: Pick<ChatInput, "message" | "persona" | "history">): string | null {
-  const [speaker, self] = [input.message.username.toLowerCase(), input.persona.username.toLowerCase()];
-  for (const line of input.history.slice(-EXCHANGE_LINES).reverse()) {
-    const by = line.speaker.toLowerCase();
-    const to = (line.to ?? []).map((name) => name.toLowerCase());
-    if ((by === speaker && to.includes(self)) || (by === self && to.includes(speaker))) return null;
-    if (by !== speaker && by !== self && to.includes(speaker)) return line.speaker;
-  }
-  return null;
-}
-
-/** Who spoke to the speaker just before a message that is not addressed to her (see {@link answeringSomeoneElse}); null otherwise. */
-function answeredElsewhere(input: ChatInput): string | null {
-  return input.message.addressed ? null : answeringSomeoneElse(input);
-}
-
-/** Whether `text` holds `name` as a word, as the runtime finds her own name (letters, digits, underscores). */
-function namesWord(text: string, name: string): boolean {
-  return text.toLowerCase().split(/[^a-z0-9_]+/u).includes(name.toLowerCase());
-}
-
-/** A character of a name, as the runtime's word test counts it (any language's letters, digits, underscores). */
-function isNameChar(char: string | undefined): boolean {
-  return char !== undefined && /[\p{L}\p{N}_]/u.test(char);
-}
-
-/** Whether `text` has `name`, as a whole word, at `at`. */
-function nameAt(text: string, at: number, name: string): boolean {
-  return name.length > 0 && text.slice(at, at + name.length).toLowerCase() === name.toLowerCase() && !isNameChar(text[at + name.length]) && !isNameChar(text[at - 1]);
-}
-
-/**
- * The known names a message calls, as spelled in `names`, once each, in the order they appear (ADR-017 point 7): a name
- * as a whole word followed by optional spaces and `,` or `:`, wherever it stands, or written `@name`. Names and
- * punctuation only, never words: "Opus, Vex is going through the ocean" calls Opus and merely names Vex, and "Ayla, get
- * wood and Vex, mine stone" calls both. A name before a comma that is not a call ("nice work, thanks Vex, see you") is
- * read as one; a call without the comma ("... and Vex mine stone") is missed.
- */
-export function calledNames(text: string, names: readonly string[]): string[] {
-  const called: string[] = [];
-  for (let at = 0; at < text.length; at += 1) {
-    const name = names.find((candidate) => nameAt(text, at, candidate));
-    if (name === undefined || called.includes(name)) continue;
-    if (text[at - 1] === "@" || [",", ":"].includes(text.slice(at + name.length).trimStart()[0] ?? "")) called.push(name);
-  }
-  return called;
-}
-
-/**
- * The known names the message calls when it calls others and not her yet names her inside a sentence (or is addressed to
- * her by the runtime); empty otherwise. The one condition for the fact in the prompt and for the reply check.
- */
-function calledOthers(input: ChatInput): string[] {
-  const { message, persona } = input;
-  const called = calledNames(message.message, knownNamesOf(input));
-  const herself = called.some((name) => name.toLowerCase() === persona.username.toLowerCase());
-  return herself || !(message.addressed || namesWord(message.message, persona.username)) ? [] : called;
-}
-
-/** The names the chat tier knows: hers, players online, speakers and `to` names in the history, and the configured ones. */
-function knownNamesOf(input: ChatInput): string[] {
-  const unnamed = ["everyone", "unclear", "you"];
-  const all = [input.persona.username, ...input.snapshot.players.map((player) => player.username), ...input.history.flatMap((line) => [line.speaker, ...(line.to ?? [])]), ...(input.knownNames ?? [])];
-  const known: string[] = [];
-  for (const name of all) {
-    if (name.length > 0 && !unnamed.includes(name.toLowerCase()) && !known.some((other) => other.toLowerCase() === name.toLowerCase())) known.push(name);
-  }
-  return known;
-}
-
-/** Lines back a follow-up is looked for: the speaker's line just before, not one from long ago. */
-const FOLLOW_UP_LINES = 3;
-
-/**
- * Whom the speaker's previous line spoke to, when the new message names nobody (not her either), that line is among the
- * last {@link FOLLOW_UP_LINES}, she has not spoken since, and she read it as spoken to others (not everyone, not
- * unclear, not her); null otherwise. Her own earlier reading, kept on the history line.
- */
-function conversationGoingOn(input: ChatInput): readonly string[] | null {
-  const { message, persona } = input;
-  const names = [persona.username, ...input.snapshot.players.map((player) => player.username)];
-  if (message.addressed || names.some((name) => namesWord(message.message, name))) return null;
-  const recent = input.history.slice(-FOLLOW_UP_LINES);
-  const index = recent.map((line) => line.speaker.toLowerCase()).lastIndexOf(message.username.toLowerCase());
-  if (index === -1) return null;
-  if (recent.slice(index + 1).some((line) => line.speaker.toLowerCase() === persona.username.toLowerCase())) return null;
-  const to = recent[index]?.to ?? [];
-  const self = persona.username.toLowerCase();
-  if (to.length === 0 || to.some((name) => ["everyone", "unclear", self].includes(name.toLowerCase()))) return null;
-  return to;
-}
-
-/**
- * What the chat history shows about the new message, as facts for the prompt (spec 2026-10-09-chat-handling, B; ADR-017):
- * a conversation with the speaker going on, the speaker's previous line spoken to someone else, someone else having
- * just spoken to the speaker. Empty when the history shows none. Read from the history's own fields, never from the
- * words of the message beyond whether it names a player.
- */
-export function describeConversation(input: ChatInput, now = Date.now()): string {
-  const { message } = input;
-  const facts: string[] = [];
-  const last = lastExchange(input);
-  // Someone else speaking to the speaker after the exchange with her ended it: the two facts would contradict.
-  const answering = answeredElsewhere(input);
-  if (last !== undefined && answering === null && talkingWithHer(input, now)) {
-    facts.push(`You are talking with ${message.username}${last.at === undefined ? "" : ` (your last exchange was ${Math.max(0, Math.round((now - last.at) / 1_000))} s ago)`}.`);
-  }
-  // The speaker's latest line naming a character, seen by every agent: a fact, whose reading is the model's.
-  if (input.talkedTo !== undefined && input.talkedTo.name.toLowerCase() !== input.persona.username.toLowerCase()) {
-    facts.push(`${message.username} was talking to ${input.talkedTo.name} ${input.talkedTo.secondsAgo} s ago; this line names nobody.`);
-  }
-  const ongoing = conversationGoingOn(input);
-  if (ongoing !== null) facts.push(`${message.username}'s line just before this one spoke to ${ongoing.join(", ")}, not to you, and this message names nobody.`);
-  if (answering !== null) facts.push(`${answering} spoke to ${message.username} just before this message, which names nobody.`);
-  const called = calledOthers(input);
-  if (called.length > 0) facts.push(`This message calls ${called.join(", ")} by name (a name followed by a comma or colon); it names you without calling you.`);
-  if (!message.addressed && message.channel !== "whisper" && !talkingWithHer(input, now)) {
-    facts.push(`This message does not name you, and you are not talking with ${message.username}: it is for you only if it asks or calls everyone around (a question or request to all); a remark, or a reply in a chat among others, is not.`);
-  }
-  return facts.length === 0 ? "" : `About this message:\n${facts.map((fact) => `- ${fact}`).join("\n")}`;
-}
-
-/** Whether the message names, as a word, a known name other than hers and its speaker's (see {@link knownNamesOf}). */
-function namesSomeoneElse(input: ChatInput): boolean {
-  const [speaker, self] = [input.message.username.toLowerCase(), input.persona.username.toLowerCase()];
-  return knownNamesOf(input).some((name) => ![speaker, self].includes(name.toLowerCase()) && namesWord(input.message.message, name));
-}
-
-/**
- * The other players (not her, not the speaker) who spoke in the last {@link EXCHANGE_LINES} lines and {@link EXCHANGE_MS},
- * when none of those lines spoke to her or was hers; empty otherwise. From the history's speakers and readings only
- * (ADR-017).
- */
-function othersChatting(input: Pick<ChatInput, "message" | "persona" | "history">, now = Date.now()): string[] {
-  const [speaker, self] = [input.message.username.toLowerCase(), input.persona.username.toLowerCase()];
-  const recent = input.history.slice(-EXCHANGE_LINES).filter((line) => line.at === undefined || now - line.at <= EXCHANGE_MS);
-  if (recent.some((line) => line.speaker.toLowerCase() === self || (line.to ?? []).some((name) => name.toLowerCase() === self))) return [];
-  const others: string[] = [];
-  for (const line of recent) {
-    if (line.speaker.toLowerCase() !== speaker && !others.some((name) => name.toLowerCase() === line.speaker.toLowerCase())) others.push(line.speaker);
-  }
-  return others;
-}
-
-/**
- * A request with where it happens written by the code, not the model: where the speaker stands (or that she cannot see
- * them), or where she stands. Any other place is the request's own words.
- */
-function withPlace(request: string, place: Place | undefined, input: ChatInput): string {
-  const { x, y, z } = input.snapshot.position;
-  if (place === "you") return `${request} (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand)`;
-  if (place !== "speaker") return request;
-  const speaker = input.snapshot.players.find((player) => player.username.toLowerCase() === input.message.username.toLowerCase());
-  const at = speaker?.position;
-  if (at === undefined || at === null) return `${request} (where ${input.message.username} is; you cannot see them from here)`;
-  return `${request} (at ${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}, where ${input.message.username} stands)`;
-}
-
-/** The names the chat prompt never drops from the players list: the speaker, those the history shows, those the message names. */
-function namesToKeep(input: ChatInput): string[] {
-  const inHistory = input.history.flatMap((line) => [line.speaker, ...(line.to ?? [])]);
-  return [input.message.username, ...inHistory, ...knownNamesOf(input).filter((name) => namesWord(input.message.message, name))];
+serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".${available.includes("trading") ? "\nFor trading, \"for\" is just trading items with someone: say in the objective what you need and who has it (\"Ask <who> to trade me <count> <item> for some of my <item>\", or, when someone said they need something you carry, \"Offer <who> my <item>\"): trading is going to someone and swapping things you carry for something you need." : ""}`;
 }
 
 /**
  * The chat tier's user message as parts: the situation, what she is doing, the chat so far, what the history shows about
- * the message, and the message itself (never shrunk).
+ * the message, the conversation, relations and request blocks, the notes on the speaker, and the message itself (never
+ * shrunk).
  */
-export function chatParts(input: ChatInput, canWait: boolean): PromptPart[] {
+export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: LocalizedChat): PromptPart[] {
   const { message } = input;
   const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
+  const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, render: () => text });
   return [
-    ...situationParts(input.snapshot, input.activity, input.places, input.areas, namesToKeep(input), input.combatStance),
+    ...situationParts(input.snapshot, input.activity, input.places, input.areas, input.claims ?? [], namesToKeep(input), input.combatStance),
     // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at
     // once. The reply is written from what she knows: that it stops now.
-    { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once, so you start right away and never finish it first." },
+    { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once: you start right away, gladly or not, and never finish it first." },
     historyPart(input.history),
     // What the history shows about this message, as facts the model weighs when it reads who the line is for (spec
     // 2026-10-09-chat-handling, B): they were corrections sent back after the reply.
     { key: "conversation", maxLevel: 0, render: () => describeConversation(input) },
+    fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
+    fixed("relations", input.relations === undefined ? "" : input.relations.block),
+    fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
+    // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
+    fixed("feelings", input.persona.preferences === undefined ? "" : `How you feel about work: ${feelings(input.persona)}. Your line may show it about the work asked, even when you take it on.`),
+    fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
+    fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
     // 2026-10-07).
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
+    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
   ];
 }

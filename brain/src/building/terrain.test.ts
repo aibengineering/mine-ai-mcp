@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockArea } from "../runtime-client.ts";
-import { LEVEL_LIMITS, levelBox, levelPlan, type Zone } from "./terrain.ts";
+import { LEVEL_LIMITS, budgetPart, levelBox, levelPlan, partPlanFor, type LevelPlan, type TerrainCell, type Zone } from "./terrain.ts";
 
 const KINDS: BlockArea["kinds"] = {
   air: { tool: null, solid: false, harvest: null },
@@ -194,4 +194,54 @@ test("a layer over a pond fills outward from the shore, with no column under wat
   const plan = levelPlan(FIVE, 64, area(FIVE, 64, cells), "dirt", { below: 1 });
   assert.equal(plan.support, 0);
   assert.equal(plan.phases.fillAfter.flat()[0]!.x, 3);
+});
+
+/** A plan with `count(x, z)` blocks to dig in each column of `zone`: all `budgetPart` and `partPlanFor` read of a plan. */
+function planWith(zone: Zone, count: (x: number, z: number) => number): LevelPlan {
+  const cells: TerrainCell[] = [];
+  for (let x = zone.minX; x <= zone.maxX; x += 1) for (let z = zone.minZ; z <= zone.maxZ; z += 1) {
+    for (let y = 0; y < count(x, z); y += 1) cells.push({ x, y: 64 + y, z, block: "air" });
+  }
+  return { batches: [cells], phases: { fillFirst: [], dig: [cells], fillAfter: [] }, filled: 0, dug: cells.length, pit: 0, support: 0, floating: false, tools: [] };
+}
+
+const SQUARE = { minX: 0, maxX: 3, minZ: 0, maxZ: 3 };
+
+test("budgetPart takes whole rows of z from the first that moves a block while they fit the budget", () => {
+  // Rows z0..z3 move 0, 100, 100, 100.
+  const plan = planWith(SQUARE, (_x, z) => (z === 0 ? 0 : 25));
+  assert.deepEqual(budgetPart(SQUARE, plan, 256), { minX: 0, maxX: 3, minZ: 1, maxZ: 2 });
+  assert.deepEqual(budgetPart(SQUARE, plan, 200), { minX: 0, maxX: 3, minZ: 1, maxZ: 2 });
+  assert.deepEqual(budgetPart(SQUARE, plan, 199), { minX: 0, maxX: 3, minZ: 1, maxZ: 1 });
+});
+
+test("budgetPart gives no part for a plan that fits, and one as soon as it moves one block more", () => {
+  assert.equal(budgetPart(SQUARE, planWith(SQUARE, () => 16), 256), null);
+  assert.deepEqual(budgetPart(SQUARE, planWith(SQUARE, (x, z) => (x === 3 && z === 3 ? 17 : 16)), 256), { minX: 0, maxX: 3, minZ: 0, maxZ: 2 });
+});
+
+test("budgetPart cuts a first row over the budget to a run of its columns from the first that moves, at least one", () => {
+  const strip = { minX: 0, maxX: 4, minZ: 0, maxZ: 1 };
+  // Column x 0 moves nothing; x 1..4 move 75 each in row z0: 300.
+  const plan = planWith(strip, (x, z) => (z === 0 && x > 0 ? 75 : 0));
+  assert.deepEqual(budgetPart(strip, plan, 256), { minX: 1, maxX: 3, minZ: 0, maxZ: 0 });
+  assert.deepEqual(budgetPart(strip, plan, 50), { minX: 1, maxX: 1, minZ: 0, maxZ: 0 });
+  // A first row of exactly the budget is taken whole, with its empty column.
+  const level = planWith(strip, (x) => (x > 0 ? 64 : 0));
+  assert.deepEqual(budgetPart(strip, level, 256), { minX: 0, maxX: 4, minZ: 0, maxZ: 0 });
+});
+
+test("partPlanFor shrinks a part whose own plan moves more than the budget until it fits", () => {
+  // Planned alone, a part of two rows needs 10 blocks more at its edge row (a support column).
+  const planOf = (part: Zone) => planWith(part, (x, z) => 25 + (part.maxZ === 1 && x === 0 && z === 1 ? 10 : 0));
+  const chosen = partPlanFor(SQUARE, planWith(SQUARE, () => 25), 200, planOf);
+  assert.deepEqual(chosen?.part, { minX: 0, maxX: 3, minZ: 0, maxZ: 0 });
+  assert.equal(chosen?.plan.dug, 100);
+  assert.equal(partPlanFor(SQUARE, planWith(SQUARE, () => 12), 200, planOf), null, "a plan that fits has no part");
+});
+
+test("partPlanFor stops at one cell whose plan still passes the budget", () => {
+  const chosen = partPlanFor(SQUARE, planWith(SQUARE, () => 25), 200, (part) => planWith(part, () => 300));
+  assert.deepEqual(chosen?.part, { minX: 0, maxX: 0, minZ: 0, maxZ: 0 });
+  assert.equal(chosen?.plan.dug, 300);
 });

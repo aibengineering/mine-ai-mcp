@@ -38,6 +38,7 @@ export { SupportedPositionController } from "./execution/supported-position-cont
 export { setSneaking, writeShiftKey } from "./mineflayer/sneak.js";
 export { observeNavigationDigs, reportNavigationDig, type NavigationDig } from "./mineflayer/dig-observer.js";
 export { enterPortal, portalApproachGoal, type PortalBlock } from "./processes/portal-entry.js";
+export { floodRoom, obstructs, type RoomFill } from "./processes/building/build-enclosure.js";
 export { createNavigationRuntime, createMovements } from "./runtime.js";
 export { RouteOutcomes } from "./route-outcomes.js";
 export type { NavigationRuntime } from "./runtime.js";
@@ -64,6 +65,7 @@ export type { FallRule } from "../world/fall-damage.js";
 
 // Goals: what a route is asked to satisfy.
 export type { Goal } from "./goals/goal.js";
+export type { EntityStance } from "./goals/index.js";
 export {
   ASCENT_TICKS_PER_BLOCK,
   DESCENT_TICKS_PER_BLOCK,
@@ -79,8 +81,13 @@ export {
   nearXzGoal,
   occupyGoal,
   safeFromEntitiesGoal,
+  inEntityStance,
+  stanceBesideEntityGoal,
 } from "./goals/index.js";
-export { packKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
+// Not through goals/index.ts: its protected-regions import would make goals/index a stop on the way to movement-policy,
+// whose dark-step-price reads HORIZONTAL_TICKS_PER_BLOCK while goals/index is still loading.
+export { outsideRegionsGoal } from "./goals/outside-regions.js";
+export { packKey, unpackKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
 
 // Movement policy: what a route may do, and what it costs.
 export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/movement-policy.js";

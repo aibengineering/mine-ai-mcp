@@ -59,7 +59,11 @@ export type CombatDecision =
 export type CombatOutcome =
   | CombatResult<"died">
   | CombatResult<"target_lost">
+  /** The caller's own goal (`engage` option `satisfied`) held: the engagement stopped at its next decision with the target alive. */
+  | CombatResult<"goal_met">
   | CombatResult<"cancelled">
+  /** The caller's call-off signal (`engage` option `callOff`) ended the engagement; the caller's own `signal` alone stays `cancelled`. */
+  | CombatResult<"called_off">
   | CombatResult<"bot_died">
   | (CombatResult<"capability_blocked"> & {
       readonly reason: "building_materials" | "ranged_weapon" | "recovery" | "policy";
@@ -92,6 +96,13 @@ export interface CombatResult<Kind extends string> {
   readonly explosions: number;
 }
 
+/** What a caller may add to `CombatController.engage`: its own goal, its own call-off and its pursuit's lifetime. */
+export interface EngageOptions {
+  readonly satisfied?: () => boolean;
+  readonly callOff?: AbortSignal;
+  readonly pursuit?: CombatPursuitControl;
+}
+
 export type CombatEngagement = { readonly kind: "mob" | "end"; readonly targetId: number };
 
 /** A caller's pursuit lifetime can stop quarry work without cancelling its physical owner. */
@@ -118,13 +129,16 @@ export interface CombatController {
   endDanger(): boolean;
   /**
    * `options.satisfied` is the caller's own goal (the hunt's carried quantity): once it holds, the engagement ends
-   * `target_lost` at its next decision, between fights and inside one. The combat layer knows no item, mob or count.
+   * `goal_met` at its next decision, between fights and inside one. The combat layer knows no item, mob or count.
+   * `options.callOff` is a second way for the caller to stop it, separate from `signal` (the request's own cancel):
+   * it ends the engagement `called_off` wherever the fight is (swing, chase, recovery, guard) and hands the body back
+   * through the same teardown as a cancel; the caller's `finish` stays its own.
    */
   engage(
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
+    options?: EngageOptions,
   ): Promise<CombatOutcome>;
   stop(reason: string): Promise<void>;
   /** The caller retains ownership until protection/separation succeeds or its physical limits are observed. */

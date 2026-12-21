@@ -9,6 +9,7 @@ import { flatWorld } from "../../../test-support/navigation.js";
 import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import { FightMovement } from "./movement.js";
 import type { FightScene } from "./scene.js";
 import { FightWeapons } from "./weapons.js";
@@ -38,7 +39,7 @@ async function fixture(t: test.TestContext, rate: number, options: { swapDuringR
   const scene = {
     bot, target, signal: controller.signal, dead: new Set<number>(), settled: () => false, attacks: 0,
     stylesUsed: new Set<string>(), weaponsUsed: new Set<string>(), position: { plan: null }, movement: "pursue",
-    perception: { read: () => [] }, navigation: { world: flatWorld() },
+    perception: { read: () => [], foes: NO_FOES }, navigation: { world: flatWorld() },
     policy: { combat: { ...DEFAULT_COMBAT_POLICY, melee: true, shield: false, bow: false } },
     execution: { run: <T>(_name: string, fn: () => Promise<T>) => fn() },
     reportDecision: () => {},

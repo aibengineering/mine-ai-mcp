@@ -45,6 +45,15 @@ export interface FakeWindows {
   readonly openWindowId: number | null;
   /** Whether using the block at `location` opens a window (a container the harness holds): it is not a placement. */
   opensWindowAt(location: Vec3): boolean;
+  /** Whether the server opens the window at `location` for the bot now: a container, within reach (`openAt` does nothing else). */
+  canOpenAt(location: Vec3): boolean;
+  /** Open the window of the container at `location` as its use does (`open_window`, then its items); a block with an `open` state turns open until the window closes. */
+  openAt(location: Vec3): void;
+  /**
+   * The server changes the bot's player slot `slot` outside a click (a placed stack used up, one put down): the record takes `item`, and the
+   * server sends `set_slot` with its own state id, which the bot's inventory takes from the packet, as the game does.
+   */
+  setPlayerSlot(slot: number, item: Item | null): void;
 }
 
 /** The client side asks the server to follow the client's inventory from now on, and to leave out its own prediction. */
@@ -114,6 +123,7 @@ interface OpenContainer {
   readonly window: ServerWindow;
   readonly key: string;
   readonly record: ContainerRecord;
+  readonly location: Vec3;
 }
 
 type ItemApi = typeof Item & { fromNotch(notch: Notch): Item | null; toNotch(item: Item | null): Notch; equal(left: Item | null, right: Item | null, matchStackSize?: boolean): boolean };
@@ -133,6 +143,8 @@ interface WindowServerParts {
   readonly containers: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** The server's spawn of an entity: where a stack in hand that fits nowhere falls at a close. */
   readonly spawn: ServerEntities["spawn"];
+  /** Whether a right click on the block at `location` is that block's use (a door, a barrel): the block-use module answers it, so no window opens here. */
+  readonly takesClick: (location: Vec3) => boolean;
 }
 
 /** The server's windows of one bot: its player window, the container windows it opens, and the packets it answers with. */
@@ -163,7 +175,7 @@ class WindowServer implements FakeWindowServer {
     const { server } = parts;
     server.onPacket("block_place", (data) => {
       const { location } = data as { location: Vec3 };
-      if (this.opensWindowAt(location)) server.answer(() => this.openContainer(location));
+      if (this.opensWindowAt(location) && !this.parts.takesClick(location)) server.answer(() => this.openContainer(location));
     });
     server.onPacket("window_click", (data) => {
       const click = data as WindowClick;
@@ -225,6 +237,27 @@ class WindowServer implements FakeWindowServer {
 
   opensWindowAt(location: Vec3): boolean {
     return this.menuAt(location) !== undefined;
+  }
+
+  canOpenAt(location: Vec3): boolean {
+    return this.menuAt(location) !== undefined && this.inReach(location);
+  }
+
+  openAt(location: Vec3): void {
+    this.openContainer(location);
+  }
+
+  setPlayerSlot(slot: number, item: Item | null): void {
+    const player = this.playerWindow();
+    player.updateSlot(slot, this.copy(item));
+    this.sendSlot(player, slot);
+  }
+
+  /** The block's `open` state at `location`, when it has one (a barrel), set; a container without one is left as it is. */
+  private setOpenState(location: Vec3, open: boolean): void {
+    const block = this.parts.world.blockAt(location);
+    if (block === null || !("open" in block.getProperties())) return;
+    this.parts.world.setCell(location, { name: block.name, properties: { ...block.getProperties(), open } });
   }
 
   private copy(item: Item | null): Item | null {
@@ -302,10 +335,11 @@ class WindowServer implements FakeWindowServer {
   /** Hand the container's slots back to the record and the player's to the player window, as a close does. */
   private closeOpen(): void {
     if (this.open === null) return;
-    const { window, record } = this.open;
+    const { window, record, location } = this.open;
     record.slots = window.slots.slice(0, window.inventoryStart).map((item) => this.copy(item));
     for (let index = 0; index < PLAYER_SLOT_COUNT; index += 1) this.playerWindow().updateSlot(PLAYER_MAIN_START + index, this.copy(window.slots[window.inventoryStart + index] ?? null));
     this.open = null;
+    this.setOpenState(location, false);
     if (window.selectedItem !== null) this.giveBack(window.selectedItem);
   }
 
@@ -344,7 +378,7 @@ class WindowServer implements FakeWindowServer {
   /** A block used: `open_window`, then the window's items (the order the check `chest-open-take-close` measured). */
   private openContainer(location: Vec3): void {
     const menu = this.menuAt(location);
-    if (menu === undefined || !this.inReach(location)) return;
+    if (menu === undefined || !this.canOpenAt(location)) return;
     this.closeOpen();
     const key = keyOf(location);
     const record = this.recordAt(key, menu);
@@ -354,7 +388,8 @@ class WindowServer implements FakeWindowServer {
     const window = this.createWindow(this.lastWindowId, menu, title);
     record.slots.forEach((item, slot) => window.updateSlot(slot, this.copy(item)));
     for (let index = 0; index < PLAYER_SLOT_COUNT; index += 1) window.updateSlot(window.inventoryStart + index, this.copy(this.playerWindow().slots[PLAYER_MAIN_START + index] ?? null));
-    this.open = { window, key, record };
+    this.open = { window, key, record, location };
+    this.setOpenState(location, true);
     this.stateIds.set(window.id, 0);
     this.client.emit("open_window", { windowId: window.id, inventoryType: this.windowLibrary.windows[menu]!.type, windowTitle: title });
     this.sendItems(window);

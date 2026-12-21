@@ -326,7 +326,7 @@ test("a craft step with no crafting table carried makes one first, then crafts (
   runtime.failNext.craft_item = { error: "[WORKSTATION_NOT_CARRIED] No crafting_table is carried for temporary use." };
   const result = await runStep({ skill: "craft_item", item: "oak_door", count: 3 }, contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "craft_item").map(describeCall), ["craft oak_door", "craft crafting_table", "craft oak_door"]);
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "craft_item").map(describeCall), ["craft oak_door", "craft crafting_table", "craft oak_planks at table", "craft oak_door"]);
 });
 
 test("a drop of 4 of 5 wooden swords drops 4 though the work needs a sword; the last one stays (run 15 N5)", async () => {

@@ -1,6 +1,7 @@
 // The shelter flow: walk to a spot, dig the hole, step into it, roof it, wait inside for the day, climb out.
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome } from "../body.ts";
+import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
@@ -180,15 +181,21 @@ export async function reachASpot(context: ShelterContext, act: ShelterAct, searc
   return { status: "failed", detail: `the ${search.spots.length} best spots each had water or an unloaded cell around their hole (${dropped.open_walls} with water, ${dropped.unknown_cells} unloaded); the other columns were not read: go_to another place and dig in there` };
 }
 
-/** The one ground search of the flow and of the menu that offers it (`agent/shelter-ground.ts`): they cannot disagree on one world. */
-export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn">, status: BotSnapshot, areas: readonly ProtectedArea[], options: SpotOptions = {}): Promise<SpotSearch> {
+/**
+ * The one ground search of the flow, of the bed shelter and of the menu that offers them (`agent/shelter-ground.ts`):
+ * they cannot disagree on one world. `areas` are her own; the other bots' areas near her are read here, one read per
+ * search, so no caller can miss them: a hole dug inside one is refused by the runtime (plan 2026-11-28-sign-claims-a5 T19).
+ */
+export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn" | "peerRegions">, status: BotSnapshot, areas: readonly ProtectedArea[], options: SpotOptions = {}): Promise<SpotSearch> {
   const box = shelterBox(status.position, options);
-  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status), options);
+  const everyone = await withPeerAreas(areas, runtime, status.position);
+  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, everyone, occupantsOf(status), options);
 }
 
 /** Find and reach a fresh shelter from the current position. */
 async function findShelter(context: ShelterContext, act: ShelterAct): Promise<ShelterSpot | SkillResult> {
-  const search = await searchShelter(context.runtime, await context.runtime.status(), context.areas);
+  const status = await context.runtime.status();
+  const search = await searchShelter(context.runtime, status, context.areas);
   return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
 }
 

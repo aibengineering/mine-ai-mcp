@@ -1,0 +1,45 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-slab-merge
+tags:
+  - contract
+description: "A slab put into a cell holding a single slab of the same block makes it double from a neighbour face into the cell, from the slab own open face and from its side face clicked in its open half, not from its side face clicked in its filled half; Mineflayer _placeBlockWithOptions never sees the merge (the block type does not change) and throws. Contract check tests/minecraft/contract/checks/slab-merge.ts, also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: slab-merge
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 2 -60 -2 spruce_slab[type=bottom]
+  - setblock 2 -60 2 spruce_slab[type=bottom]
+  - setblock 3 -60 2 stone
+  - setblock -2 -60 2 spruce_slab[type=top]
+  - setblock -2 -59 2 stone
+  - setblock -2 -60 -2 spruce_slab[type=bottom]
+  - setblock 4 -60 0 spruce_slab[type=bottom]
+  - setblock -4 -60 0 spruce_slab[type=bottom]
+  - setblock 0 -60 -4 spruce_slab[type=top]
+  - setblock 0 -60 4 spruce_slab[type=top]
+  - setblock 4 -60 -4 spruce_slab[type=top]
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+    inventory:
+      - item: spruce_slab
+        count: 9
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

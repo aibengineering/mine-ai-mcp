@@ -10,6 +10,7 @@ import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/inde
 import { confirmFakeDigs } from "../../test-support/life-saving-placements.js";
 import * as placements from "../../world/life-saving-placements.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { ReflexDriver } from "./driver.js";
 import type { SurvivalTransition } from "./contract.js";
 
@@ -33,10 +34,10 @@ test("nothing is removed during a reflex; after settlement a safe tick removes i
   using _timers = clock.install();
   const runner = new ActionRunner();
   await using driver = new ReflexDriver(bot, runner);
-  setProtectedRegionsProvider(bot, () => [{
+  setProtectedRegionsProvider(bot, () => [protectedRegion({
     regionId: 9, owner: "Tom", label: "garden", dimension: "overworld",
     min: { x: 2, y: 64, z: 0 }, max: { x: 2, y: 64, z: 0 },
-  }]);
+  })]);
   let danger = true;
   let finish!: () => void;
   driver.register({
@@ -75,10 +76,10 @@ test("death retains the ledger until respawn's safe tick, then distance failure 
   const events: SurvivalTransition[] = [];
   driver.onTransition((event) => events.push(event));
   registerIdleCleanup(driver);
-  setProtectedRegionsProvider(bot, () => [{
+  setProtectedRegionsProvider(bot, () => [protectedRegion({
     regionId: 9, owner: "Tom", label: "garden", dimension: "overworld",
     min: { x: 2, y: 64, z: 0 }, max: { x: 2, y: 64, z: 0 },
-  }]);
+  })]);
   placements.recordLifeSavingPlacement(bot, new Vec3(2, 64, 0), "block");
   combat.setHealth(0);
   await clock.advance(200);
@@ -123,10 +124,10 @@ for (const change of ["respawn", "bucket", "terrain"] as const) {
     using _timers = clock.install();
     await using driver = new ReflexDriver(bot, new ActionRunner(), { lifeSaving: { data } });
     registerIdleCleanup(driver);
-    setProtectedRegionsProvider(bot, () => [{
+    setProtectedRegionsProvider(bot, () => [protectedRegion({
       regionId: 9, owner: "Tom", label: "garden", dimension: "overworld",
       min: { x: 2, y: 64, z: 0 }, max: { x: 2, y: 64, z: 0 },
-    }]);
+    })]);
     const cell = new Vec3(2, 64, 0);
     const dig = bot.dig;
     if (change === "respawn") bot.dig = async () => { throw new Error("the old life's dig was rejected"); };
@@ -166,10 +167,10 @@ test("failed cleanup ignores unrelated ticks and supplies, retrying only within 
   const runner = new ActionRunner();
   await using driver = new ReflexDriver(bot, runner, { lifeSaving: { data } });
   registerIdleCleanup(driver);
-  setProtectedRegionsProvider(bot, () => [{
+  setProtectedRegionsProvider(bot, () => [protectedRegion({
     regionId: 9, owner: "Tom", label: "garden", dimension: "overworld",
     min: { x: 2, y: 64, z: 0 }, max: { x: 2, y: 64, z: 0 },
-  }]);
+  })]);
   const events: SurvivalTransition[] = [];
   driver.onTransition(event => events.push(event));
   placements.recordLifeSavingPlacement(bot, new Vec3(2, 64, 0), "water");
@@ -210,10 +211,10 @@ test("failed cleanup remembers its travelled route and ignores changes beyond th
     },
   } });
   registerIdleCleanup(driver);
-  setProtectedRegionsProvider(bot, () => [{
+  setProtectedRegionsProvider(bot, () => [protectedRegion({
     regionId: 9, owner: "Tom", label: "garden", dimension: "overworld",
     min: { x: 2, y: 64, z: 0 }, max: { x: 2, y: 64, z: 0 },
-  }]);
+  })]);
   const events: SurvivalTransition[] = [];
   driver.onTransition(event => events.push(event));
   placements.recordLifeSavingPlacement(bot, new Vec3(2, 64, 0), "block");

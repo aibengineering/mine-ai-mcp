@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { protectedRegion } from "../test-support/protected-region.js";
 import { cellKey } from "../utils/index.js";
 import { findStandingSpot, placeCarriedBlockNearby } from "./nearby-placement.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
@@ -53,7 +54,7 @@ test("a flooded tunnel leads to the side room 6 blocks off, not to a flooded cel
 test("a spot inside a protected region is found when nothing outside has a free cell", () => {
   const bot = botIn(lake(5));
   setProtectedRegionsProvider(bot, () => [
-    { regionId: 1, dimension: "overworld", min: { x: 4, y: 40, z: -20 }, max: { x: 20, y: 80, z: 20 }, owner: "TestBot", label: "house" },
+    { regionId: 1, dimension: "overworld", min: { x: 4, y: 40, z: -20 }, max: { x: 20, y: 80, z: 20 }, owner: "TestBot", label: "house", heldBy: "TestBot", peer: false },
   ]);
   assert.deepEqual(findStandingSpot(bot), new Vec3(5, 62, 0));
 });
@@ -129,7 +130,7 @@ function pocketBot(pockets: readonly Vec3[], regions: readonly ProtectedRegion[]
 
 const EAST = new Vec3(1, 62, 0);
 const WEST = new Vec3(-1, 62, 0);
-const boxAround = (cell: Vec3, owner: string): ProtectedRegion => ({
+const boxAround = (cell: Vec3, owner: string): ProtectedRegion => protectedRegion({
   regionId: 5, dimension: "overworld", min: { x: cell.x, y: 60, z: cell.z }, max: { x: cell.x, y: 70, z: cell.z }, owner, label: "a build",
 });
 
@@ -176,4 +177,87 @@ test("a placement cut before the packet is sent reports no cell: nothing of it i
   );
 
   assert.equal(reported, false);
+});
+
+const OPEN_FLOOR = ((): Record<string, string> => {
+  const cells: Record<string, string> = {};
+  fill(cells, "stone", [-16, 50, -16], [16, 61, 16]);
+  return cells;
+})();
+
+function craftingBotAmong(regionOwner: string, box: { min: [number, number, number]; max: [number, number, number] }) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const bot = createFakeBot({ cells: { ...OPEN_FLOOR }, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 }, clock }).bot;
+  setProtectedRegionsProvider(bot, () => [
+    {
+      regionId: 1,
+      dimension: "overworld",
+      min: { x: box.min[0], y: box.min[1], z: box.min[2] },
+      max: { x: box.max[0], y: box.max[1], z: box.max[2] },
+      owner: regionOwner,
+      label: "Finn_Perimeter",
+      heldBy: "TestBot",
+      peer: false,
+    },
+  ]);
+  return { bot, clock };
+}
+
+const AROUND_THE_BOT = { min: [-13, 40, -13] as [number, number, number], max: [13, 80, 13] as [number, number, number] };
+
+test("a block is refused inside an area another player owns, naming the nearest edge on each side", async () => {
+  const sides = [
+    { box: { min: [-5, 40, -13], max: [13, 80, 13] }, way: "6 blocks west" },
+    { box: { min: [-13, 40, -13], max: [6, 80, 13] }, way: "7 blocks east" },
+    { box: { min: [-13, 40, -4], max: [13, 80, 13] }, way: "5 blocks north" },
+    { box: { min: [-13, 40, -13], max: [13, 80, 7] }, way: "8 blocks south" },
+  ] as const;
+  for (const { box, way } of sides) {
+    const { bot } = craftingBotAmong("Finn", box as never);
+    const result = await placeCarriedBlockNearby(bot, "crafting_table");
+    assert.deepEqual(result, { kind: "no_cell", foreignArea: `inside Finn's protected area 'Finn_Perimeter': go ${way} to its edge first` });
+  }
+});
+
+test("a bot swimming beside the area whose free cells are all inside it is not told to walk to an edge", async () => {
+  const cells = lake(1);
+  const bot = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 } }).bot;
+  setProtectedRegionsProvider(bot, () => [
+    { regionId: 1, dimension: "overworld", min: { x: 1, y: 40, z: -20 }, max: { x: 20, y: 80, z: 20 }, owner: "Finn", label: "Finn_Perimeter", heldBy: "TestBot", peer: false },
+  ]);
+  const result = await placeCarriedBlockNearby(bot, "crafting_table");
+  assert.deepEqual(result, {
+    kind: "no_cell",
+    foreignArea: "inside Finn's protected area 'Finn_Perimeter' (you stand outside it): look for open ground elsewhere",
+  });
+});
+
+test("a block put down is not put inside an area another player owns (ADR-012)", async () => {
+  const { bot, clock } = craftingBotAmong("Finn", AROUND_THE_BOT);
+  using _installed = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 2_000);
+  assert.equal(result.kind, "no_cell");
+});
+
+test("a block is put down inside the bot's own area, the owner's name in another case", async () => {
+  const { bot, clock } = craftingBotAmong("testbot", AROUND_THE_BOT);
+  using _installed = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 2_000);
+  assert.equal(result.kind, "placed");
+});
+
+test("a block goes outside the foreign area when a cell is free there", async () => {
+  const { bot, clock } = craftingBotAmong("Finn", { min: [-13, 40, -13], max: [0, 80, 13] });
+  using _installed = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 2_000);
+  assert.equal(result.kind, "placed");
+  if (result.kind === "placed") assert.ok(result.position.x >= 1, "east of the area");
+});
+
+test("a standing spot to put a block down from is not inside a foreign area", () => {
+  const { bot } = craftingBotAmong("Finn", AROUND_THE_BOT);
+  assert.equal(findStandingSpot(bot, 8, "crafting_table"), null, "the edge is 14 blocks off");
+  const { bot: near } = craftingBotAmong("Finn", { min: [-13, 40, -13], max: [4, 80, 13] });
+  const spot = findStandingSpot(near, 8, "crafting_table");
+  assert.deepEqual(spot, new Vec3(2, 62, 0), "close enough to put a block east of the area");
 });

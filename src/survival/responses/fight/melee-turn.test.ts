@@ -18,6 +18,7 @@ import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import { CombatTactics } from "../../control/combat/tactics.js";
 import { CreeperClearance } from "../../perception/combat/creepers.js";
 import { runFightTurn } from "./turn.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import type { CombatPolicy } from "../../policy/combat/contract.js";
 import type { CoverFight } from "./cover.js";
 
@@ -37,7 +38,7 @@ function pacedMelee(rate: number, options: { ranged?: boolean; pursue?: boolean;
     movement: options.pursue ? "pursue" : "hold", holdsGround: false,
     position: { plan: null }, policy: { ...DEFAULT_SURVIVAL_POLICY,
       combat: { ...DEFAULT_SURVIVAL_POLICY.combat, ...options.combat } }, signal: stop.signal,
-    perception: { read: () => [], attackerIds: new Set<number>(), resolvedIds: new Set<number>() },
+    perception: { read: () => [], attackerIds: new Set<number>(), resolvedIds: new Set<number>(), foes: NO_FOES },
     navigation: { world: { blockAt: liveBlockReader(bot) } },
     footingRecovery: { needed: false }, dead: new Set<number>(), attacks: 0, elapsedTicks: 0,
     stylesUsed: new Set(), weaponsUsed: new Set(), settled: () => lifecycle.dead,
@@ -277,7 +278,7 @@ function guardedTurn(options: {
       },
     },
     footingRecovery: { needed: false, active: false },
-    perception: { attackerIds: new Set([7]), read: () => Object.values(bot.entities)
+    perception: { attackerIds: new Set([7]), foes: NO_FOES, read: () => Object.values(bot.entities)
       .filter(entity => entity.id !== bot.entity.id).map(entity => ({ id: entity.id, meleeImminent: true })) },
     policy: { combat: { melee: true, terrain: { dig: false, place: false } } }, settled: () => false, result: (kind: string) => ({ kind }),
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() },

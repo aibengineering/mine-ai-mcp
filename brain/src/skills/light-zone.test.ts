@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import type { HouseSize } from "../building/house.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { templateFor, type ClassicSize } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockKind, CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { houseBox } from "./build-house.ts";
+import { houseBox } from "../building/house-site.ts";
 import { lightSpacing, roomBox, roomCells } from "./light-plan.ts";
 import { readZone } from "./light-zone.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -18,10 +18,9 @@ const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
 const DOOR = at(0, 64, 0);
 
 /** A medieval house facing north, door at (0, 64, 0): the small one's room is x -1..1, z 1..3 (floor y 63), the medium one's 5 x 3. */
-function homeOf(size: HouseSize, dimension = "overworld"): HomeRecord {
-  const style = styleOrDefault("medieval");
-  const { min, max } = houseBox(planHouse(style, size, { door: DOOR, facing: "north" }).batches.flat());
-  return { name: "your home", door: DOOR, facing: "north", dimension, min, max, house: { size, style: style.id, door: DOOR, facing: "north", materials: {} } };
+function homeOf(size: ClassicSize, dimension = "overworld"): HomeRecord {
+  const { min, max } = houseBox(planTemplate(templateFor(`medieval-${size}`)!, { door: DOOR, facing: "north" }).batches.flat());
+  return { name: "your home", door: DOOR, facing: "north", dimension, min, max, house: { size, style: "medieval", door: DOOR, facing: "north", materials: {} } };
 }
 const SMALL = homeOf("small");
 const MEDIUM = homeOf("medium");

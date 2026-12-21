@@ -289,6 +289,27 @@ export function blockFamilyMembers(bot: Bot, family: BlockFamily): readonly stri
   return cache.get(family)!;
 }
 
+const blockStatesByIndex = new WeakMap<FamilyIndex, Map<BlockFamily, ReadonlySet<number>>>();
+
+/** Every registry state id of the family's blocks, for a state-id scan; cached until the family index changes. */
+export function blockFamilyStates(bot: Bot, family: BlockFamily): ReadonlySet<number> {
+  const index = familyIndexOf(bot);
+  const cache = blockStatesByIndex.get(index) ?? new Map<BlockFamily, ReadonlySet<number>>();
+  blockStatesByIndex.set(index, cache);
+  if (!cache.has(family)) cache.set(family, statesOfBlocks(bot, blockFamilyMembers(bot, family)));
+  return cache.get(family)!;
+}
+
+/** Every registry state id of the named blocks. */
+function statesOfBlocks(bot: Bot, names: readonly string[]): Set<number> {
+  const states = new Set<number>();
+  for (const name of names) {
+    const block = bot.registry.blocksByName[name];
+    if (block) for (let id = block.minStateId!; id <= block.maxStateId!; id++) states.add(id);
+  }
+  return states;
+}
+
 /** The unique sign block dropped as this item with the requested attachment state. */
 export function signBlockFor(bot: Bot, item: string, attach: "ground" | "wall"): string | null {
   const id = bot.registry.itemsByName[item]?.id;

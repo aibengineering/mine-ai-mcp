@@ -2,7 +2,10 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
+import { unfinishedName } from "./building/house-facts.ts";
 import type { CheapHouse } from "./building/materials.ts";
+import { STRUCTURE_WORDS } from "./building/structures.ts";
+import { resumeStep } from "./building/templates.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -38,6 +41,8 @@ export interface OpportunityFacts {
   readonly farms: readonly KnownFarm[];
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   readonly unfinished: UnfinishedHouse | null;
+  /** The persona's own username: an unfinished house built for another player is named with him (absent: no owner is compared). */
+  readonly self?: string;
   /** Whether she knows a house she built for herself. */
   readonly ownHome: boolean;
   /** What her style's small house needs beyond what she carries; looked up only while she has no home. */
@@ -55,15 +60,45 @@ export interface OpportunityFacts {
   /** Her own house built with other blocks than her style's (it counts as her home), and what improving it needs. */
   readonly temporaryHouse: {
     readonly door: Position;
-    readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly style: string }[];
+    /** Per role built with another block, the block the house has and the one it was built with. */
+    readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly own: string }[];
     readonly shortfall: readonly Shortfall[];
   } | null;
+  /** What partners in reach said they need and she carries, newest first (relations/trading.ts `heardNeeds`). */
+  readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
+  /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
+  readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
 export const MAX_OPPORTUNITIES = HINTS.lines;
 /** Fallback while no pace is measured (spec 2026-11-07-p4-08b-crops, open choice 3); measured r35 growth: reports/2026-11-08-p4-08b-crop-growth.md. */
 const FARM_RECHECK_MINUTES = 20;
+
+const TRADE_PARTNERS_SHOWN = 3;
+const TRADE_OFFER_SHOWN = 5;
+
+/** Items she could not get by her own work and who might have them: the partners nearest first (those out of sight last). */
+function tradeNeeds(facts: OpportunityFacts): Opportunity[] {
+  const needs = facts.tradeNeeds;
+  if (needs === undefined || needs.items.length === 0 || needs.partners.length === 0) return [];
+  const { position, players } = facts.snapshot;
+  const away = (name: string) => {
+    const there = players.find((player) => player.username.toLowerCase() === name.toLowerCase())?.position;
+    return there === undefined || there === null ? Infinity : Math.abs(there.x - position.x) + Math.abs(there.y - position.y) + Math.abs(there.z - position.z);
+  };
+  const asked = [...needs.partners].sort((a, b) => away(a) - away(b)).slice(0, TRADE_PARTNERS_SHOWN);
+  const carried = needs.offer.slice(0, TRADE_OFFER_SHOWN).map((entry) => `${entry.count} ${entry.item}`).join(", ");
+  return [{ activities: ["trading"], text: `trade for ${needs.items.join(", ")} you could not get: ask ${asked.join(", ")} what they would want for it (you carry ${carried})` }];
+}
+
+/** What a partner said they need and she carries: she may offer it for something she wants (the model decides). */
+function offersAsked(facts: OpportunityFacts): Opportunity[] {
+  return (facts.heardNeeds ?? []).slice(0, TRADE_PARTNERS_SHOWN).map((heard) => ({
+    activities: ["trading"],
+    text: `${heard.partner} said ${Math.max(0, Math.round((facts.now - heard.saidAt) / 60_000))} min ago they need ${heard.item}; you carry ${heard.carried}: you could offer it for something you want`,
+  }));
+}
 
 function minutesSince(iso: string, now: number): number {
   return Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
@@ -125,7 +160,8 @@ function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
   const house = facts.unfinished;
   if (house === null) return [];
   const { x, y, z } = house.site.door;
-  return [{ activities: ["building"], text: `your unfinished ${house.kind}, door at ${x} ${y} ${z}` }];
+  const stage = house.stage === undefined || house.stages === undefined ? "" : ` (stage ${house.stage + 1} of ${house.stages}${house.stageName === undefined ? "" : `, ${house.stageName}`})`;
+  return [{ activities: ["building"], text: `${unfinishedName(house, facts.self)}${stage}, ${STRUCTURE_WORDS[house.structure ?? "house"].entry} at ${x} ${y} ${z}: ${resumeStep(house)}` }];
 }
 
 /**
@@ -153,7 +189,7 @@ function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
   return [
     {
       activities: ["building"],
-      text: `your house at door ${x} ${y} ${z} is temporary: ${house.roles.map((entry) => `${entry.role} ${entry.block}`).join(", ")} (your style: ${house.roles.map((entry) => entry.style).join(", ")})`,
+      text: `your house at door ${x} ${y} ${z} is temporary: ${house.roles.map((entry) => `${entry.role} ${entry.block}`).join(", ")} (the house's own: ${house.roles.map((entry) => entry.own).join(", ")})`,
     },
     ...shortfallLines("improving your house", house.shortfall),
   ];
@@ -185,9 +221,11 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
+  // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
+  const trade = [tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
   const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
-  return [...caringHints(caring), ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
+  return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
 
 /** The opportunities for the drawn activities first, then the others, each group in its order: none is dropped. */

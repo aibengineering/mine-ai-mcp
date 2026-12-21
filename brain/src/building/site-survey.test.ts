@@ -1,26 +1,22 @@
 // Tests the home hint's site survey: the chunks a bot has seen, ranked from its own bot data, with no walk.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { temporaryBotData } from "../../../src/test-support/bot-data.js";
+import { recordChunk, temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { SqlBotData } from "../../../src/bot-data/sql-bot-data.js";
-import { siteBox } from "../skills/build-house.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { planHouse, siteAt, styleOrDefault } from "./plan.ts";
+import { siteBox } from "./house-site.ts";
+import { planTemplate, siteAt, styleOrDefault } from "./plan.ts";
+import { classicTemplate } from "./templates.ts";
 import { HomeSurvey, SURVEY_CACHE_MS, homeSites, type HomeSite } from "./site-survey.ts";
 
 interface Ground { readonly groundY?: number; readonly spread?: number; readonly wet?: number; readonly lava?: number; readonly trees?: number }
 
 /** One explored chunk of `dimension` with its ground row (the defaults: ground 64, flat, dry, no lava, no trees). */
 function seedChunk(data: SqlBotData, chunk: { readonly x: number; readonly z: number; readonly dimension?: string } & Ground): void {
-  const key = `${chunk.dimension ?? "overworld"}|${chunk.x}|${chunk.z}`;
-  data.transaction((database) => {
-    database.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES (?, ?, ?, ?, '2026-08-20T00:00:00.000Z', '2026-08-20T00:00:01.000Z', 0)")
-      .run(key, chunk.dimension ?? "overworld", chunk.x, chunk.z);
-    database.prepare("INSERT INTO frontier_chunk_ground (chunk_key, ground_y, ground_spread, wet_columns, lava_columns, tree_columns) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(key, chunk.groundY ?? 64, chunk.spread ?? 0, chunk.wet ?? 0, chunk.lava ?? 0, chunk.trees ?? 0);
-  });
+  // The scan and its ground row go to the world file, the bot's sighting to its own file: the bot reads them through its views.
+  recordChunk(data, { dimension: chunk.dimension, chunkX: chunk.x, chunkZ: chunk.z, ground: { groundY: chunk.groundY ?? 64, spread: chunk.spread ?? 0, wet: chunk.wet ?? 0, lava: chunk.lava ?? 0, trees: chunk.trees ?? 0 } });
 }
 
 /** A brain runtime whose bot-data queries run on the real schema, with the bot at `position`. */
@@ -32,6 +28,8 @@ function surveyRuntime(data: SqlBotData, position: Position = { x: 8, y: 64, z: 
 }
 
 const style = styleOrDefault(undefined);
+/** The box of the style's small house at `door`, facing away from `toward` as `build` plans it (north when none). */
+const smallBoxAt = (door: Position, toward: Position | null) => siteBox(planTemplate(classicTemplate(style.id, "small")!, siteAt(door, toward)));
 const doorOf = (site: HomeSite) => [site.door.x, site.door.y, site.door.z];
 
 test("sites come dry, flat, open, near", async (t) => {
@@ -53,7 +51,7 @@ test("the door sits at the chunk's local (8, 5) and the house box stays in the w
   const runtime = surveyRuntime(data, { x: -88, y: 70, z: 1989 });
   const [site] = await homeSites(runtime, runtime.snapshot, [], style);
   assert.deepEqual(doorOf(site!), [-88, 70, 1989]);
-  const box = siteBox(planHouse(style, "small", siteAt(site!.door, null)));
+  const box = smallBoxAt(site!.door, null);
   // The chunk's local 3..12 on x and z: x -93..-84, z 1987..1996.
   assert.ok(box.min.x >= -93 && box.max.x <= -84, `x ${box.min.x}..${box.max.x} leaves the window`);
   assert.ok(box.min.z >= 1987 && box.max.z <= 1996, `z ${box.min.z}..${box.max.z} leaves the window`);
@@ -64,8 +62,8 @@ test("a site whose north-facing box overlaps a protected area is dropped; one ov
   seedChunk(data, { x: 0, z: 0 });
   const runtime = surveyRuntime(data);
   const door = { x: 8, y: 64, z: 5 };
-  const north = siteBox(planHouse(style, "small", siteAt(door, null)));
-  const south = siteBox(planHouse(style, "small", siteAt(door, { x: door.x, y: door.y, z: door.z + 10 })));
+  const north = smallBoxAt(door, null);
+  const south = smallBoxAt(door, { x: door.x, y: door.y, z: door.z + 10 });
   const area = (min: Position, max: Position): ProtectedArea => ({ regionId: 1, label: "house", owner: "Ayla", min, max });
   assert.deepEqual(await homeSites(runtime, runtime.snapshot, [area(north.min, north.max)], style), []);
   // A cell of the south-facing box that the north-facing one does not cover.

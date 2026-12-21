@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+
+name: companion-misattributed-hit-slow-server
+tags: [regression]
+description: >-
+  The misattributed-hit guard at ten ticks per second: a player's attack and its thorns beside a zombie, with no mark, never hit
+  the player back and are logged as player_attack beside the zombie and as thorns (driver drivers/player-hit.ts, plan 2026-12-05-pvp-by-relationship-w1 T6b).
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/player-hit.ts
+
+setup:
+  - difficulty normal
+  - gamerule naturalRegeneration false
+  - tick rate 10
+
+tick: []
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 4 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+    inventory: []
+
+params:
+  actor: 0
+  target: 1
+  scene: misattributed
+  watch_ticks: 2400
+
+goal:
+  kind: all
+  timeout: 360
+  # Longest still span of the passing runs at 10 tps (game ticks, 2026-12-06): 284; the 20 tps sibling's 820 covers it.
+  stillTicks: 820
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }
+    - { kind: health, who: Target, health: 16 }

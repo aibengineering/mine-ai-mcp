@@ -4,7 +4,7 @@ import type { Vec3 } from "vec3";
 import { createMovements, packKey, type MovementPolicy } from "../../../navigation/index.js";
 import type { CrystalApproach } from "../../perception/combat/crystal.js";
 import type { SurvivalPolicy } from "../../policy/contract.js";
-import type { CrystalStaircase } from "../../positioning/combat/crystal-staircase.js";
+import { placesBlock, type CrystalStaircase } from "../../positioning/combat/crystal-staircase.js";
 
 /** Preserve the tower and reusable treads; only a pillar route may scaffold. */
 export function crystalReturnMovements(
@@ -18,7 +18,7 @@ export function crystalReturnMovements(
     scaffolding: approach === "pillar" && policy.combat.terrain.place,
     protectedCells: new Set([packKey(pedestal.x, pedestal.y, pedestal.z),
       ...(staircase?.tower.map(p => packKey(p.x, p.y, p.z)) ?? []),
-      ...(staircase?.cells.filter(cell => cell.blockName !== "air")
+      ...(staircase?.cells.filter(placesBlock)
         .map(({ position: p }) => packKey(p.x, p.y, p.z)) ?? [])]),
   });
 }

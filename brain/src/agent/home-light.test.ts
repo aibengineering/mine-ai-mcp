@@ -5,12 +5,12 @@ import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { caringFor } from "./house-opportunities.ts";
 import { GameFacts } from "./game-facts.ts";
-import type { HouseSize } from "../building/house.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { classicTemplate, type ClassicSize } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { McpBotRuntime, type BotSnapshot, type CarriedStack, type CraftingNeeds, type Position, type ToolClient } from "../runtime-client.ts";
-import { houseBox } from "../skills/build-house.ts";
+import { houseBox } from "../building/house-site.ts";
 import { roomBox, roomCells } from "../skills/light-plan.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { AgentMemory, HOME_AREA_READ_MS, HOME_LIGHT_READ_MS } from "./agent-memory.ts";
@@ -21,10 +21,10 @@ const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
 const DOOR = at(0, 64, 0);
 
 /** A medieval small house facing north, door at (0, 64, 0): its room is x -1..1, z 1..3 (floor y 63), one grid point. */
-function homeOf(size: HouseSize = "small"): HomeRecord {
-  const style = styleOrDefault("medieval");
-  const { min, max } = houseBox(planHouse(style, size, { door: DOOR, facing: "north" }).batches.flat());
-  return { name: "your home", door: DOOR, facing: "north", dimension: "overworld", min, max, house: { size, style: style.id, door: DOOR, facing: "north", materials: {} } };
+function homeOf(size: ClassicSize = "small"): HomeRecord {
+  const template = classicTemplate("medieval", size)!;
+  const { min, max } = houseBox(planTemplate(template, { door: DOOR, facing: "north" }).batches.flat());
+  return { name: "your home", door: DOOR, facing: "north", dimension: "overworld", min, max, house: { size, style: "medieval", door: DOOR, facing: "north", materials: {} } };
 }
 const HOME = homeOf();
 const torches = (count: number): CarriedStack[] => [{ name: "torch", count }];
@@ -284,7 +284,7 @@ test("one area read of a small house with no other area costs the counted number
     if (name === "view_blocks") viewBlocks += 1;
     return { structuredContent: { response: { format: "json", data: { result: { blocks: { box: null, find: null } } } } } };
   } };
-  const mcp = McpBotRuntime.over(client);
+  const mcp = McpBotRuntime.over(client, "Ayla");
   const good = lights.runtime.blocksIn.bind(lights.runtime);
   // The runtime's own slicing counts the calls; the fake answers the cells.
   lights.runtime.blocksIn = async (min, max) => {

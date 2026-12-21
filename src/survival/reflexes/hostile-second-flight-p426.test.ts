@@ -18,6 +18,7 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { swingReadiness } from "../weapons/swing-readiness.js";
 import { attachHostileReflex } from "./hostile.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 /** Cells the bot stands on: A is where the first flight ends, B where the second one does, C a later cell. */
 const CELL_A = new Vec3(0, 64, 0);
@@ -43,7 +44,7 @@ async function scene(ticksPerSecond: number, options: { readonly moveOnSecond?: 
   const pace = serverTickPace(bot), readiness = swingReadiness(bot);
   const runner = new ActionRunner({ clock, worldAge: () => bot.time.age });
   const driver = new ReflexDriver(bot, runner, { now: clock.now });
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const routes = { count: 0, starts: [] as string[] };
   const fights = { count: 0 };
   const navigation = {

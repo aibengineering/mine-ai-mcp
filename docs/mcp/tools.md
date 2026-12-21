@@ -136,6 +136,47 @@ health is below 10 while hunger is under the regeneration bar of 18. Set
 names the floor it is waiting for. Explicit `eat_food` requests are never
 affected.
 
+## Tools that fight another player
+
+### `fight_player`
+
+Fights one named player or bot through the same combat controller the reflexes
+use, and stops on an end condition the caller passes. The player must be loaded
+within 8 blocks (`[FIGHT_TARGET_FAR]` and `[FIGHT_TARGET_NOT_LOADED]` refuse
+without marking anyone; the tool never walks to them, so use `go_to_player`
+first). Starting a fight marks the player as a foe: from then on, if they hit the
+bot, the bot's own reflexes hit back, until `call_off_fight` drops the mark or
+the bot dies. A reflex never attacks a marked player who has not hit the bot, and
+never a player who is not marked.
+
+```json
+{ "player": "Rival", "stop_when": { "hits_landed": 3, "my_health_at_most": 8, "game_seconds": 60 } }
+```
+
+Every `stop_when` field is optional and the fight ends at the first that holds
+(`outcome: goal_met`, `met` names it): `target_farther_than` (blocks, 3 to 64; a gap the fight's own hits made does not
+count, nor does a player still in reach; a player who logs out or leaves ends the fight as `target_lost`), `my_health_at_most`, `target_health_at_most` (their health as the
+bot sees it), `hits_landed` (server-confirmed hits during this fight) and
+`game_seconds` (world time, 20 ticks a second at any server speed; it ends once at
+least that long has passed, up to one more second, the world clock's step). The health floor comes first:
+below `combat.engage_min_health` the controller recovers before it swings, so a
+`my_health_at_most` under the floor ends the fight as `too_hurt`.
+
+Outcomes: `goal_met`, `target_died`, `target_lost`, `called_off`, `bot_died`,
+`too_hurt`, `no_damage`, `no_hit`, `unreachable`, `interrupted`, `failed`. The
+result carries hits landed and taken, swings, both healths and whether the mark
+stays. A fight that ends any way except `called_off` or the bot's death keeps the mark.
+`no_damage` (swings, and no hit on them in the whole fight) is remembered for that player and
+a repeat is refused with `[FIGHT_NO_DAMAGE]` until a hit by a player is seen on
+them, they leave or die, or the bot reconnects.
+
+### `call_off_fight`
+
+Drops a player's foe mark and ends a running `fight_player` against them as
+`called_off`. It is a control action, so it runs while `fight_player` holds the
+body. The result has `wasMarked` and `fightEnded`; both false changes nothing.
+After it a hit from that player wakes only the brain.
+
 ## Tools that observe the bot and world
 
 ### `view_status`
@@ -157,6 +198,9 @@ a shield), and the nearest one's entity ID, distance and position, at any distan
 cave, `false` outside, or `null` when unloaded cells or the 512-block-read budget
 prevent classification. It does not wait for the runtime's five-second
 `cave_entered` / `cave_left` history sampler; every status call gets a fresh budget.
+
+`situation.foes` lists the players the bot has marked with `fight_player`, loaded or not; the text prints them as
+"Fighting (marked)" and leaves the line out when there are none.
 
 Each nearby hostile's `threat` gives estimated damage per hit, hits to kill the bot and hits the bot needs,
 and whether it explodes. `nearby.fight` is null with no nearby hostiles; otherwise it reports the best carried
@@ -301,6 +345,10 @@ Unloaded targets, missing support and foreign protected regions refuse placement
 
 Read one loaded cell with all of `x`, `y`, and `z`, or scan nearby loaded signs with `max_distance` (1–64, default 16) and `limit` (1–32, default 16). Each reading includes the block, position, four front and back lines, and `known`, which is false when the sign's text has not loaded. An unloaded cell is refused.
 
+### `view_protected_regions`
+
+List the protected regions this bot's digging and building respect, in its current dimension, near a point: all of `x`, `y` and `z`, or none for the bot's block. `radius` (1–1024, default 128) is the horizontal distance from the point to a region's nearest side; `peers_only: true` lists only other bots' regions. Each row gives `regionId`, `dimension`, `min`, `max`, `owner`, `label`, `heldBy` (the bot that stored it) and `peer`. An own region carries the id `unprotect_region` takes; another bot's region of this world has `peer: true` and `regionId: null`, since its id belongs to that bot's data. Rows come nearest first, own before peer at equal distance, at most 200; `truncated` is true when more were near. Read-only; it runs beside the foreground action and always succeeds.
+
 ### `view_item_family`
 
 Use `view_item_family` with `family` (an item family such as `sign`) to list its `members` in registry order. The result includes the requested `family` and does not change the world.
@@ -405,6 +453,24 @@ this bot's, or no longer exist, come back in `notDeleted`, the rest in `deleted`
 Deleting cannot be undone and uses the foreground task slot. Defined in
 [src/actions/note-delete/contract.ts](../../src/actions/note-delete/contract.ts).
 
+### `memory_save`
+
+Save one structured memory: `kind` (lowercase letters, digits and underscores, the caller's own word),
+optional `subject` (what it is about within its kind, up to 200 characters), `version` (the caller's version of its
+`data` shape, 1 or more), `data` (a JSON object, at most 16 KiB), `note` (one sentence for people, 1 to 2000
+characters) and `replace` (default false). The host adds the bot identity, UTC `savedAt`, dimension, feet position
+and `worldAgeTicks`. With `replace: true`, this bot's older memories of the same kind and subject are deleted in the
+same write and counted in `replaced`, so an update cannot lose the memory. The runtime knows no kinds: it stores what
+it is given in `main.memories`. Runs beside the foreground action. Defined in
+[src/actions/memory-save/contract.ts](../../src/actions/memory-save/contract.ts).
+
+### `memory_forget`
+
+Delete this bot's own memories by id (`memory_ids`, 1 to 500 positive integers, from `main.memories`). Another bot's
+memories are never deleted: ids that are not this bot's, or no longer exist, come back in `notForgotten`, the rest in
+`forgotten`. Forgetting cannot be undone. Runs beside the foreground action. Defined in
+[src/actions/memory-forget/contract.ts](../../src/actions/memory-forget/contract.ts).
+
 ### `protect_region`
 
 Protect a box of blocks in the current dimension from this bot's own digging and
@@ -414,7 +480,9 @@ through and opening doors stay allowed. Give `corner_a` and `corner_b`, or `cent
 and `radius` (0-31); each side is at most 64 blocks and at most 64 regions exist.
 `owner` is whose build it is (a player's name; omitted, the bot's own).
 `build_structure` still works inside regions its own bot owns and refuses a request
-with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). The same box for the same
+with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). Every bot of the same world
+also respects the regions the other bots stored (read from their bot-data files every
+5 s, named "<bot>'s protected area" with no id), whoever the `owner` is. The same box for the same
 owner returns the existing region with `created: false`. Errors: `[REGION_TOO_LARGE]`,
 `[REGION_LIMIT_REACHED]`. Regions persist in `main.protected_regions`. Runs beside the
 foreground action. Defined in
@@ -423,7 +491,8 @@ foreground action. Defined in
 ### `unprotect_region`
 
 Remove one protected region by `region_id`, so routes may dig and place there again.
-Error: `[REGION_NOT_FOUND]`. Runs beside the foreground action. Defined in
+Errors: `[REGION_NOT_FOUND]`, and `[REGION_NOT_HELD]` for a region another bot stored
+(only that bot can remove it). Runs beside the foreground action. Defined in
 [src/actions/unprotect-region/contract.ts](../../src/actions/unprotect-region/contract.ts).
 
 ## Tools that move the bot across terrain
@@ -433,7 +502,16 @@ Error: `[REGION_NOT_FOUND]`. Runs beside the foreground action. Defined in
 Use `navigate` to walk, jump, bridge, or dig to an absolute world
 location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
-and `build` to deliberately scaffold into mid-air. Success proves the bot's
+and `build` to deliberately scaffold into mid-air. `keep_items` lists item ids
+(at most 64) the route must not place as scaffold: blocks the caller keeps for
+later work. The fallback scaffold, which bridges with a common carried block
+when none of the policy's scaffold blocks is carried, skips them too. An id that
+names no carried block changes nothing. `reserve_items` lists up to 64
+`{item, count}` entries (count 1 to 2304) the route may place only while it
+carries more than `count` of that item: blocks kept for later work by count, so
+a spare above the need may still bridge. The fallback scaffold honours it too,
+and an item named in `keep_items` is never placed whatever its count here.
+Success proves the bot's
 feet arrived within the specified range of the destination.
 When digging is enabled, the route continues after a selected tool's tier is lost (pickaxe, shovel, axe, hoe, sword). The result reports each loss and the remaining tool in
 `navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
@@ -549,17 +627,25 @@ A cell whose block is `air` is dug clear rather than placed, whatever
 the bot looks that way while placing it, and the same block facing elsewhere
 counts as a wrong block. A house door should face along its doorway, or its
 open panel lies across the way through. A cell may also add `half` (`top`,
-`bottom`) for stairs, slabs (their `type`) and trapdoors, and `axis` (`x`, `y`,
-`z`) for logs and other blocks with an axis. The bot gets them as a player
+`bottom`, or `double` for a slab: two slabs in one cell) for stairs, slabs (their
+`type`) and trapdoors, `axis` (`x`, `y`, `z`) for logs and other blocks with an
+axis, `hinge` (`left`, `right`, with `facing`: the side the door's hinges are on)
+for a door, and `open` (`true`, `false`) for a door, trapdoor or gate, used by
+hand once placed. The bot gets them as a player
 would (ADR-013): an axis from the face it places against (a horizontal beam
 waits for a neighbour on its axis), a half from placing against the block above
 or below, or from clicking a side face above or below its middle. A block in
 another state counts as wrong, and the audit names its state. Stair corner
-shapes, door hinges and double slabs are left to Minecraft. `keep` lists up to
-2048 more cells routes may not dig while the call works: what earlier calls of
-the same structure built (a house built part by part passes its finished parts,
-so a route to the roof never digs through a wall). The call's own correct cells
-are always kept. The action is
+shapes are left to Minecraft. `keep` lists up to
+2048 more cells routes may not dig while the call works (a house passes its claim
+sign cells). `keep_region` names one of the bot's own protected regions, the box
+the structure stands in: the call's routes dig no block standing inside it except
+the call's own cells and the scaffold they placed, so a house built part by part
+names its region instead of listing its earlier parts. A region of another owner,
+another bot's or another dimension is refused before any block with
+`[BUILD_KEEP_REGION]`. The call's own correct cells are always kept. `reserve_items` lists up to 64 `{item, count}` entries (count
+1 to 2304): scaffold blocks the call's routes place only while they carry more
+than `count` of them, kept for a later stage of the structure. The action is
 a thin contract over the navigation library's build process, which is
 Baritone's builder loop: it places and digs what is in reach from where the
 bot stands, lowest first, and otherwise routes under one goal of every
@@ -630,7 +716,11 @@ with none left in range it stops `[NO_TARGET_IN_RANGE]`, naming the nearest
 loaded one beyond the range and its distance. A `block_name` that is no block and no tag (an item such as
 `coal`, a misspelling, the singular `log`) fails at once with `[COLLECT_UNKNOWN_BLOCK]`, before any walking or digging:
 it lists the blocks that drop the item, or says to craft or smelt it, or lists the closest names. `max_breaks` caps the blocks the run may
-break (otherwise the drop chance sets the budget: a rare drop may break hundreds). The best carried tool for each block is
+break (otherwise the drop chance sets the budget: a rare drop may break hundreds). Without coordinates a block inside a
+place claimed by another's sign (a claim sign beside a door, read by the sign watch) is passed over, its owner named in
+the rejection; a run left with only claimed blocks fails `[NO_REACHABLE_MATCHING_TARGETS]` and says to set
+`ignore_claims: true` to take them anyway, or look elsewhere. `ignore_claims` (default `false`) takes them; exact
+coordinates are never refused for a claim, and the bot's own claims are never passed over. The best carried tool for each block is
 equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
 
@@ -1076,6 +1166,16 @@ them. Each entry accepts `item_name` and an optional `count`; omitting the count
 drops all carried stacks of that item; a count smaller than the copies of a tool gives up the most worn copy first. Worn armor and the off-hand are excluded,
 and the held item requires `allow_equipped`. A toss on the ground (no hole, no player) is refused with `[DROP_GROUND_UNAVAILABLE]` while the bot is in the air: it could not walk off and would pick the items up again. Results report the observed inventory
 decrease. Collection and hunting ignore the resulting item entities as targets.
+With `to_player`, the bot walks up to the player and tosses only once they have stood still within 2 blocks for
+10 ticks of world age (a tossed item can be taken only after its pickup delay, so a walking player is elsewhere by then);
+a player who walks beyond 2 blocks is walked up to again. The walks and the wait share 10 s of wall clock: a player who
+does not stand still in that time fails the call with `[DROP_RECIPIENT_MOVING]`, nothing tossed, and the next call can
+hand over again once they stop. The other codes of a hand-over are `[DROP_PLAYER_NOT_FOUND]`, `[DROP_PLAYER_UNREACHABLE]`
+and `[DROP_PLAYER_LEFT]`.
+After a toss on the ground or to a player, the bot walks a few blocks off so it does not pick the items back up: at most
+12 blocks of path or 5 s of wall clock for all its sides (the step back from a hole shares the same limit); a toss
+cut short may lie within reach and read `[DROP_PICKED_UP]`. A hand-over the server reports as fully taken by the
+named player counts as given whatever the bag shows after: the bag recount cannot lower it below what the player took.
 Set `in_a_hole: true` to create a dry, enclosed disposal pit below pickup height
 beside the bot. Underground, this can excavate an opening into a tunnel wall
 before digging the pit. Existing suitable pits can be reused. The bot stays on
@@ -1205,6 +1305,14 @@ to case); otherwise the call fails with `[PLAYER_NOT_ONLINE]`, nothing is sent,
 and the result's `to` repeats the name asked for (on success, the name as the
 server spells it). A message holding `§` or a control character (U+0000-U+001F, U+007F) is refused before anything is sent, because the
 server disconnects a client for it and the bot does not reconnect; the refusal tells the model to remove them and send again.
+The optional `shout: true` sends the message as `/shout <message>` (at most 249
+characters; not with `to`). On a server with localized chat, plain talk is heard
+only within a range and a shout reaches everyone, at a small hunger cost; a shout
+is confirmed by the same chat echo as public talk. On a server without `/shout`
+the server answers "Unknown or incomplete command" and the call fails at once
+with `[SHOUT_UNAVAILABLE]`, nothing sent. Talk heard from another player on a
+localized-chat server arrives as a system line `[From N blocks away] <Name>
+text`; it is recorded as an incoming `chat` event with `payload.distance` (blocks).
 Success proves the message was sent and the bot observed its own chat echo
 returned by the server (for a whisper, the server's
 `commands.message.display.outgoing` line carrying the same text). It does not use the body: it runs beside any foreground

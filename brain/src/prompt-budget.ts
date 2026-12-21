@@ -10,6 +10,33 @@ import type { MindTier } from "./brain-log.ts";
 /** First-turn prompt tokens a tier may use (spec D1, open choice 1). */
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
+  // The raises of phase5-poc before the join of 2026-12-17 (their work values were below the one kept now):
+  // The work tier: 6400 for the situation event part (plan 2026-11-15-p4-18-night-reflex-l2 T5, master decision 2026-11-16);
+  // 6500 for the house-template build line after the phase5-poc merge: own-family template ids only and trimmed prose
+  // still measured 6343 against 6250 at the worst case (owner 2026-11-22); 6650 for others' sign claims: one short claim
+  // measured 6391 and one full claim 6469 against 6350 at the worst case (plan 2026-11-25-sign-claims T5a, master decision 2026-11-25);
+  // cut back to 6650: the `ignore_claims` clauses left the usage lines, measured 6477 against 6450 at 6600, the first
+  // 50-step red (plan 2026-11-25-sign-claims-a2 T10).
+  // 6660 for the build line's door clause: +20 characters measured 6505 against 6500 at 6650 (plan 2026-11-28-sign-claims-a5 T22).
+  // 6690 for other bots' areas in the list the model reads (no id, quoted words): the worst case of 15 peer areas measured
+  // 6531 against 6510 at 6660 (plan 2026-11-29-destructive-orders-rest T2 step 6).
+  // 6750 for whom the character trusts with what it has, in the persona prompt: the worst case measured 6586 against 6540
+  // at 6690 (6531 before the line), then 6591 against 6590 at 6740 once the house clause named whose house it is
+  // (plan 2026-11-29-destructive-orders-rest T1b step 4 and its review item 1).
+  // 6870 for the walls clause of the build line: 406 characters (about 119 tokens) measured the work worst case 6710
+  // against 6600 (6750 less 150 reserved), so the allowance is 6720 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
+  // 6890 for the walls clause's send-first order (WALL_FIRST_CLAUSE): measured 6737 against 6720 at the worst case,
+  // so the excess 17 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16, measured again after
+  // T22 reverted the done-at-once rule and the axes line, which had raised the budget to 6940).
+  // 6940 for the `wait` skill's usage line: measured 6783 against 6740 at the worst case (T3's shorter level_area line
+  // included), so the excess 43 rounds up to 50 (plan 2026-12-10-order-completion T4).
+  // 6090 for the same walls clause in the goal prompt: measured 5779 against 5700 (6000 less 300 reserved), the allowance
+  // 5790 (plan 2026-11-29-build-engine-stages-order-registry-a1 T10).
+  // 6110 for the walls clause's send-first order in the goal prompt too: measured 5803 against 5790 at the worst case,
+  // so the excess 13 rounds up to 20 (plan 2026-11-29-build-engine-stages-order-registry-a3 T16).
+  // 6160 for the `wait` skill's usage line: measured 5852 against 5810 at the worst case, so the excess 42 rounds up to
+  // 50 (plan 2026-12-10-order-completion T4).
+  // The raises of main:
   // Death places + recover_items: maximum floor 7196 against room 7170; raise 7320 -> 7350 (master 2026-12-05).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): work floor 7207 against room 7200; raise 7350 -> 7360 (master 2026-12-08).
   // A refused situation pick asked again (plan 2026-12-07-l4b-shelter-bed-3 T16): work floor 7439 against room 7210; raise 7360 -> 7600 (master 2026-12-08).
@@ -28,7 +55,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The held-kinds store hint (plan 2026-12-11-l6-storage-stock-a2 Task 13: the junk hint names only the kinds the home chests do not hold a full stack of): the death-trip facts line is red at 9112, 9150, 9170, 9185 and 9186, green at 9187, 9189, 9193, 9200 and 9300 (a bisection down to step 1); raise 9112 -> 9187, the smallest budget measured that keeps that facts line whole.
   // The drop_item usage clause "and does not hold a full stack of that item yet" (plan 2026-12-11-l6-storage-stock-a2 Task 13b: 45 more characters in a skill line shown to every bot): the death-trip facts line is red at 9187, 9198, 9199 and 9200, green at 9201, 9204, 9210 and 9250 (a bisection down to step 1); raise 9187 -> 9201, the smallest budget measured that keeps that facts line whole.
   // The farm usage line of Task 11 (plan 2026-12-11-l5-brain-prompts T11: the size back as `<3|5|7|9>` and what each size plants, a longer skill line shown to every bot): the death-trip facts line is red at 9201, 9212 and 9215, green at 9216, 9218 and 9225 (a bisection down to step 1); raise 9201 -> 9216, the smallest budget measured that keeps that facts line whole.
-  work: 9216,
+  // The join of origin/main into phase5-poc (branch claude/join-main): the work-prompt text of both sides (phase5-poc's own budget went 6400 -> 6940, main's 9216) in one prompt: the death-trip facts line is red at 9216 and green at 10069, the smallest budget that keeps it whole (a bisection down to step 1, the respawn worst of the death-trip test).
+  // The join of pvp-relations (branch claude/join-pvp): the two fight usage lines (fight_player, call_off_fight) in every work prompt: the death-trip facts line is red at 10069 and 10263, green at 10264 (estimate 10264, a bisection down to step 1); raise 10069 -> 10264 (owner 2026-12-20: raise as measured). The worst hit's floor is 9450.
+  work: 10264,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -39,6 +68,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   goal: 6400,
   narrate: 6000,
   sign: 6000,
+  // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.
+  conversation: 6000,
+  // 3740 for the order check: its worst case measured 3736 at level 0 with the plain question's rules, rounded up to 10 (3750 for 3749 with the parts rules: plan 2026-12-10-order-completion-a4 T15; plan 2026-12-10-order-completion-a8 T36).
+  check: 3740,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

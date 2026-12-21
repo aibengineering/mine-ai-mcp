@@ -5,8 +5,8 @@ import { describeProtectedRegion, setProtectedRegionsProvider, type ProtectedReg
 import { describeSafeZone, safeZoneAt, usableSafeZoneAt } from "./safe-zone.js";
 
 const box = { min: { x: 0, y: 63, z: 0 }, max: { x: 6, y: 70, z: 4 } };
-const own: ProtectedRegion = { regionId: 1, dimension: "overworld", ...box, owner: "Bot", label: "bot's camp" };
-const players: ProtectedRegion = { regionId: 2, dimension: "overworld", ...box, owner: "Tom", label: "Tom's place" };
+const own: ProtectedRegion = { regionId: 1, dimension: "overworld", ...box, owner: "Bot", label: "bot's camp", heldBy: "Bot", peer: false };
+const players: ProtectedRegion = { regionId: 2, dimension: "overworld", ...box, owner: "Tom", label: "Tom's place", heldBy: "Bot", peer: false };
 const inside = { x: 3, y: 65, z: 2 };
 
 function botWith(regions: readonly ProtectedRegion[], options: { dimension?: string } = {}) {

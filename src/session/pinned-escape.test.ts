@@ -102,7 +102,7 @@ test("a plank with water beside it is broken from a cell next to it, so it is in
 test("a protected region's planks are not in reach", () => {
   const { harness, facts } = factsOf({ cells: bridge(PLANK_WALL) });
   setProtectedRegionsProvider(harness.bot, () => [
-    { regionId: 1, dimension: "overworld", min: { x: -1, y: 64, z: 1 }, max: { x: 1, y: 64, z: 1 }, owner: "Other", label: "house" },
+    { regionId: 1, dimension: "overworld", min: { x: -1, y: 64, z: 1 }, max: { x: 1, y: 64, z: 1 }, owner: "Other", label: "house", heldBy: "TestBot", peer: false },
   ]);
   assert.equal(facts(), `${NOTHING_CARRIED} ${NOTHING_IN_REACH}`);
 });

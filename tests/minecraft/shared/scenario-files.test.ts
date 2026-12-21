@@ -42,6 +42,21 @@ test("a YAML that fails to load is one error and the others still load", async (
   }
 });
 
+test("a scenario's server.properties are loaded as written, and a value that is not a string is the file's error", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scenario-files-"));
+  const yaml = (value: string) => `tags: []\nserver:\n  properties:\n    pvp: ${value}\nclient:\n  command: bun\nplayers:\n  - name: Actor\ngoal:\n  kind: completion\n`;
+  try {
+    await writeFile(join(dir, "pvp-off.yaml"), yaml('"false"'));
+    await writeFile(join(dir, "unquoted.yaml"), yaml("false"));
+    const { scenarios, errors } = await loadScenarioFiles([dir]);
+    assert.deepEqual(scenarios.map(entry => [entry.id, entry.scenario.server]), [["pvp-off", { properties: { pvp: "false" } }]]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /unquoted\.yaml[\s\S]*server\.properties\.pvp/u);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a path that does not exist is an error, not a throw", async () => {
   const { scenarios, errors } = await loadScenarioFiles([resolve("/nonexistent/path.yaml")]);
   assert.deepEqual(scenarios, []);

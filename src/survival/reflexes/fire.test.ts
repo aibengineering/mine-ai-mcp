@@ -27,6 +27,7 @@ import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { confirmFakeDigs } from "../../test-support/life-saving-placements.js";
 import { pendingLifeSavingPlacements, recordLifeSavingPlacement, setLifeSavingRemovalContext } from "../../world/life-saving-placements.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { placeSolidBlockInto } from "../../world/placement.js";
 import { FootingRecovery } from "../responses/footing.js";
 
@@ -456,10 +457,10 @@ test("a bucket burn escape keeps ordinary water, reclaims foreign water, and rep
     const source = bot.entity.position.floored().offset(side ? -1 : 0, 0, 0);
     await using resources = new AsyncDisposableStack();
     const data = resources.use(temporaryBotData());
-    if (foreign) setProtectedRegionsProvider(bot, () => [{
+    if (foreign) setProtectedRegionsProvider(bot, () => [protectedRegion({
       regionId: 7, owner: "Tom", label: "pool", dimension: "overworld",
       min: { x: -8, y: 63, z: -8 }, max: { x: 8, y: 70, z: 8 },
-    }]);
+    })]);
     if (noEmpty) bot.on("physicsTick", () => {
       const empty = bot.inventory.items().find(item => item.name === "bucket");
       if (empty) setCarriedCount(inventory, bot.registry, empty.type, 0);
@@ -507,10 +508,10 @@ function foreignPoolScene(resources: AsyncDisposableStack) {
   const data = resources.use(temporaryBotData());
   const scene = lavaWaitScene(resources, clock, { clock });
   resources.use(clock.install());
-  setProtectedRegionsProvider(scene.bot, () => [{
+  setProtectedRegionsProvider(scene.bot, () => [protectedRegion({
     regionId: 7, owner: "Tom", label: "pool", dimension: "overworld",
     min: { x: -20, y: 62, z: -20 }, max: { x: 20, y: 70, z: 20 },
-  }]);
+  })]);
   confirmFakeDigs({ bot: scene.bot, server: scene.server });
   setLifeSavingRemovalContext(scene.bot, { data });
   scene.bot.game.gameMode = "creative";

@@ -5,6 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import type { RequestEvidence } from "../../session/request.js";
 import { placeSignCheckpointSchema } from "../checkpoint-schemas.js";
@@ -120,7 +121,7 @@ for (const rate of [20, 10]) {
     const h = setup(t, rate);
     using _timers = h.clock.install();
     const added = listenersAddedSince(h.bot);
-    setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, owner: h.bot.username, label: "house", dimension: h.bot.game.dimension, min: target, max: target }]);
+    setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: h.bot.username, label: "house", dimension: h.bot.game.dimension, min: target, max: target })]);
     const result = await h.clock.settle(h.run({}), 6_000);
     assert.equal(result.status, "succeeded");
     await finish(h, added);
@@ -131,7 +132,7 @@ for (const rate of [20, 10]) {
     using _timers = h.clock.install();
     const added = listenersAddedSince(h.bot);
     h.bot.entity.position.set(-10, 64, 0);
-    setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, owner: "Other", label: "house", dimension: h.bot.game.dimension, min: target, max: target }]);
+    setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: "Other", label: "house", dimension: h.bot.game.dimension, min: target, max: target })]);
     const result = await h.clock.settle(h.run({}), 1_000);
     assert.equal(result.status, "failed");
     assert.match("error" in result ? result.error : "", /protected region/);
@@ -157,7 +158,7 @@ for (const rate of [20, 10]) {
     const h = setup(t, rate, when === "look" ? { overrides: { lookAt: async () => protect() } } : {});
     using _timers = h.clock.install();
     const added = listenersAddedSince(h.bot);
-    protect = () => setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, owner: "Other", label: "house", dimension: h.bot.game.dimension, min: target, max: target }]);
+    protect = () => setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: "Other", label: "house", dimension: h.bot.game.dimension, min: target, max: target })]);
     if (when === "cut") {
       const cut = new AbortController();
       const remove = h.server.onPacket("block_place", () => { h.server.stop(); cut.abort(new Error("reflex cut")); });

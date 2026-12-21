@@ -15,6 +15,7 @@ import { swingReadiness } from "../../weapons/swing-readiness.js";
 import { createCombatController } from "./controller.js";
 import { CombatTactics } from "./tactics.js";
 import type { CombatOutcome } from "./contract.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 /** Connection observers precede listener snapshots, as in the runtime. */
 async function fixture(rate: number, targetX = 2.5) {
@@ -25,7 +26,7 @@ async function fixture(rate: number, targetX = 2.5) {
     entities: { 7: { name: "cow", position: new Vec3(targetX, 64, 0.5) } } });
   const { bot } = harness;
   const navigation = createNavigationRuntime(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const footing = new FootingRecovery(bot, navigation.world);
   const pace = serverTickPace(bot), readiness = swingReadiness(bot);
   const combat = createCombatController(bot, navigation, perception, footing, survivalResources());

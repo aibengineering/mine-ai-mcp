@@ -8,6 +8,7 @@ import { watch } from "../../test-support/pending.js";
 import { cellKey } from "../../utils/index.js";
 import { pendingLifeSavingPlacements } from "../../world/life-saving-placements.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { FootingRecovery } from "./footing.js";
 import { forgetVehicle, resumePhysics } from "../../actions/navigate/vehicle-sync.js";
 import { createNavigateAction } from "../../actions/navigate/navigate.js";
@@ -441,7 +442,7 @@ async function footingBlockInForeignRegion() {
     username: "Ayla", gameMode: "creative", carried: { cobblestone: 8 }, cells: { [cellKey(new Vec3(0, 46, 0))]: "stone" },
   });
   setProtectedRegionsProvider(f.bot, () => [
-    { regionId: 6, dimension: "overworld", min: { x: 1, y: 40, z: -3 }, max: { x: 3, y: 60, z: 3 }, owner: "Tom", label: "a build" },
+    protectedRegion({ regionId: 6, dimension: "overworld", min: { x: 1, y: 40, z: -3 }, max: { x: 3, y: 60, z: 3 }, owner: "Tom", label: "a build" }),
   ]);
   using _timers = clock.install();
   using recovery = new FootingRecovery(f.bot, f.world);

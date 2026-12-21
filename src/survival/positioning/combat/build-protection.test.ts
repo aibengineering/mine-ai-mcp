@@ -3,10 +3,11 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
 import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } from "../../../world/protected-regions.js";
+import { protectedRegion } from "../../../test-support/protected-region.js";
 import { buildProtection, fullProtectionBlock } from "./build-protection.js";
 
 /** Protection walls and regions (plan 2026-11-07-p4-06a-threat T5a, ADR-012). */
-const column = (x: number, owner: string, regionId: number): ProtectedRegion => ({
+const column = (x: number, owner: string, regionId: number): ProtectedRegion => protectedRegion({
   regionId, dimension: "overworld", min: { x, y: 60, z: -5 }, max: { x, y: 70, z: 5 }, owner, label: "a build",
 });
 

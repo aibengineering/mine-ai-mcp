@@ -7,14 +7,25 @@ import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "../gathering/limits.ts";
 import { carried } from "../gathering/stacks.ts";
 import { isWetSite } from "../gathering/stations.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { mergedKeep, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { awayFrom, backStep, failedFetchNote, houseScaffoldKeep } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
-import { distanceBetween, GO_TO_RANGE, navigateInput } from "./positions.ts";
+import { GO_TO_RANGE, navigateInput } from "./positions.ts";
 import { once, wearGained } from "./single-action.ts";
 
-/** `get_items` walks back to where it started when it ends farther than this. */
-const RETURN_RANGE = 3;
+/** What a fetch is asked beyond its items: why, what its walks keep, what its crafts and burns never spend, and whether it makes the means of the work in hand. */
+interface GetItemsOptions {
+  readonly purpose?: string;
+  readonly walkKeep?: WalkKeep;
+  readonly reserve?: readonly ItemCount[];
+  readonly means?: true;
+  /** The step's `ignore_claims`: gather on others' claimed places too (spec 2026-11-25-sign-claims D6); `context.claims` are kept off otherwise. */
+  readonly ignoreClaims?: boolean;
+  /** The model's own step only: a known chest within {@link CHEST_FETCH_RANGE} holding an item is emptied into the inventory first. */
+  readonly fromChests?: boolean;
+}
 
 /** What `get_items` asks for: that many more of each item. */
 type Asked = readonly { readonly item: string; readonly count: number }[];
@@ -25,17 +36,18 @@ type Asked = readonly { readonly item: string; readonly count: number }[];
  * {@link CHEST_FETCH_RANGE} holding an item is emptied into the inventory first, and one beyond it is noted in the result;
  * what is still missing is gathered (`gathering/`).
  */
-export async function getItems(context: SkillContext, items: Asked, purpose?: string, options: { readonly fromChests?: boolean } = {}): Promise<SkillResult> {
+export async function getItems(context: SkillContext, items: Asked, options: GetItemsOptions = {}): Promise<SkillResult> {
   const before = await context.runtime.status();
   const stock = options.fromChests === true ? await chestsHolding(context.runtime, items.map(({ item }) => item), before.position, before.dimension) : [];
   const { stops } = planChestStops(items, stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  const fetch = () => fetchAndReturn(context, before, items, purpose, stock, stops);
+  const fetch = () => fetchAndReturn(context, before, items, options, stock, stops);
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
   return stops.length === 0 ? fetch() : withMaterialsKept(context.runtime, items.map(({ item }) => item), fetch);
 }
 
-async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, purpose: string | undefined, stock: readonly HeldStock[], stops: readonly ChestStop[]): Promise<SkillResult> {
-  const { position: start, inventory } = before;
+async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: GetItemsOptions, stock: readonly HeldStock[], stops: readonly ChestStop[]): Promise<SkillResult> {
+  const { purpose, reserve, means, ignoreClaims, walkKeep = means === true ? await houseScaffoldKeep(context) : NO_KEEP } = options; // a means fetch keeps no bill; its walks keep the house's scaffold
+  const { position: start, inventory, dimension: startDimension } = before;
   const targets = items.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
@@ -50,43 +62,38 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const finish = async (result: SkillResult) => told(await wear(result));
   // What it is all for, so a line in chat says why (live 2026-10-02: "Gather 21 dirt for getting 1 stone_shovel, 21 dirt").
   const hostileInterruptions = context.hostileInterruptions ?? new HostileInterruptions(monotonicNow);
-  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
-  if (gathered.status === "failed") {
-    const worn = await wear(gathered);
-    return told(worn, stops.length === 0 ? "" : await howFarFrom(context, start));
-  }
+  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), walkKeep, ...(reserve !== undefined && { reserve }), ...(means !== undefined && { means }), ...(ignoreClaims === true && { ignoreClaims }) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
+  const after = await context.runtime.status();
+  if (gathered.status === "failed") return told(await wear(gathered), failedFetchNote(start, startDimension, after));
   if (gathered.status !== "done") return gathered;
-  const here = (await context.runtime.status()).position;
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
-  if (distanceBetween(here, start) > RETURN_RANGE) {
-    const stayDry = await isWetSite(context.runtime, start) && !await isWetSite(context.runtime, here);
+  const usedOwn = gathered.usedOwn !== undefined ? { usedOwn: gathered.usedOwn } : {};
+  if (awayFrom(start, after.position)) {
+    const stayDry = await isWetSite(context.runtime, start) && !await isWetSite(context.runtime, after.position);
     if (context.signal.aborted) return { status: "stopped" };
-    if (stayDry) return finish({ status: "done", detail: `${detail}; stayed on dry land: where the fetch started is in water` });
-    const back = await walkBack(context, start, stops.length > 0);
+    if (stayDry) return finish({ status: "done", detail: `${detail}; stayed on dry land: where the fetch started is in water`, ...usedOwn });
+    const kept = mergedKeep(walkKeep, { items: items.map(({ item }) => item), reserve: [], scaffold: [] });
+    const back = await walkBack(context, start, stops.length > 0, kept, keep);
     if (back.status === "stopped") return back;
     // The items are carried: that is the fetch done; the next step walks where it needs to (live 2026-10-10 run 10: a failed fetch looped the explore).
-    if (back.status === "failed") return finish({ status: "done", detail: `got ${describeMaterials(items)}; could not walk back: ${back.detail}` });
+    if (back.status === "failed") return finish({ status: "done", detail: `got ${describeMaterials(items)}; could not walk back: ${back.detail}; ${backStep(start)} tries again`, ...usedOwn });
   }
-  return finish({ status: "done", detail });
+  return finish({ status: "done", detail, ...usedOwn });
 }
 
 /**
  * The walk back to where the step began. After a chest stop the no-gain watch is told where it heads, as for the walk to
  * a chest (the leg can be up to twice the chest range and gains no item); after a gather alone it is not, as before.
+ * The fetched items are kept by name; one retry rule (`relaxedKeep`) when that leaves no way: what was carried before the fetch stays kept by count.
  */
-async function walkBack(context: SkillContext, start: Position, afterChestStop: boolean): Promise<SkillResult> {
+async function walkBack(context: SkillContext, start: Position, afterChestStop: boolean, kept: WalkKeep, countsBefore: readonly ItemCount[]): Promise<SkillResult> {
   if (afterChestStop) context.heading?.({ x: start.x, z: start.z });
   try {
-    return await once(context, "navigate", navigateInput(start, GO_TO_RANGE), "Come back to where I started fetching.", "back");
+    const walk = (walkKept: WalkKeep) => once(context, "navigate", { ...navigateInput(start, GO_TO_RANGE), ...walkKeepInput(walkKept) }, "Come back to where I started fetching.", "back");
+    return await walkRelaxing(context, kept, countsBefore, walk, (result) => result.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
   } finally {
     if (afterChestStop) context.heading?.(null);
   }
-}
-
-/** A failed gather after a chest stop, taken from or not, says where the bot stands: the walk to the chest ended far away and the failure carries no walk back. */
-async function howFarFrom(context: SkillContext, start: Position): Promise<string> {
-  const away = Math.round(distanceBetween((await context.runtime.status()).position, start));
-  return away > RETURN_RANGE ? `; you are ${away} blocks from where the step began` : "";
 }
 
 /** The nearest chest beyond the range for each item still short after the chest stops (a read of the inventory, only when a chest was known). */

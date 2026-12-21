@@ -19,6 +19,7 @@ import { decideEvadeReconsideration } from "./evade-reconsider-a3.js";
 import { responsePolicyChanged } from "./permissions.js";
 import { decideHostileReflex, describeDirectiveReason } from "./reflex-decision.js";
 import type { EvadeReason, HostileDirective } from "./response.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 const STONE_BARE_WHY = "no block to cap a shelter, and stone drops nothing without a pickaxe";
 /** What `estimateShelter` answers for a bot on the fake's stone with no block and no pickaxe (1a test 1; `digTicks` as read from the fake bot). */
@@ -177,7 +178,7 @@ for (const recovery of [true, false]) for (const rate of [20, 10]) test(`10: ${r
     groundY: 63, position: new Vec3(0.5, 64, 0.5), health: 6,
     entities: { 7: { name: "skeleton", position: new Vec3(6.5, 64, 0.5) } } });
   using _installed = clock.install();
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const context = { ...combatTestContext(bot), perception, attackerIds: new Set([7]) };
   const policy = { ...context.policy, hide: "when_exposed" as const };
   const world = new MemoryWorld();

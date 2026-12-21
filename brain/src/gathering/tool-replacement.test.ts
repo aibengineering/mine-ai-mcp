@@ -111,7 +111,8 @@ test("no cell without a gain: home x y z, craft, then collect", async () => {
   runtime.failNext.craft_item = { error: "[WORKSTATION_PLACEMENT_FAILED] crafting_table: no_cell (no dry, clear cell within 8 blocks)" };
   assert.equal((await gatherMaterials(gathering(runtime), STONE, "supplies", HOME)).status, "done");
   assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table", "navigate", "craft wooden_pickaxe at table", "collect stone"]);
-  assert.deepEqual(runtime.submitted[2]?.input, { ...HOME, range: 1 });
+  // The walk home keeps the stone it is gathering from being laid on the way (`keep_items`).
+  assert.deepEqual(runtime.submitted[2]?.input, { ...HOME, range: 1, keep_items: ["cobblestone"] });
 });
 
 test("an unconfirmed placement that left its table returns the original failure without home fallback", async () => {

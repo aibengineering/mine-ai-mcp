@@ -6,6 +6,7 @@ import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { createFakeBot, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { parseUseBucketRequest } from "./contract.js";
 import { beginUseBucket, formatUseBucketResult, useBucket, type UseBucketDependencies } from "./use-bucket.js";
 import * as bucketHelpers from "./use-bucket.js";
@@ -348,10 +349,10 @@ for (const liquid of ["water", "lava"] as const) {
       const { bot, dependencies, uses, drive } = poolWorld(`${liquid}_bucket`, cells);
       bot.entity.position.set(0.5, 64, 0.5);
       let owner = "Alex";
-      setProtectedRegionsProvider(bot, () => [{
+      setProtectedRegionsProvider(bot, () => [protectedRegion({
         regionId: 7, dimension: bot.game.dimension, owner, label: "garden",
         min: { x: regionX, y: 64, z: 0 }, max: { x: regionX, y: 64, z: 0 },
-      }]);
+      })]);
       const request = { action: "pour", liquid, cell: { x: 2, y: 64, z: 0 } } as const;
       const refused = await drive(useBucket(bot, request, {}, dependencies));
       assert.equal(refused.status, "failed");

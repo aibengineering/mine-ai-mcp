@@ -5,6 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, itemOf, type FakeEntitySpec } from "../../../test-support/fake-bot/index.js";
 import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
 import type { CombatPolicy } from "../../policy/combat/contract.js";
+import { NO_FOES } from "../../state/foe-marks.js";
 import { MELEE_RANGE } from "../../weapons/equipment.js";
 import { canMeleeTarget, meleeDistance } from "../../weapons/melee.js";
 import { TargetMotion } from "../../weapons/target-motion.js";
@@ -29,7 +30,7 @@ function fixture(options: { combat?: Partial<CombatPolicy>; target?: string; x?:
   const scene = {
     bot, target: bot.entities[7]!, dead: new Set<number>(),
     movement: options.hold ? "hold" : "pursue", position: { plan: options.plan ? {} : null },
-    perception: { read: () => [], resolvedIds: new Set<number>(), attackerIds: new Set<number>() }, targetMotion: new TargetMotion(),
+    perception: { read: () => [], resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes: NO_FOES }, targetMotion: new TargetMotion(),
     policy: { ...DEFAULT_SURVIVAL_POLICY, combat: { ...DEFAULT_SURVIVAL_POLICY.combat, ...options.combat } },
   } as unknown as FightScene;
   return { ...harness, scene, weapons: new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false }) };

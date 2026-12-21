@@ -8,12 +8,48 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { ChatInput } from "../mind.ts";
 import { decideChat } from "./chat-routing.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil } from "./agent-fixtures.test.ts";
+import { callOffFightOnStop } from "./chat-routing.ts";
 
-/** Who each spoken line went to: a player's name for a whisper, undefined for public chat. */
-function spokenTo(runtime: FakeRuntime): unknown[] {
-  return runtime.submitted.filter((call) => call.tool === "send_message").map((call) => call.input.to);
-}
+// The stop word's call-off of a fight: each exit (answered, refused, silent) logs what it should and leaves no timer (T6, T10).
+test("a stop word's call-off logs only a failure or a silence of 5 s, and leaves no timer on any exit", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const answered = new FakeRuntime();
+  await clock.settle(callOffFightOnStop(answered, log, "Zed"), 100);
+  assert.deepEqual([answered.callOffs, lines, clock.pendingGlobalTimers()], [["Zed"], [], 0], "an answer ends the 5 s timer");
+  const refused = new FakeRuntime();
+  refused.callOffFails = "the body is down";
+  await clock.settle(callOffFightOnStop(refused, log, "Zed"), 100);
+  assert.deepEqual([lines, clock.pendingGlobalTimers()], [["stop word: call-off of the fight with Zed failed: the body is down"], 0], "a failure is one line and ends the timer");
+  lines.length = 0;
+  const silent = new FakeRuntime();
+  silent.callOffHangs = true;
+  const running = callOffFightOnStop(silent, log, "Zed");
+  await clock.advance(4_999);
+  assert.deepEqual(lines, [], "not given up before 5 s");
+  await clock.settle(running, 10);
+  assert.deepEqual([lines, clock.pendingGlobalTimers()], [["stop word: call-off of the fight with Zed failed: no answer in 5 s"], 0], "given up at 5 s, once");
+});
+
+test("a stop word while the fight step walks up to its target calls that fight off once and sends no second fight (plan pvp-by-relationship-w2-a3 T1)", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Tom", position: { x: 14.8, y: 64, z: 0 } }] };
+  runtime.failNext.fight_player = { error: "[FIGHT_TARGET_FAR] Tom is 14.8 blocks away: go to them first (go_to_player)." };
+  runtime.durations.navigate = 100_000;
+  const { chat, action } = agentFor(scope, runtime, {}, { stopWords: ["stop"] });
+  chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "fight Tom" }, { spoken_to: ["Ayla"], say: "", route: "ignore", request: "" });
+  action.reply({ step: { skill: "fight_player", player: "Tom" } });
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "fight Tom", addressed: false });
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "navigate"));
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "stop", addressed: false });
+  await clockUntil(clock, () => runtime.cancelled.length === 1 && runtime.callOffs.length === 1);
+  await clock.advance(500);
+  assert.deepEqual(runtime.callOffs, ["Tom"], "one call-off, for the fight's target");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "fight_player").length, 1);
+}));
 
 test("chat reads the chosen stance without keeping it, and a host without a keeper still chats", async () => {
   const runtime = new FakeRuntime();
@@ -358,7 +394,7 @@ test("a line naming nobody, right after its speaker named another character, car
     const runtime = new FakeRuntime();
     const tiers = scriptedMind();
     const mind = { ...tiers.mind, chat: (input: Parameters<typeof tiers.mind.chat>[0], signal: AbortSignal) => { asked.push(input.talkedTo === undefined ? undefined : `${input.talkedTo.name}@${input.talkedTo.secondsAgo}`); return tiers.mind.chat(input, signal); } } as typeof tiers.mind;
-    const agent = new Agent({ persona: testPersona({ username: character, displayName: character }), runtime, mind, otherAgents: others(...otherNames), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5 });
+    const agent = new Agent({ persona: testPersona({ username: character, displayName: character }), runtime, mind, otherAgents: others(...otherNames), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0 });
     const controller = new AbortController();
     const running = agent.run(controller.signal);
     t.after(async () => { controller.abort(); await running; });
@@ -400,9 +436,9 @@ test("a \"stop\" with a request while nothing runs is an order (live 2026-10-11,
 
 test("a chat poll that fails (the runtime restarting) is logged and retried at the next poll, the agent keeps listening (review B5)", async (t) => {
   const runtime = new FakeRuntime();
-  const read = runtime.readMessages.bind(runtime);
+  const read = runtime.readEvents.bind(runtime);
   let calls = 0;
-  runtime.readMessages = async () => {
+  runtime.readEvents = async () => {
     calls += 1;
     if (calls === 2) throw new Error("runtime restarting");
     return read();
@@ -419,9 +455,9 @@ test("a chat poll that fails (the runtime restarting) is logged and retried at t
 
 test("a chat poll that keeps failing is logged once, and again only after a read worked (review R17)", async (t) => {
   const runtime = new FakeRuntime();
-  const read = runtime.readMessages.bind(runtime);
+  const read = runtime.readEvents.bind(runtime);
   let calls = 0;
-  runtime.readMessages = async () => {
+  runtime.readEvents = async () => {
     calls += 1;
     if ((calls >= 2 && calls <= 6) || (calls >= 9 && calls <= 12)) throw new Error("runtime down");
     return read();
@@ -462,7 +498,7 @@ test("a line naming nobody within 60 s of its speaker naming another character i
     const runtime = new FakeRuntime();
     const tiers = scriptedMind();
     const mind = { ...tiers.mind, chat: async (input: { message: { message: string } }) => input.message.message === "thanks" ? { to, say: "You're welcome!", route: "talk" as const, request: "" } : { to: ["Vex"], say: "", route: "ignore" as const, request: "" } } as unknown as typeof tiers.mind;
-    const agent = new Agent({ persona: testPersona({ username: "Ayla", displayName: "Ayla" }), runtime, mind, otherAgents: others("Vex"), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5 });
+    const agent = new Agent({ persona: testPersona({ username: "Ayla", displayName: "Ayla" }), runtime, mind, otherAgents: others("Vex"), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0 });
     const controller = new AbortController();
     const running = agent.run(controller.signal);
     try {

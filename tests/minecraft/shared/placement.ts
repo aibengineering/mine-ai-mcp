@@ -44,11 +44,14 @@ export function changesWorldDuringTrial(scenario: Scenario): boolean {
  * A server of its own keeps the server-wide settings its last trial's `setup` set (`tick rate 8`), so its key carries the
  * settings key as a lane's does: the next trial of the same world but other settings must not inherit them.
  * `settingsKey` null = the settings could not be read: the server stops after its trial, so no later trial needs a match.
+ * A scenario with its own `server.properties` is exclusive as a tagged one is. Mine Labs' `canResetScenario` refuses it, so
+ * its server is never reused, and its world key holds the properties, so no idle server made without them matches.
  */
 function own(scenario: Scenario, reason: string, ports: ArenaPorts, settingsKey: string | null): Placement {
   const reusable = settingsKey !== null && ports.canResetScenario(scenario) && !changesWorldDuringTrial(scenario);
   const worldKey = ports.worldCompatibilityKey(scenario);
-  return { kind: "own", key: settingsKey === null ? `own:${worldKey}` : `own:${worldKey}|${settingsKey}`, reason, reusable, ...(scenario.tags.includes(EXCLUSIVE_TAG) ? { exclusive: true } : {}) };
+  const exclusive = scenario.server !== undefined || scenario.tags.includes(EXCLUSIVE_TAG);
+  return { kind: "own", key: settingsKey === null ? `own:${worldKey}` : `own:${worldKey}|${settingsKey}`, reason, reusable, ...(exclusive ? { exclusive: true } : {}) };
 }
 
 

@@ -59,7 +59,7 @@ come back), eat, equip, sleep, dig a shelter, hunt
 mobs for drops, protect an area (never dig or place blocks within a radius of a player or a spot, e.g. when asked to
 respect a build) and release it, build a house (small or medium, always in the persona's own style, from carried
 blocks; `materials` names other full blocks per role for a temporary house) and `improve_house` it later (swap the
-temporary parts back to the style's blocks, in place), make a crop farm or tend one it made (below). A persona
+temporary parts back to the template's blocks, in place), make a crop farm or tend one it made (below). A persona
 may limit them (`skills`). A new skill = one catalog entry + one runner in `src/skills.ts`; the prompts are generated
 from the catalog.
 
@@ -75,21 +75,24 @@ automatic night dig or periodic nightfall abort. With a bed carried at night the
 stops that step only at a safe point on a fresh read. Dawn ends the night situation and resumes the set-aside work;
 later calls keep the event's fresh facts, and an order's requester hears its choice once. The newest hole is saved for the monitor.
 
-**Building** (`src/building/`, ADR-010): a style is a JSON palette (`building-styles/<id>.json`: block per material role +
-roof type, plus `variants`: the stairs and slab of a role) fed to a parametric generator (`house.ts`): stair roofs
+**Building** (`src/building/`, ADR-010): a style is a persona's taste (`building-styles/<id>.json`: id, family of house templates, description) and a house is a template file (`building-templates/<id>.json`: layers of role cells, a block per material role,
+plus `variants`: the stairs and slab of a role, and a required `sign`: the cell of the house's claim sign,
+`{"x","y","z","facing"}` in the layers' frame, beside the doorstep: the door's layer, one row in front of the door, one
+column to its side, outside every cell of the house; a file without one is refused at load with
+`[TEMPLATE_INVALID] <file>: no "sign"`): stair roofs
 facing up their slope with a slab ridge, pillars standing and trim beams along the walls (block states, ADR-013; a
-style without variants builds a stepped roof). The house skill line in the prompt lists what the persona's
-style needs; the model fetches it with `get_items` (`src/gathering.ts`: chop the logs, craft a crafting table to
+template without variants builds a stepped roof). The house skill line in the prompt lists what the persona's
+templates need; the model fetches it with `get_items` (`src/gathering.ts`: chop the logs, craft a crafting table to
 carry and a wooden pickaxe when stone is needed, dig the stone, craft planks, fences and doors, smelt in a carried
 furnace what only a furnace makes: glass for the panes, with the sand, the fuel and the furnace gathered or crafted
 first; the runtime's `view_crafting_requirements` and `view_smelting_recipes` pick the recipes from game data; each
-round restarts from the real inventory; crafting and smelting happen back where it started), then builds where it stands, its door facing whoever asked: one `build_structure` call per layer,
+round restarts from the real inventory; crafting and smelting happen back where it started), then builds where it stands, its door facing the player it is for (north for its own house, or with that player out of sight): one `build_structure` call per layer,
 a clearing pass that re-digs the room (navigation scaffolding), and the door last. Before the first block it
 levels its site (`src/building/terrain.ts`: holes under the floor filled from the bottom up, everything above it dug
 from the top down, water displaced first, with the right tool for every block it digs: stone tools when it can spare
-the cobblestone, else wood); every later part keeps what the earlier parts built (`build_structure` `keep`), and a
+the cobblestone, else wood); every later part keeps what the earlier parts built (`build_structure` `keep_region`: the house's protected box), and a
 final pass checks every part again. The `level_area` skill uses the same engine on request: between the players'
-marker blocks, around a player, or between corners, at most 32 by 32. The site is not surveyed. A house
+marker blocks, around a player, or between corners, at most 64 by 64, a 32 by 32 tile a step. The site is not surveyed. A house
 left unfinished (a refused cell, the step set aside) is resumed at the same site and part by the next build step.
 Before its first block the house protects its own box (cells + a one-block ring + the layer below, ADR-012), so the
 character's own gathering and goals never dig into it; the build itself still works inside. Protected areas are read
@@ -129,7 +132,7 @@ Then just talk: "hey Ayla, stick with me", "could you grab me some wood?", "make
 To try one skill on a live bot without any LLM:
 
 ```bash
-bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --style japanese [--requester Steve]
+bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --bot Ayla --style japanese [--requester Steve]
 ```
 
 ## LLM configuration
@@ -173,8 +176,9 @@ value (a string, number, boolean, or `{dig, place}` object); the runtime checks 
 | `src/actions.ts` | Skill catalog: step schemas and prompt lines |
 | `src/skills.ts` | Step executor over atomic actions (following = repeated `navigate`) |
 | `src/skills/dig-shelter.ts` | Model-called shelter: objective materials, liveness and hole memory passed to `src/shelter/` |
-| `src/building/` | Blueprint schema, rotation, bill of materials, batching; house generator; styles loader; site plan |
-| `building-styles/*.json` | Style palettes (material role → block) and house options |
+| `src/building/` | Blueprint schema, rotation, bill of materials, batching; templates loader; styles loader; site plan |
+| `building-styles/*.json` | A persona's building taste: id, description and the family of house templates it lists first |
+| `building-templates/*.json` | House templates: layers of role cells with their own palette and the cell of the claim sign (`src/building/templates.ts`), checked at load by `validateBlueprint` (`support.ts`); the six classic houses are files since the generator `house()` was retired |
 | `src/try-skill.ts` | Dev CLI: run one catalog step on a live bot, no LLM |
 | `src/say.ts` | Dev CLI: make another bot host say a chat line (a scripted player for live tests) |
 | `src/gathering.ts` | Gather and craft items like a player (`get_items` skill) |

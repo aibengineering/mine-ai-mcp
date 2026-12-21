@@ -5,6 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { placeBlock } from "../../world/placement.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { createPlaceSignAction, parsePlaceSignRequest, placeSignResultSchema } from "./index.js";
@@ -188,7 +189,7 @@ test("an editor or entity event for another cell is ignored", async (t) => {
 test("a foreign region refuses with no packet", async (t) => {
   const h = setup(t);
   using _timers = h.clock.install();
-  setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, owner: "Other", label: "Other's house", dimension: h.bot.game.dimension, min: target, max: target, createdAt: "fixture" }]);
+  setProtectedRegionsProvider(h.bot, () => [protectedRegion({ regionId: 1, owner: "Other", label: "Other's house", dimension: h.bot.game.dimension, min: target, max: target })]);
   const result = await h.clock.settle(h.run(), 1_000);
   assert.equal(result.status, "failed");
   assert.match("error" in result ? result.error : "", /protected region/);

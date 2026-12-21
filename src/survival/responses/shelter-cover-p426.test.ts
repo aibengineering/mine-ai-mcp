@@ -14,6 +14,7 @@ import { executeHostileResponse } from "../control/combat/respond.js";
 import { observeCombatDecision } from "../control/combat/observation.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { hideInPlace } from "./hide.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 const SHOOTER_ID = 7;
 
@@ -31,7 +32,7 @@ function coverScene(hide: CombatPolicy["hide"], ticksPerSecond = 20) {
   shooter.setEquipment(0, itemOf(bot.registry, "bow"));
   const navigation = createNavigationRuntime(bot);
   const base = combatTestContext(bot);
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const attackerIds = new Set<number>();
   const context: { -readonly [K in keyof ResponseContext]: ResponseContext[K] } = { ...base, attackerIds, perception,
     policy: { ...base.policy, recovery_timeout_ms: 10_000, hide } };

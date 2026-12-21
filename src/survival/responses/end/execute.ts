@@ -1,4 +1,4 @@
-import { buildCrystalStaircase, pillarShortfall, planCrystalStaircase } from "../../positioning/combat/crystal-staircase.js";
+import { buildCrystalStaircase, pillarShortfall,planCrystalStaircase } from "../../positioning/combat/crystal-staircase.js";
 import { standingCell } from "../../positioning/combat/geometry.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";

@@ -154,6 +154,9 @@ async function setWorkstationDown(
   }
   if (placement.kind === "no_item") return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_item.`;
   if (placement.kind === "no_cell") {
+    if (placement.foreignArea) {
+      return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (the only free cells are ${placement.foreignArea}: the ${name} could not be picked up again there).`;
+    }
     return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground first.`;
   }
   // A placement may report unsettled inventory even though the block appeared.

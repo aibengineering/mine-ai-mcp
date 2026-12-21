@@ -116,7 +116,7 @@ export interface NavigateOptions {
    * prices (an evade, a fight's own steps, the End, a flight) says so. Absent, the policy's price applies; an `escape` route is never priced.
    */
   readonly darkCost?: false;
-  /** Told of each block the route placed as scaffold, once the world confirmed it. */
+  /** Told of each block the route placed as scaffold, once the world confirmed it, and of a placement whose click went out when the route was cut (its block may stand). */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
   /** Told once per terminal calculation of the run's searches (complete, partial or failed). Observation only; omitted, nothing changes. */
   readonly onSearchSettled?: (search: NavigationSearchSettled) => void;

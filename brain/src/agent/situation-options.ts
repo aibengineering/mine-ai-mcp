@@ -8,7 +8,7 @@ import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/r
 export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
@@ -46,6 +46,8 @@ export interface SituationView {
   readonly caution?: SituationCaution;
   readonly home: { readonly distance: number; readonly closeLimit: number; readonly class: "close" | "far" } | null;
   readonly facts: readonly string[];
+  /** The facts the shrink floor keeps: for a hit, who hit and how, the hostiles beside and the relation line; empty for other kinds. */
+  readonly kept: readonly string[];
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
@@ -269,6 +271,11 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const withheld: WithheldStep[] = [];
   const hide = (form: string, label: string, reason: string): void => { withheld.push({ form, text: `${label}: ${reason}` }); };
   const hideDig = (reason: string): void => hide(SHELTER_FORM, SHELTER_OPTION_LABEL, reason);
+  // A hit offers carry on and, with the skill, fight back: the same for every persona and relation (spec D7); the model's answer is its own full step.
+  if (info.kind === "hit") {
+    if (info.hit !== undefined && has("fight_player")) result.push({ label: "fight back", form: step({ skill: "fight_player", player: info.hit.attacker }) });
+    return { options: result, withheld, home: null };
+  }
   const home = nearestOwnHome(places, snapshot);
   const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
   const lowHealthNight = info.kind === "low_health" && night;
@@ -308,13 +315,31 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
 }
 
-/** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
-export function situationView(input: SituationViewInput): SituationView {
+/** "a zombie and a skeleton": the hostiles that stood beside a hit, in the words the runtime sends. */
+function besideList(near: readonly string[]): string {
+  const names = near.map((name) => `a ${name}`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join("");
+}
+
+/**
+ * The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the
+ * bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how, the hostiles beside and the relation.
+ */
+function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): Pick<SituationView, "facts" | "kept"> {
+  if (hit === undefined) return { facts: [], kept: [] };
+  const attack = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
+  if (hit.near.length > 0) attack.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
+  const health = `your health ${Number(snapshot.health.toFixed(1))}/20`;
+  const relation = hit.relation === null ? [] : [hit.relation];
+  const fighting = snapshot.foes !== undefined && snapshot.foes.length > 0 ? [`you are fighting: ${snapshot.foes.join(", ")}`] : [];
+  return { facts: [...attack, health, ...relation, ...fighting], kept: [...attack, ...relation] };
+}
+
+/** The facts of a night, respawn or low-health event: the home, the deaths, and what its kind adds. */
+function eventFacts(input: SituationViewInput, menu: ReturnType<typeof options>): string[] {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
-  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  const menu = options(input, hearing);
-  const facts = [
+  return [
     ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM))] : []),
     ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
     ...(input.recovering === true && menu.options.some(({ form }) => form === RECOVER_FORM) ? [RECOVER_RUNNING_FACT] : []),
@@ -324,10 +349,18 @@ export function situationView(input: SituationViewInput): SituationView {
     ...(found === null ? [] : wayFacts(snapshot, input.places)),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
+}
+
+/** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
+export function situationView(input: SituationViewInput): SituationView {
+  const { info, snapshot } = input;
+  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
+  const menu = options(input, hearing);
+  const { facts, kept } = info.kind === "hit" ? hitFacts(info.hit, snapshot) : { facts: eventFacts(input, menu), kept: [] };
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const reflex = fightReflexOption(input);
   const hidden = menu.withheld.map(({ text }) => text);
-  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

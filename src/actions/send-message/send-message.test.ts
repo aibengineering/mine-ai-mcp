@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ActionRunner } from "../../session/action-runner.js";
-import { type FakeBotOptions, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { type FakeBotOptions, type FakeChat, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import {
   createSendMessageAction,
   isChatTextAccepted,
@@ -10,10 +10,14 @@ import {
   parseSendMessageRequest,
 } from "./index.js";
 
-function chatBot(send: (bot: Bot, message: string) => void): Bot {
-  const { bot } = createFakeBot({ username: "MineAI" });
-  bot.chat = (message) => send(bot, message);
-  return bot;
+/** `send` answers each line the bot sends; `chat` (also returned by `chatHarness`) delivers what the server says back. */
+function chatBot(send: (bot: Bot, message: string, chat: FakeChat) => void): Bot {
+  return chatHarness(send).bot;
+}
+function chatHarness(send: (bot: Bot, message: string, chat: FakeChat) => void) {
+  const { bot, chat } = createFakeBot({ username: "MineAI" });
+  bot.chat = (message) => send(bot, message, chat);
+  return { bot, chat };
 }
 
 test("accepts one public chat line and rejects commands or Mineflayer-split messages", () => {
@@ -224,4 +228,45 @@ test("isChatTextAccepted refuses the characters the server disconnects a client 
   assert.equal(isChatTextAccepted("x".repeat(256)), true);
   assert.throws(() => parseSendMessageRequest({ message: `${"x".repeat(255)}§` }), /server refuses/);
   assert.throws(() => parseSendMessageRequest({ message: `${"x".repeat(256)}§` }));
+});
+
+test("a shout is sent as /shout and confirmed by the same chat echo as public talk", async () => {
+  const sent: string[] = [];
+  // Localized Chat's /shout comes back as vanilla chat, to the shouter too (spike 2026-10-17, result 5).
+  const bot = chatBot((chatBot, message, chat) => {
+    sent.push(message);
+    chat.hearPlayer(chatBot.username, message.replace("/shout ", ""));
+  });
+  const output = await new ActionRunner().run(createSendMessageAction(bot), { message: "Anyone near the village?", shout: true });
+  assert.deepEqual(sent, ["/shout Anyone near the village?"]);
+  assert.deepEqual(output.result, { status: "succeeded", message: "Anyone near the village?" });
+  assert.equal(bot.listenerCount("chat"), 0);
+  assert.equal(bot.listenerCount("message"), 0);
+});
+
+test("a shout cannot be a whisper and must fit one /shout command", () => {
+  assert.throws(() => parseSendMessageRequest({ message: "hi", shout: true, to: "Alex" }), /cannot be combined with `to`/);
+  assert.throws(() => parseSendMessageRequest({ message: "x".repeat(250), shout: true }), /at most 249/);
+  assert.deepEqual(parseSendMessageRequest({ message: "x".repeat(249), shout: true }), { message: "x".repeat(249), shout: true });
+  assert.doesNotThrow(() => parseSendMessageRequest({ message: "x".repeat(256) }));
+  assert.doesNotThrow(() => parseSendMessageRequest({ message: "hi", shout: false, to: "Alex" }));
+});
+
+test("a server without /shout answers unknown command: SHOUT_UNAVAILABLE at once, not a timeout", async () => {
+  // As seen on a vanilla server (live check 2026-10-18, check 7): red text whose `extra` carries the translation.
+  const unknownCommand = { color: "red", extra: [{ translate: "command.unknown.command" }], text: "" };
+  const bot = chatBot((_bot, _message, chat) => chat.hearSystem(unknownCommand));
+  const output = await new ActionRunner().run(createSendMessageAction(bot), { message: "hello", shout: true });
+  assert.equal(output.result.status, "failed");
+  assert.match("error" in output.result ? output.result.error : "", /^\[SHOUT_UNAVAILABLE\]/);
+  assert.equal(bot.listenerCount("chat"), 0);
+  assert.equal(bot.listenerCount("message"), 0);
+
+  // The same reply to plain talk is not a shout problem.
+  const quiet = chatHarness(() => {});
+  const controller = new AbortController();
+  const pending = new ActionRunner().run(createSendMessageAction(quiet.bot), { message: "hello" }, controller.signal);
+  quiet.chat.hearSystem(unknownCommand);
+  controller.abort(new Error("done"));
+  assert.equal((await pending).result.status, "cancelled");
 });

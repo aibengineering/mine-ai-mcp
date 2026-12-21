@@ -11,6 +11,7 @@ import { blockMatchesSelector } from "./collection-facts.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { type MineRun, shoreNavigation, untouchedNavigation } from "../../test-support/collection-navigation.js";
 import { liveBlockReader, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
 import { watch } from "../../test-support/pending.js";
@@ -423,6 +424,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
       onToolLoss: "stop",
       maxDistance: null,
       maxBreaks: null,
+      ignoreClaims: false,
       allowSameNeed: true,
     },
   );
@@ -435,8 +437,11 @@ test("collect_block parses MCP arguments into its normalized action model", () =
     onToolLoss: "stop",
     maxDistance: null,
     maxBreaks: null,
+    ignoreClaims: false,
     allowSameNeed: true,
   });
+  assert.equal(parseCollectBlockRequest({ block_name: "oak_log", ignore_claims: true }).ignoreClaims, true);
+  assert.throws(() => parseCollectBlockRequest({ block_name: "oak_log", ignore_claims: "yes" }));
   assert.throws(() => parseCollectBlockRequest({ block_name: "minecraft:" }), /must identify a block/);
   assert.throws(
     () => parseCollectBlockRequest({ block_name: "minecraft:water" }),
@@ -565,21 +570,6 @@ test("max_breaks caps the break budget whatever the drop chance asks for", () =>
 
 // ── An unknown name is refused before any movement (ACT-02) ────────────────────────────────
 
-/** A navigation runtime that fails the test on any use: an unknown name must never reach it. */
-const untouchedNavigation = new Proxy({}, {
-  get: (_target, property) => { throw new Error(`the refusal reached navigation.${String(property)}`); },
-}) as unknown as NavigationRuntime;
-
-/** Keep the real scan and preparation; navigation is forbidden until the refusal has been decided. */
-function shoreNavigation(harness: FakeHarness): NavigationRuntime {
-  return new Proxy(untouchedNavigation, {
-    get: (navigation, property) => {
-      if (property === "world") return { blockAt: liveBlockReader(harness.bot), revision: 0, subscribe: () => () => {} };
-      return Reflect.get(navigation, property);
-    },
-  });
-}
-
 test("sealed collection names missing tools or protection without walking", async () => {
   for (const protectedWall of [false, true]) {
     const clock = createFakeClock({ mode: "mocked" });
@@ -591,7 +581,7 @@ test("sealed collection names missing tools or protection without walking", asyn
     for (const cell of faces) cells[`${cell.x},${cell.y},${cell.z}`] = protectedWall ? "dirt" : "stone";
     const harness = createFakeBot({ clock, groundY: null, cells, carried: { iron_sword: 1 } });
     if (protectedWall) setProtectedRegionsProvider(harness.bot, () => faces.map((cell, index) => ({
-      regionId: index, dimension: harness.bot.game.dimension, min: cell, max: cell, owner: "Builder", label: "wall",
+      regionId: index, dimension: harness.bot.game.dimension, min: cell, max: cell, owner: "Builder", label: "wall", heldBy: "TestBot", peer: false,
     })));
     const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
       parseCollectBlockRequest({ block_name: "gravel" }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
@@ -749,8 +739,6 @@ test("a refusal with coordinates names the unknown block, not a cell mismatch", 
 });
 
 // ── Drops that never appeared (P4-01a D8) ──────────────────────────────────────────────────
-
-type MineRun = NonNullable<Parameters<typeof collectBlock>[5]>;
 
 /** A mine process that reports `lost` expected drops never seen, then settles as `status`: no physical work, only the counting. */
 const mineLosing = (lost: number, status: MineResult["status"] = "satisfied"): MineRun => async (_bot, mineRequest) => {

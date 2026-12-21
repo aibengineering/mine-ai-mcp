@@ -1,6 +1,7 @@
 // Shelter progress, roofing and the bounded return and climb after an interruption.
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome, Body } from "../body.ts";
+import { heldKinds, type OwedItem } from "../relations/items.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, isInHole, roofBlock, type ShelterSpot } from "./spot.ts";
@@ -41,6 +42,8 @@ export interface ShelterContext {
   readonly dayCame: () => Promise<boolean>;
   /** Carried blocks the objective needs: never the roof. */
   readonly needed?: ReadonlySet<string>;
+  /** My side of the agreed trades not yet given: a kind an open trade owes whole is never the roof (the caller passes `SkillContext.owed`). */
+  readonly owed?: () => readonly OwedItem[];
   /** Called while she waits, so a watchdog sees the step is alive (plan T3b). */
   readonly alive?: () => void;
   /** Called with the hole once the roof step is done (placed or not), never before it. */
@@ -97,7 +100,7 @@ async function roofHole(context: ShelterContext, act: ShelterAct, spot: ShelterS
   if (dug.depth < DEPTH || !dug.landed) return open("the roof was not placed");
   const { inventory } = await context.runtime.status();
   const kinds = await context.runtime.blockKinds(inventory.map((stack) => stack.name));
-  const block = roofBlock(inventory, kinds, context.needed);
+  const block = roofBlock(inventory, kinds, new Set([...(context.needed ?? []), ...heldKinds(context.owed?.() ?? [], inventory)]));
   if (block === null) return open("no carried block that stays put");
   const { support, face } = spot;
   const placed = await act("raw_action", { operation: "place", block_name: block, x: support.x, y: support.y, z: support.z, face });

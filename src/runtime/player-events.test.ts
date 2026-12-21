@@ -9,15 +9,16 @@ import { closeSqlDatabase } from "../bot-data/sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
 import { Vec3 } from "vec3";
-import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
+import { type FakeBot, type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { ChatCommandRing } from "./chat-commands.js";
+import { hearDamageTypes } from "../test-support/damage-types.js";
 import { observePlayerEvents } from "./player-events.js";
 
 /** A bot at (12.5, 64, -3.25); `added(event)` counts the listeners on `event` beyond the idle bot's own. */
 function playerBot(username = "MineAI") {
-  const { bot } = createFakeBot({ username, position: { x: 12.5, y: 64, z: -3.25 } });
-  return { bot, added: listenersAddedSince(bot) };
+  const { bot, chat } = createFakeBot({ username, position: { x: 12.5, y: 64, z: -3.25 } });
+  return { bot, chat, added: listenersAddedSince(bot) };
 }
 
 test("closing the last player observer releases lazy respawn knowledge and reuse observes resets", () => {
@@ -539,9 +540,140 @@ test("a chat message after the store closed does not throw", (t) => {
   assert.deepEqual(stderr, ["[player-events] SqlBotData is closed.\n"]);
 });
 
+test("records talk heard through Localized Chat once, as incoming chat with its distance", (t) => {
+  const { bot, chat, added } = playerBot("Theo");
+  const data = SqlBotData.create({
+    storage: { kind: "temporary" },
+    identity: { worldId: "player-events-local-chat-test", scope: { kind: "bot", botId: bot.username } },
+  });
+  const stopObserving = observePlayerEvents(bot, data, () => undefined);
+  t.after(() => data.close());
+
+  chat.hearSystem("[From 12.0 blocks away] <Ayla> hi Theo");
+  // The sender's own echo is a plain `<Name> text` system line, which Mineflayer's `chat` already reads (spike result 4).
+  chat.hearSystem("<Theo> my own echo");
+  chat.hearSystem("[From x blocks away] <Ayla> not a distance");
+  // Vanilla talk arrives as a player's chat line: the localized pattern must not record it a second time.
+  chat.hearPlayer("Ayla", "hi");
+
+  const events = readRecentEvents(data, bot.username, 50).events.map(({ payload }) => payload);
+  assert.deepEqual(events, [
+    { username: "Ayla", channel: "chat", direction: "incoming", message: "hi Theo", addressed: true, distance: 12 },
+    { username: "Theo", channel: "chat", direction: "outgoing", message: "my own echo", addressed: false },
+    { username: "Ayla", channel: "chat", direction: "incoming", message: "hi", addressed: false },
+  ]);
+
+  stopObserving();
+  assert.equal(added("chat:localChat"), 0);
+  let heardAfterStop = false;
+  bot.on("chat:localChat" as "chat", () => {
+    heardAfterStop = true;
+  });
+  chat.hearSystem("[From 3.0 blocks away] <Ayla> after the stop");
+  assert.equal(heardAfterStop, false, "the pattern is removed with the observer");
+});
+
+test("localized talk during a database lock does not throw out of the listener", (t) => {
+  const { bot, chat } = playerBot("LockedBot");
+  const { data, lock, release } = lockedStore(t, bot.username);
+  const stderr = captureStderr(t);
+  const stopObserving = observePlayerEvents(bot, data, () => undefined);
+  t.after(stopObserving);
+
+  lock();
+  assert.doesNotThrow(() => chat.hearSystem("[From 20.0 blocks away] <Alex> first, during the lock"));
+  assert.ok(stderr.some((line) => line.startsWith("[player-events] ")), "the lost event leaves a line naming the observer");
+  release();
+  chat.hearSystem("[From 20.0 blocks away] <Alex> second, after the lock");
+
+  assert.deepEqual(readRecentEvents(data, bot.username, 50).events.map((event) => event.summary), ["Alex: second, after the lock"]);
+});
+
+/** A bot with a player "Alex", a zombie six blocks off, an arrow near her, and the store the runtime writes to; `hurts()` reads the `hurt_by` events. */
+function hurtScene(t: TestContext, clock?: FakeClock) {
+  const harness = createFakeBot({ username: "MineAI", position: { x: 0.5, y: 64, z: 0.5 }, clock });
+  const { bot, entities, combat } = harness;
+  hearDamageTypes(bot);
+  const data = SqlBotData.create({
+    storage: { kind: "temporary" },
+    identity: { worldId: "player-events-hurt-test", scope: { kind: "bot", botId: bot.username } },
+  });
+  const stopObserving = observePlayerEvents(bot, data, () => undefined);
+  t.after(() => {
+    stopObserving();
+    data.close();
+  });
+  const player = entities.spawn({ name: "player", type: "player", username: "Alex", position: { x: 2.5, y: 64, z: 0.5 } });
+  const zombie = entities.spawn({ name: "zombie", type: "hostile", position: { x: -5.5, y: 64, z: 0.5 } });
+  const arrow = entities.spawn({ name: "arrow", type: "projectile", position: { x: 2.5, y: 65, z: 0.5 } });
+  const hurts = () => readRecentEvents(data, bot.username, 50).events.filter((event) => event.type === "hurt_by").map(({ summary, payload }) => ({ summary, payload }));
+  return { bot, combat, player, zombie, arrow, entities, hurts, stopObserving };
+}
+
+test("a player's hit records hurt_by naming the player, its damage kind, nothing hostile beside the bot and the wall-clock time", (t) => {
+  // Live the two clocks read unrelated values (uptime vs epoch): the wall step makes a start taken on the wrong one visible.
+  const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+  using _installed = clock.install();
+  clock.stepWallClock(5_000);
+  const { combat, player, hurts } = hurtScene(t, clock);
+  const at = Date.now();
+  combat.hurtBot(2, player.id, undefined, "player_attack");
+
+  const [hurt, ...rest] = hurts();
+  assert.equal(rest.length, 0);
+  assert.equal(hurt?.summary, "Alex hurt MineAI (player_attack).");
+  assert.deepEqual({ ...hurt?.payload, at: undefined }, { attacker: "Alex", direct: null, kind: "player_attack", near: [], at: undefined });
+  assert.equal((hurt?.payload as { at: number }).at, at);
+});
+
+test("an arrow from a player records the shooter with direct arrow and kind arrow", (t) => {
+  const { combat, player, arrow, hurts } = hurtScene(t);
+  combat.hurtBot(2, player.id, arrow.id);
+
+  assert.deepEqual(hurts().map(({ payload }) => ({ ...payload, at: undefined })), [{ attacker: "Alex", direct: "arrow", kind: "arrow", near: [], at: undefined }]);
+});
+
+test("the kind is the registry's name for the packet's type, minecraft: dropped; an id the registry lacks, or none, is unknown", (t) => {
+  const { bot, combat, player, hurts } = hurtScene(t);
+  combat.hurtBot(2, player.id, undefined, "thorns");
+  bot._client.emit("damage_event", { entityId: bot.entity.id, sourceTypeId: 9_999, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+  bot._client.emit("damage_event", { entityId: bot.entity.id, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+
+  assert.deepEqual(hurts().map(({ payload }) => payload.kind), ["thorns", "unknown", "unknown"]);
+});
+
+test("near names each hostile within 4 blocks of the bot once, sorted: a 4-block zombie and a 2-block zombie give one zombie; a 4.5-block creeper is left out", (t) => {
+  const { combat, player, entities, hurts } = hurtScene(t);
+  entities.spawn({ name: "zombie", type: "hostile", position: { x: -1.5, y: 64, z: 0.5 } });
+  entities.spawn({ name: "zombie", type: "hostile", position: { x: -3.5, y: 64, z: 0.5 } });
+  entities.spawn({ name: "creeper", type: "hostile", position: { x: 0.5, y: 64, z: -1.5 } });
+  entities.spawn({ name: "creeper", type: "hostile", position: { x: -4.0, y: 64, z: 0.5 } });
+  combat.hurtBot(2, player.id, undefined, "player_attack");
+
+  assert.deepEqual(hurts().map(({ payload }) => payload.near), [["creeper", "zombie"]]);
+});
+
+test("damage with no player as its cause records nothing: a mob, no cause, the bot itself, an unknown entity, a hit on someone else", (t) => {
+  const { bot, combat, player, zombie, hurts } = hurtScene(t);
+  const packet = (entityId: number, cause: number) => bot._client.emit("damage_event", { entityId, sourceTypeId: 0, sourceCauseId: cause, sourceDirectId: cause });
+  combat.hurtBot(2, zombie.id);
+  combat.hurtBot(2, null);
+  combat.hurtBot(2, bot.entity.id);
+  packet(bot.entity.id, 9_000);
+  packet(player.id, bot.entity.id + 1);
+  assert.deepEqual(hurts(), []);
+});
+
+test("the damage listener is removed with the observer", (t) => {
+  const { combat, player, stopObserving, hurts } = hurtScene(t);
+  stopObserving();
+  combat.hurtBot(2, player.id);
+  assert.deepEqual(hurts(), []);
+});
+
 /** A bot observed with command lines on (`commands`), or off; `events()` is what `read_recent_events` would give. */
 function commandBot(t: TestContext, commands: boolean) {
-  const { bot } = playerBot();
+  const { bot, chat } = playerBot();
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
     identity: { worldId: "player-events-commands-test", scope: { kind: "bot", botId: bot.username } },
@@ -554,6 +686,7 @@ function commandBot(t: TestContext, commands: boolean) {
   });
   return {
     bot,
+    chat,
     data,
     ring,
     events: () => readRecentEvents(data, bot.username, 50).events.map(({ summary }) => summary),
@@ -583,6 +716,16 @@ test("a line that only holds or resembles a command is ordinary chat", (t) => {
 
   assert.deepEqual(ringed(), []);
   assert.deepEqual(events(), ["Tom: hello !bots", "Tom: !botany"]);
+});
+
+test("a command line heard through Localized Chat goes to the ring too, and other localized talk is recorded", (t) => {
+  const { chat, events, ringed } = commandBot(t, true);
+
+  chat.hearSystem("[From 12.0 blocks away] <Tom> !bots");
+  chat.hearSystem("[From 12.0 blocks away] <Tom> hello there");
+
+  assert.deepEqual(ringed(), ["chat:Tom:!bots"]);
+  assert.deepEqual(events(), ["Tom: hello there"]);
 });
 
 test("without command lines on, !bots is recorded as it always was", (t) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { KnownFarm } from "./memory.ts";
-import { describeOpportunities, findOpportunities, type OpportunityFacts } from "./opportunities.ts";
+import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
@@ -95,13 +95,36 @@ test("no farm yet says what a new one takes and which of the hoe and the bucket 
   assert.match(texts({ ...ready, snapshot: { ...ready.snapshot, inventory } })[0]!, /seeds to plant \(wheat_seeds come from breaking grass\); get_items/u);
 });
 
+test("the drawn activities keep their seats: a farming lover's no-farm line is not cut behind the house lines, the pressing caring and trade lines stay first", () => {
+  const needs: WeightedNeed[] = ["weapon", "tools"].map((kind) => ({ kind: kind as "weapon" | "tools", urgency: 0.7, weighted: 0.7, basic: true, shown: true, text: kind }));
+  const facts = settled({
+    farms: [],
+    ownHome: false,
+    snapshot: snapshot({ food: 10 }),
+    houseShortfall: [{ item: "oak_log", count: 22, activity: "woodcutting" }],
+    smallHouse: [{ role: "wall", count: 34 }],
+    temporaryHouse: { door: { x: 4, y: 64, z: 2 }, roles: [{ role: "wall", block: "dirt", own: "oak_planks" }], shortfall: [{ item: "oak_planks", count: 34, activity: "woodcutting" }] },
+    tradeNeeds: { items: ["iron_ingot"], partners: ["Theo"], offer: [{ item: "bread", count: 3 }] },
+  });
+  const undrawn = findOpportunities(facts, [], needs);
+  assert.equal(undrawn.length, MAX_OPPORTUNITIES);
+  assert.ok(!undrawn.some((found) => found.text.startsWith("you have no farm yet")));
+  const drawn = findOpportunities(facts, ["farming"], needs);
+  // The pressing ones stay first (the two caring lines, the trade), then the drawn activity's.
+  assert.deepEqual(drawn.slice(0, 2).map((found) => found.text), ["weapon", "tools"]);
+  assert.match(drawn[2]!.text, /^trade for iron_ingot/u);
+  assert.equal(drawn[2]!.pressing, true);
+  assert.match(drawn[3]!.text, /^you have no farm yet/u);
+});
+
 test("caring lines come first, then the drawn activity's lines, at most six", () => {
   const needs: WeightedNeed[] = ["weapon", "tools"].map((kind) => ({ kind: kind as "weapon" | "tools", urgency: 0.7, weighted: 0.7, basic: true, shown: true, text: kind }));
   for (const farmCount of [3, 4]) {
     const facts = settled({ farms: Array.from({ length: farmCount }, (_, index) => farm({ centre: { x: index * 30, y: 63, z: 0 } })), unfinished: { kind: "small house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" }, part: 1 } });
     const found = findOpportunities(facts, ["building"], needs);
     assert.equal(found.length, 6);
-    assert.deepEqual(found.slice(0, 3).map((hint) => hint.text), ["weapon", "tools", "your unfinished small house, door at 4 64 2"]);
+    assert.deepEqual(found.slice(0, 2).map((hint) => hint.text), ["weapon", "tools"]);
+    assert.ok(found[2]!.text.startsWith("your unfinished small house, door at 4 64 2"));
     assert.equal(found.filter((hint) => hint.activities.includes("farming")).length, 3);
   }
   const homeless = settled({ ownHome: false, farms: Array.from({ length: 8 }, (_, index) => farm({ centre: { x: index * 30, y: 63, z: 0 } })), snapshot: snapshot() });
@@ -126,9 +149,17 @@ test("the recorded call 1 of the light need: the house line first, two other nee
   assert.equal(found.length, 4);
 });
 
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): an unfinished wall is named by its start.
+test("an unfinished wall is named by its start in the opportunities, with the step that resumes it", () => {
+  const wall = { kind: "stone wall", template: "stone-wall", structure: "wall" as const, site: { door: { x: 10, y: 64, z: 3 }, facing: "east" as const }, part: 1, stage: 0, stages: 2, stageName: "floor" };
+  assert.deepEqual(texts(settled({ ownHome: false, unfinished: wall })), ['(building) your unfinished stone wall (stage 1 of 2, floor), start at 10 64 3: {"skill":"build","structure":"wall","template":"stone-wall","x":10,"y":64,"z":3,"facing":"east"}']);
+});
+
 test("an unfinished house comes before having no home; a home's materials are one building line, by the work that gets them", () => {
   const unfinished = { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" as const }, part: 3 };
-  assert.deepEqual(texts(settled({ ownHome: false, unfinished })), ["(building) your unfinished small medieval house, door at 4 64 2"]);
+  assert.deepEqual(texts(settled({ ownHome: false, unfinished })), ['(building) your unfinished small medieval house, door at 4 64 2: {"skill":"build","template":"medieval-small","x":4,"y":64,"z":2}'], "an old note without a template resumes the classic house of its kind");
+  const staged = { kind: "rondavel", template: "rondavel", site: { door: { x: 1, y: 64, z: 2 }, facing: "north" as const }, part: 3, stage: 1, stages: 4, stageName: "walls" };
+  assert.deepEqual(texts(settled({ ownHome: false, unfinished: staged })), ['(building) your unfinished rondavel (stage 2 of 4, walls), door at 1 64 2: {"skill":"build","template":"rondavel","x":1,"y":64,"z":2}']);
   const shortfall = [
     { item: "oak_log", count: 22, activity: "woodcutting" as const },
     { item: "cobblestone", count: 16, activity: "mining" as const },
@@ -167,18 +198,43 @@ test("house shortfall stays guarded by own and unfinished houses", () => {
   ]);
   assert.deepEqual(texts(settled({ ownHome: false, smallHouse })), []);
   assert.deepEqual(texts(settled({ ownHome: true, houseShortfall })), []);
-  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall, unfinished: { kind: "small house", site: { door: { x: 0, y: 64, z: 0 }, facing: "north" }, part: 1 } })), ["(building) your unfinished small house, door at 0 64 0"]);
+  assert.deepEqual(texts(settled({ ownHome: false, houseShortfall, unfinished: { kind: "small house", site: { door: { x: 0, y: 64, z: 0 }, facing: "north" }, part: 1 } })), ['(building) your unfinished small house, door at 0 64 0: {"skill":"abandon_house"}']); // no shipped template builds a "small house": the record can only be given up
 });
 
 test("a temporary house is a home: its temporary parts and what improving it needs are said, by work", () => {
   const temporaryHouse = {
     door: { x: 4, y: 64, z: 2 },
-    roles: [{ role: "wall" as const, block: "dirt", style: "oak_planks" }, { role: "roof" as const, block: "dirt", style: "spruce_planks" }],
+    roles: [{ role: "wall" as const, block: "dirt", own: "oak_planks" }, { role: "roof" as const, block: "dirt", own: "spruce_planks" }],
     shortfall: [{ item: "oak_planks", count: 34, activity: "woodcutting" as const }, { item: "spruce_stairs", count: 42, activity: "crafting" as const }],
   };
   assert.deepEqual(texts(settled({ temporaryHouse })), [
-    "(building) your house at door 4 64 2 is temporary: wall dirt, roof dirt (your style: oak_planks, spruce_planks)",
+    "(building) your house at door 4 64 2 is temporary: wall dirt, roof dirt (the house's own: oak_planks, spruce_planks)",
     "(building) improving your house needs 34 more oak_planks (cutting wood); 42 more spruce_stairs (crafting)",
   ]);
   assert.deepEqual(texts(settled({ temporaryHouse: { ...temporaryHouse, roles: [] } })), []);
+});
+
+test("trade needs come first among the pressing lines, naming the nearest partners and what is carried", () => {
+  const players = [{ username: "Far", position: { x: 90, y: 64, z: 0 } }, { username: "Near", position: { x: 5, y: 64, z: 0 } }, { username: "Mid", position: { x: 30, y: 64, z: 0 } }, { username: "Farther", position: { x: 99, y: 64, z: 0 } }];
+  const offer = ["a", "b", "c", "d", "e", "f"].map((n, i) => ({ item: `oak_${n}`, count: i + 1 }));
+  const facts = settled({ snapshot: snapshot({ food: 2, players }), tradeNeeds: { items: ["iron_ingot", "bread"], partners: ["Far", "Near", "Mid", "Farther"], offer } });
+  const found = findOpportunities(facts);
+  assert.deepEqual(found[0]?.activities, ["trading"]);
+  assert.equal(found[0]?.text, "trade for iron_ingot, bread you could not get: ask Near, Mid, Far what they would want for it (you carry 1 oak_a, 2 oak_b, 3 oak_c, 4 oak_d, 5 oak_e)");
+  // Hunger is a caring need (`findOpportunities`' third argument), no longer a pressing opportunity line: nothing else presses here.
+  assert.deepEqual(found.slice(1).filter((line) => line.pressing === true), []);
+});
+
+test("without trade needs the opportunities are as before", () => {
+  assert.deepEqual(findOpportunities(settled()), []);
+  assert.deepEqual(findOpportunities(settled({ tradeNeeds: { items: [], partners: ["Theo"], offer: [] } })), []);
+  assert.deepEqual(findOpportunities(settled({ tradeNeeds: { items: ["bread"], partners: [], offer: [] } })), []);
+});
+
+test("a heard need is a pressing trading opportunity with the partner and the count, at most three shown", () => {
+  const found = texts(settled({ heardNeeds: [{ partner: "Lena", item: "bread", carried: 8, saidAt: NOW - 4 * 60_000 }] }));
+  assert.equal(found.length, 1);
+  assert.match(found[0]!, /^\(trading\) Lena said 4 min ago they need bread; you carry 8: you could offer it for something you want/u);
+  const heardNeeds = ["A", "B", "C", "D"].map((partner) => ({ partner, item: "bread", carried: 2, saidAt: NOW }));
+  assert.equal(findOpportunities(settled({ heardNeeds })).length, 3);
 });

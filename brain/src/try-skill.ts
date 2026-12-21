@@ -6,19 +6,20 @@ import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { runStep } from "./skills.ts";
 
-const USAGE = `Usage: bun brain/src/try-skill.ts <mcp url> '<step json>' [--requester <username>] [--style <style id>]
+const USAGE = `Usage: bun brain/src/try-skill.ts <mcp url> '<step json>' --bot <username> [--requester <username>] [--style <style id>]
 
 Runs one skill step from the catalog (src/actions.ts) on a live bot, without any LLM: for trying skills and
-blueprints in-game. --requester is the player the step is "for" (a house faces them); --style stands in for the
-persona's style. Ctrl+C cancels the running action.
+blueprints in-game. --bot is the bot of that host, whose own protected areas the step reads (build, level, farm).
+--requester is the player the step is "for" (a house faces them); --style stands in for the persona's style. Ctrl+C
+cancels the running action.
 
-Example: bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --style japanese --requester Steve`;
+Example: bun brain/src/try-skill.ts http://127.0.0.1:25575/mcp '{"skill":"build","size":"small"}' --bot Ayla --style japanese --requester Steve`;
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { requester: { type: "string" }, style: { type: "string" }, help: { type: "boolean" } },
+  options: { bot: { type: "string" }, requester: { type: "string" }, style: { type: "string" }, help: { type: "boolean" } },
 });
-if (values.help || positionals.length !== 2) {
+if (values.help || positionals.length !== 2 || !values.bot) {
   console.log(USAGE);
   process.exit(values.help ? 0 : 2);
 }
@@ -30,7 +31,7 @@ if (!parsed.success) {
   process.exit(2);
 }
 
-const runtime = await McpBotRuntime.connect(url, "mine-ai-try-skill");
+const runtime = await McpBotRuntime.connect(url, "mine-ai-try-skill", values.bot);
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
 try {

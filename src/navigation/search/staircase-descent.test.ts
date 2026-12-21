@@ -31,7 +31,7 @@ function runSearch(world: MemoryWorld, from: Cell, goal: Goal, digging: boolean,
   const resolved = goal.resolve(observation(from.x, from.y, from.z));
   if (resolved.kind !== "active") throw new Error("goal is not active");
   const policy = createMovementPolicy({
-    scaffold: (rules.scaffold ?? digging) ? { itemType: 35, stateId: 14 } : null, placementPenalty: 20,
+    scaffold: (rules.scaffold ?? digging) ? { itemType: 35, stateId: 14, reserve: 0 } : null, placementPenalty: 20,
     allowDownward: rules.downward ?? false, allowDigging: digging,
     evaluateBreak: block => ({ decision: block.kind === "loaded" && block.traits.safeToBreak
       ? { kind: "penalized", reason: "preserve terrain", cost: 25 }

@@ -1,0 +1,18 @@
+{
+  "id": "log-palisade",
+  "structure": "wall",
+  "family": "europe",
+  "name": "log palisade",
+  "description": "Oak logs set on end, 9 long and 3 high: a quick fence of wood.",
+  "palette": { "pillar": "oak_log" },
+  "anchor": { "x": 0, "y": 1, "z": 0 },
+  "key": {
+    "P": { "role": "pillar", "axis": "y" }
+  },
+  "layers": [
+    ["........."],
+    ["PPPPPPPPP"],
+    ["PPPPPPPPP"],
+    ["PPPPPPPPP"]
+  ]
+}

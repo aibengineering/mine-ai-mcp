@@ -2,6 +2,9 @@ import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { BlockRole, Variants } from "./building/blueprint.ts";
+import type { StructureId } from "./building/structures.ts";
+import type { Template } from "./building/templates.ts";
+import { abandonHouse } from "./building/abandon-house.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
@@ -10,7 +13,8 @@ import type { KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
+import type { OwedItem } from "./relations/items.ts";
+import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { combatStance } from "./skills/combat-stance.ts";
@@ -18,6 +22,7 @@ import { dropItems } from "./skills/drop-items.ts";
 import { digShelter } from "./skills/dig-shelter.ts";
 import type { ShelterHole } from "./shelter/dig-in.ts";
 import { explore } from "./skills/explore.ts";
+import { callOffFight, fightPlayer } from "./skills/fight.ts";
 import { come, follow } from "./skills/follow.ts";
 import { getItems } from "./skills/get-items.ts";
 import { giveItem } from "./skills/give-item.ts";
@@ -25,12 +30,15 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
+import { listHouses } from "./skills/list-houses.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
 import { setHome } from "./skills/set-home.ts";
 import { sleep } from "./skills/sleep.ts";
 import { storeItems } from "./skills/store-items.ts";
+import { waitFor } from "./skills/wait.ts";
+import { houseReserve } from "./walks.ts";
 
 export interface SkillContext {
   /** A step chosen by a situation can cooperatively end only its captured shelter run. */
@@ -61,6 +69,12 @@ export interface SkillContext {
   readonly remember?: (place: KnownPlace) => void;
   /** The house left unfinished by an earlier build step, which the next build of the same kind resumes. */
   readonly building?: { unfinished: UnfinishedHouse | null };
+  /** Told that `building.unfinished` just changed: saved as a note at once, so a stop that throws (run 17b) still leaves the house on record. */
+  readonly saveBuilding?: () => void;
+  /** The house templates it may build (default: the shipped registry); tests inject fixtures. */
+  readonly templates?: ReadonlyMap<string, Template>;
+  /** The places it knows (the houses it built among them): an own area around one of their doors is named as that house. */
+  readonly places?: () => readonly KnownPlace[];
   /** Its own house that still has temporary parts, as last remembered (a place with a `house` whose materials are not empty). */
   readonly ownHouse?: () => KnownPlace | null;
   /** Every own house it knows, the home's included under its house name, one per door: what `set_home` chooses among. */
@@ -77,10 +91,15 @@ export interface SkillContext {
   readonly noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
+  /** Others' sign claims around it, nearest first, as last read before a decision (spec 2026-11-25-sign-claims D7); read-only, kept up to date in place. */
+  readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
-  /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}). */
-  readonly progress?: (fact: string) => void;
+  /**
+   * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
+   * `now`: a fact that asks something of a player, narrated at once whatever `narrateEverySeconds` says.
+   */
+  readonly progress?: (fact: string, how?: { readonly now?: boolean }) => void;
   /** Told where a fetch is travelling to (a place it saw the block), and null when it arrived or gave up: getting nearer counts as progress for the no-gain stop. */
   readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
   /** Told that the step is alive without doing anything the brain can see (a follower holding beside a player who stands still): resets the silence limit. */
@@ -101,6 +120,8 @@ export interface SkillContext {
   readonly soil?: TillFacts;
   /** The carried items its own work needs (set for its own objectives only): a drop of its own keeps them; an order drops anything asked. */
   readonly needed?: (snapshot: BotSnapshot) => ReadonlySet<string>;
+  /** My side not yet given of the agreed trades (every objective, orders too): `give_item` and `drop_item` keep it, the hand-off gives only what other trades do not owe. */
+  readonly owed?: () => readonly OwedItem[];
   /**
    * The place a `level_area` around a player was first aimed at in this objective, by the player's lower-case name: later
    * steps around the same player level the same place, wherever the player has gone since (run 13: Brea's second level
@@ -115,6 +136,15 @@ export interface SkillContext {
 
 export interface UnfinishedHouse {
   readonly kind: string;
+  /** The template's id and family (an older note has none: the template is the one whose name is `kind`). */
+  readonly template?: string;
+  readonly family?: string;
+  /** What is being built when it is not a house (absent: a house). */
+  readonly structure?: StructureId;
+  /** The stage reached (0-based index of the stage now being built or next), how many there are and its name: for the model's lines and the monitor; `part` is what resumes. */
+  readonly stage?: number;
+  readonly stages?: number;
+  readonly stageName?: string;
   readonly site: Site;
   readonly owner?: string;
   readonly dimension?: string;
@@ -123,7 +153,7 @@ export interface UnfinishedHouse {
   readonly part: number;
   /** False while its site is still to be leveled (an older note has none: its site counts as ready). */
   readonly prepared?: boolean;
-  /** The roles built with other blocks than the style's (an older note has none: as the style). */
+  /** The roles built with other blocks than the template's (an older note has none: as the template). */
   readonly materials?: Materials;
   /** Remembered substitute shapes; an older note without them keeps full blocks. */
   readonly shapes?: Variants;
@@ -137,6 +167,13 @@ export interface UnfinishedHouse {
   readonly refused?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
 }
 
+/**
+ * Why a skill failed, for the code that must tell failures apart (the detail is for the model and the journal only).
+ * `player_in_cell`: a build refused only because players stand in its cells, kept out of the failed-step memory (owner
+ * 2026-12-11).
+ */
+export type FailReason = "items_gone" | "not_taken" | "no_talk" | "did_not_come" | "recipient_busy" | "recipient_unreachable" | "player_in_cell";
+
 /** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
 export interface LightOutcome {
   readonly zone: LightZone;
@@ -146,11 +183,29 @@ export interface LightOutcome {
 }
 
 export type SkillResult =
-  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome }
+  /** `taken`: for a give, how many items the recipient picked up (absent when the runtime named no recipient). */
+  /** `usedOwn`: for a fetch, "used 3 oak_planks of what you carried" when its crafts took carried items and none was near to replace them. */
+  | {
+    readonly status: "done"; readonly detail: string; readonly taken?: number; readonly usedOwn?: string;
+    /** Part of the job is done: the detail asks for the same step again, which does the next part. Names the part done. */
+    readonly goesOn?: string;
+    /** The same step sent again is a normal next move (a wait whose player is still there): it is not sent back as a repeat. */
+    readonly sendAgain?: true;
+    /** The step ended, but what it was for is not seen yet (a give left at the player's feet): no order is closed on it alone. */
+    readonly unconfirmed?: true;
+    /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
+    readonly site?: string;
+    readonly light?: LightOutcome;
+  }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true }
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
+
+type BuildStep = Extract<Step, { skill: "build" }>;
+
+/** The builder of each structure `build` knows (`building/structures.ts`): an id without one fails the type check. */
+const BUILDERS: Readonly<Record<StructureId, (context: SkillContext, step: BuildStep) => Promise<SkillResult>>> = { house: build, wall: build };
 
 /**
  * Brain-level skills: short programs over atomic actions, one per step the model chooses (ADR-011). Following is done
@@ -171,7 +226,11 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);
-      case "get_items": return await getItems(context, step.items, undefined, { fromChests: true });
+      case "get_items": {
+        // An unfinished house's bill is kept from the crafts as well as from the walks: the logs of its walls are not planks' stock. It first takes what the chests it knows hold.
+        const house = await houseReserve(context);
+        return await getItems(context, step.items, { walkKeep: house.keep, reserve: house.bill, fromChests: true, ...(step.ignore_claims === true && { ignoreClaims: true }) });
+      }
       case "eat": return await eat(context, step, why);
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);
@@ -181,11 +240,16 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);
       case "release_area": return await releaseArea(context, step.area);
-      case "build": return await build(context, step);
+      case "build": return await BUILDERS[step.structure](context, step);
+      case "list_houses": return listHouses(step);
       case "improve_house": return await improveHouse(context, step);
+      case "abandon_house": return await abandonHouse(context);
       case "set_home": return await setHome(context);
       case "light_zone": return await lightZone(context, step);
       case "farm": return await farm(context, step);
+      case "wait": return await waitFor(context, step);
+      case "fight_player": return await fightPlayer(context, step, why);
+      case "call_off_fight": return await callOffFight(context, step);
     }
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };

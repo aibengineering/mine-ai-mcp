@@ -6,6 +6,7 @@ import { type FakeHarness, type FakeWorld, createFakeBot, createFakeClock, itemO
 import { projectileReachesBody } from "../../positioning/combat/exposure.js";
 import { confirmShieldBlock, observeProjectileDefence, projectileShieldFacing } from "../../weapons/shield-facing.js";
 import { CombatPerception } from "./observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { arrowFlight, trackArrowFlights } from "./arrow-flight.js";
 import { arrowImpact, arrowImpactInTicks, incomingShieldProjectiles, isIncomingArrow, projectileThreatensBody } from "./shield-projectiles.js";
 import { createNavigationRuntime, createMovements, exactBlockGoal } from "../../../navigation/index.js";
@@ -181,7 +182,7 @@ for (const ticksPerSecond of [20, 10]) {
     using _timers = clock.install();
     const harness = createFakeBot({ clock, carried: { bow: 1, arrow: 1 }, server: { ticksPerSecond } });
     const { bot, server, entities } = harness;
-    using _perception = new CombatPerception(bot);
+    using _perception = new CombatPerception(bot, new FoeMarks());
     await bot.look(-Math.PI / 2, 0, true);
     const arrow = await releaseOwnArrow(harness, ticksPerSecond);
     const census = [0, 2].map((allowance) => ({ allowance, incoming: isIncomingArrow(bot, arrow, allowance),
@@ -212,7 +213,7 @@ test("overlapping hostile arrows cannot borrow a bow draw or a release in the op
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { bot, entities } = createFakeBot({ clock, carried: { bow: 1, arrow: 1 } });
-  using _perception = new CombatPerception(bot);
+  using _perception = new CombatPerception(bot, new FoeMarks());
   await bot.look(-Math.PI / 2, 0, true);
   bot.activateItem();
   const position = bot.entity.position.offset(0, 1.52, 0);
@@ -476,7 +477,7 @@ for (const ticksPerSecond of [20, 10]) test(`a candidate body uses retained curv
     position: new Vec3(0.5, 64, 0.5), server: { ticksPerSecond },
     entities: { 8: { name: "arrow", position: new Vec3(0.5, 70, 8.5), velocity: new Vec3(0, 0, -0.5) } } });
   using _timers = clock.install();
-  using _perception = new CombatPerception(bot);
+  using _perception = new CombatPerception(bot, new FoeMarks());
   await clock.advance(40_000 / ticksPerSecond);
   const arrow = bot.entities[8]!;
   bot._client.emit("sync_entity_position", { entityId: arrow.id });
@@ -586,7 +587,7 @@ test("perception retains native arrow spawn velocity for immediate guarding and 
   const { bot, arrow } = fixture();
   arrow.velocity.set(0, 0, 0);
   const before = bot._client.listenerCount("spawn_entity");
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   assert.equal(isIncomingArrow(bot, arrow), false);
   bot._client.emit("spawn_entity", {
     entityId: arrow.id,

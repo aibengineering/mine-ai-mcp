@@ -99,7 +99,7 @@ test("the two scene layouts: a covered route exists in detour, none in no-cover"
     const ray = worldViewRaycaster((x, y, z) => {
       const block = world.blockAt(x, y, z);
       if (block.kind !== "loaded") unknown = true;
-      return obstaclesOf(block);
+      return obstaclesOf(block, x, z);
     });
     const seen = (position: Vec3) => {
       unknown = false;

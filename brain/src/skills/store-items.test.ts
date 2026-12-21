@@ -2,21 +2,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
-import { houseBox } from "./build-house.ts";
+import { houseBox } from "../building/house-site.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
 
 const DOOR: Position = { x: 0, y: 64, z: 0 };
 /** The small house at door (0, 64, 0) facing south: its interior runs x -1..1, z -1..-3 (the cell (0, -1) is the one in front of the door). */
 function homeIn(dimension: string): HomeRecord {
-  const style = styleOrDefault(undefined);
-  const { min, max } = houseBox(planHouse(style, "small", { door: DOOR, facing: "south" }).batches.flat());
-  return { name: "your home", door: DOOR, facing: "south", dimension, min, max, house: { size: "small", style: style.id, door: DOOR, facing: "south", materials: {}, dimension } };
+  const template = classicTemplate(undefined, "small")!; // the default style's small house
+  const { min, max } = houseBox(planTemplate(template, { door: DOOR, facing: "south" }).batches.flat());
+  return { name: "your home", door: DOOR, facing: "south", dimension, min, max, house: { size: "small", style: template.classic!.style, door: DOOR, facing: "south", materials: {}, dimension } };
 }
 const HOME = homeIn("overworld");
 

@@ -79,9 +79,12 @@ export class LaneWorldTemplates {
     this.#ports = { ...realPorts, ...ports };
   }
 
-  /** A started server's `server.properties`; only a flat world's lines are the template's generator (a default world writes `level-type=minecraft:normal`). */
+  /**
+   * A started server's `server.properties`; only a flat world's lines are the template's generator (a default world writes `level-type=minecraft:normal`).
+   * A server made with a scenario's own properties says nothing about the version: its view distance or generator may be the scenario's.
+   */
   observe(request: ServerRequest, propertiesText: string): void {
-    if (!hasTemplateWorld(request.scenario)) return;
+    if (request.properties !== undefined || !hasTemplateWorld(request.scenario)) return;
     const version = request.scenario.minecraft.version;
     if (this.#facts.has(version)) return;
     const viewDistance = propertyOf(propertiesText, "view-distance");

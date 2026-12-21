@@ -15,6 +15,7 @@ import { executeHostileResponse } from "./respond.js";
 import type { ClockEnd, EncounterEvidence, EvadeResponseResult } from "./response-result.js";
 import { answeredResponses } from "./scopes/response.js";
 import { completeResponse, describeResponse, responseFailure } from "./settlement.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 const why = "Still following";
 
@@ -66,7 +67,7 @@ function occupiedShell(ticksPerSecond: number) {
       "0,64,-1": "stone", "0,65,-1": "stone" },
     entities: { 61: { name: "blaze", kind: "Hostile mobs", position: new Vec3(1.5, 64, 0.5) } } });
   const { bot, clock } = harness;
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, new FoeMarks());
   const context = { ...combatTestContext(bot), perception, attackerIds: new Set([61]),
     policy: { ...DEFAULT_COMBAT_POLICY, evade_timeout_ms: EVADE_BUDGET_MS } };
   const remember = context.survival.answered.remember.bind(context.survival.answered);

@@ -1,0 +1,50 @@
+template: ../../templates/flat-single-action.yaml
+name: level-parts-uneven
+tags: [acceptance]
+description: A 12 x 12 tile of uneven ground, over the 256-block budget, leveled in parts of at most 256 moved blocks (live scale6 2026-12-04)
+
+geometry:
+  - fill: { block: stone, from: [-8, -61, -8], to: [8, -61, 8] }
+  # A dirt hill: 12 x 4 x 6 = 288 blocks above the level, more than one part moves.
+  - fill: { block: dirt, from: [-5, -60, -5], to: [6, -57, 0] }
+  # Gravel on the hill's top layer. The dig goes top layer first, so this gravel is dug before the dirt under it: it does not
+  # fall here. A falling block is not tested by this scenario (plan 2026-11-29-build-scale-a1 T8 says it is; the master decides).
+  - fill: { block: gravel, from: [2, -56, -3], to: [4, -56, -1] }
+  # An oak tree on the zone's edge: logs and leaves, not dirt, to dig clear.
+  - fill: { block: oak_log, from: [-3, -60, 3], to: [-3, -55, 3] }
+  - fill: { block: oak_leaves, from: [-5, -55, 1], to: [-1, -54, 5] }
+  # A pond held by the stone around it, capped by the driver's fill.
+  - fill: { block: water, from: [3, -61, 2], to: [5, -61, 4] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, -6.5]
+    inventory:
+      # Two shovels: the zone digs more dirt than one shovel's durability takes (with one stone shovel, 0 of 3 runs passed: it broke mid-zone).
+      - { item: iron_shovel, count: 2 }
+      - { item: stone_axe, count: 1 }
+      - { item: stone_pickaxe, count: 1 }
+      - { item: dirt, count: 128 }
+
+client: { command: bun, cwd: ../.., args: [client-host.ts, drivers/level-parts.ts] }
+params:
+  # The zone's corners (arena-local x and z) and its walking level (feet height).
+  zone: { minX: -5, maxX: 6, minZ: -5, maxZ: 6 }
+  level: -60
+  # The gravel the setup stands on the hill: the driver fails the run when it is not there.
+  gravel: { from: { x: 2, y: -56, z: -3 }, to: { x: 4, y: -56, z: -1 } }
+
+goal:
+  kind: all
+  timeout: 600
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: air
+      positions: [[-5, -60, -5], [6, -57, 0], [3, -56, -2], [-3, -56, 3]]
+    - kind: blocksAt
+      block: dirt
+      positions: [[3, -61, 3], [5, -61, 4]]
+    - kind: blocksAt
+      block: stone
+      positions: [[0, -61, 5]]

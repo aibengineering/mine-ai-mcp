@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+
+name: template-builds-stone-wall
+tags: [acceptance]
+description: >-
+  The regional stone wall (a wall, not a house: no door, no sign, anchored by its first block) built from its template file
+  call by call, as the build skill sends it. The bill is 41 cobblestone; every cell of the wall and of the ring around it is
+  read back, so a block of the wrong kind, a missing merlon or a scaffold left standing fails the run.
+
+# The wall stands on dirt, a clear ground of 33 x 33 around it.
+reset:
+  - "fill -16 -60 -8 16 -40 24 air"
+
+geometry:
+  - fill: { block: dirt, from: [-16, -60, -8], to: [16, -60, 24] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: iron_shovel, count: 1 }
+      - { item: cobblestone, count: 41 }
+      - { item: dirt, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/template-build.ts
+
+params:
+  template: stone-wall
+  door: { x: 0, y: -59, z: 2 }
+  facing: north
+
+goal:
+  kind: all
+  timeout: 900
+  goals:
+    - { kind: completion, who: Actor }

@@ -10,6 +10,7 @@ import { escapeFire, lavaStepCells, type FireEscapeOutcome } from "./fire.js";
 import { buildLavaEscapeStep } from "./fire.js";
 import { pendingLifeSavingPlacements } from "../../world/life-saving-placements.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { ticksOnTime } from "../../world/world-age.js";
 
 test("lava contact includes the shallow body overlap missed by the swimming flag", () => {
@@ -660,10 +661,10 @@ for (const [rate, endMs] of [[20, 16_050], [10, 32_050]] as const) {
 for (const owner of ["Tom", "own", "none"]) {
   test(`a lava step in ${owner === "Tom" ? "a foreign" : owner} region ${owner === "Tom" ? "is recorded" : "needs no removal"}`, async () => {
     const { bot, clock, world } = burningScene({ cells: walledTwoCellPit(), position: IN_THE_PIT, carried: { cobblestone: 8 } });
-    setProtectedRegionsProvider(bot, () => owner === "none" ? [] : [{
+    setProtectedRegionsProvider(bot, () => owner === "none" ? [] : [protectedRegion({
       regionId: 7, owner: owner === "own" ? bot.username : owner, label: "pool", dimension: "overworld",
       min: { x: -5, y: 63, z: -5 }, max: { x: 5, y: 70, z: 5 },
-    }]);
+    })]);
     const step = await clock.settle(buildLavaEscapeStep(bot, world, new AbortController().signal), 3_000);
     assert.ok(step, "emergency placement is admitted");
     assert.equal(bot.blockAt(step.offset(0, -1, 0).floored())?.name, "cobblestone");

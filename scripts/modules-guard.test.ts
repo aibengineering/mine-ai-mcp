@@ -1,6 +1,6 @@
 // Exercise dependency stamps and the test-process guard in isolated trees.
 import { afterEach, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modulesHash } from "../tests/minecraft/shared/mirror-modules.ts";
@@ -95,17 +95,29 @@ test("preload rejects before loading tests and an override permits them", () => 
   expect(existsSync(marker)).toBe(true);
 });
 
+// The preload runs from a fixture tree in tmpdir() (tmpfs under WSL via scripts/test-tmpfs.ts), not the checkout:
+// the checkout's disk (9p on /mnt/c) is not the subject (test-writing T3). The inputs are the real sizes, so the hash
+// reads what a run reads. Analysis: .agent/reports/2026-12-02-modules-guard-overhead-analysis.md.
 test("guard preload fresh-process overhead averages under 30 ms", () => {
   const root = fixture();
-  const preload = join(import.meta.dir, "modules-guard-preload.ts");
+  copyFileSync(join(import.meta.dir, "..", "package.json"), join(root, "package.json"));
+  copyFileSync(join(import.meta.dir, "..", "bun.lock"), join(root, "bun.lock"));
+  cpSync(join(import.meta.dir, "..", "patches"), join(root, "patches"), { recursive: true });
+  mkdirSync(join(root, "node_modules"));
+  mkdirSync(join(root, "scripts"));
+  for (const name of ["modules-guard.ts", "modules-guard-preload.ts"]) copyFileSync(join(import.meta.dir, name), join(root, "scripts", name));
+  stampModules(root);
+  expect(checkModules(root).ok).toBe(true);
+  const preload = join(root, "scripts", "modules-guard-preload.ts");
   const empty = join(root, "empty.ts");
   writeFileSync(empty, "export {};\n");
   writeFileSync(join(root, "case.test.ts"), 'import { test } from "bun:test"; test("fixture", () => {});');
+  const options = { cwd: root, env: { ...process.env, RUN_GUARD_OVERRIDE: "" }, stdout: "ignore", stderr: "ignore" } as const;
   const times = [0, 0];
   for (let i = 0; i < 20; i++) {
     for (const index of i % 2 === 0 ? [0, 1] : [1, 0]) {
       const start = performance.now();
-      const child = Bun.spawnSync(["bun", "test", "--preload", index === 0 ? empty : preload, "case.test.ts"], { cwd: root, stdout: "ignore", stderr: "ignore" });
+      const child = Bun.spawnSync(["bun", "test", "--preload", index === 0 ? empty : preload, "case.test.ts"], options);
       times[index]! += performance.now() - start;
       expect(child.exitCode).toBe(0);
     }
@@ -113,4 +125,11 @@ test("guard preload fresh-process overhead averages under 30 ms", () => {
   const delta = (times[1]! - times[0]!) / 20;
   console.log(`modules guard fresh-process mean delta: ${delta.toFixed(2)} ms`);
   expect(delta).toBeLessThan(30);
+  // Control: the copied preload really is the guard. A pass where the guard never ran proves nothing.
+  unstampModules(root);
+  const refused = Bun.spawnSync(["bun", "test", "--preload", preload, "case.test.ts"], { ...options, stdout: "ignore", stderr: "pipe" });
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr.toString()).toContain("refused:");
+  expect(refused.stderr.toString()).toContain("bun install --frozen-lockfile");
+  expect(refused.stderr.toString()).toContain(root);
 });

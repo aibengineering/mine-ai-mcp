@@ -1,12 +1,14 @@
 // Collecting a block, and going to the nearest place she saw it when none is near; the words for a collect that found none.
+import { VIEW_PROTECTED_REGIONS_MAX_RADIUS } from "#src/actions/view-protected-regions/contract.ts";
 import type { ActOutcome } from "../body.ts";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { deathPlaces } from "../death-places.ts";
 import { carriesFamily } from "../inventory-room.ts";
-import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type SeenBlock } from "../runtime-client.ts";
+import { withPeerAreas } from "../protected-areas.ts";
+import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type ProtectedArea, type SeenBlock, type SignClaimFact } from "../runtime-client.ts";
 import { boatToMake } from "./boat-wood.ts";
-import { act, blocksBroken } from "./gather-action.ts";
+import { act, blocksBroken, keptWalk } from "./gather-action.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import { nearbyWoods, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
@@ -43,7 +45,7 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
       const collection = { observe: countBroken, breaksLeft, recipeInput, knowledge };
-      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
+      let step = await act(context, "collect_block", collectInput(context, block, count, breaksLeft(), recipeInput), `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
       if (step?.status === "failed") step = await checkToolReach(context, block, step, collection);
       const nearOutOfReach = step?.status === "failed" && step.toolOutOfReach === true;
       if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
@@ -57,6 +59,11 @@ export async function collectAll(context: GatherContext, targets: readonly (read
   return { status: "done", detail: done.join(", ") };
 }
 
+/** One `collect_block` of a fetch: within the fetch range, the recipe's input, the cave policy, a rare drop's breaks left, and the step's `ignore_claims` (spec 2026-11-25-sign-claims D6). */
+function collectInput(context: GatherContext, block: string, count: number, breaksLeft: number | null, recipeInput: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft !== null && { max_breaks: breaksLeft }), ...(context.ignoreClaims === true && { ignore_claims: true }) };
+}
+
 /** The nearest places looked at, at most, in one gathering. */
 const FAR_CANDIDATES = 256;
 /**
@@ -64,6 +71,11 @@ const FAR_CANDIDATES = 256;
  * rescans a chunk loaded again after 10 minutes, so its record catches up with the world anyway.
  */
 const triedPlaces = new WeakMap<BotRuntime, Set<string>>();
+/**
+ * Far places whose collect passed others' claimed blocks over, by bot, for this run (plan 2026-11-25-sign-claims-a3
+ * T15): not empty, so a near search that passed claims over again does not forget them; one that passed none over does.
+ */
+const claimKeptPlaces = new WeakMap<BotRuntime, Set<string>>();
 
 /** The codes of a collect that found no matching block within range or loaded. */
 const NO_NEAR_CODES: readonly string[] = ["NO_TARGET_IN_RANGE", "NO_LOADED_MATCHING_TARGETS"];
@@ -128,29 +140,52 @@ export function isSourceMiss(step: Extract<GatherResult, { status: "failed" }>):
  * nearest first, at any distance, never one she found empty already nor one holding a protected area: gathering is
  * mining, and the blocks of a protected area are its walls (owner, 2026-10-07: "skip entirely protected things"; live
  * 2026-10-04: the nearest oak logs Ayla had seen were her own houses'). The near search still takes the free blocks
- * around them.
+ * around them. Others' sign claims (`claims`, never the bot's own) are kept off the same way unless `ignoreClaims`
+ * (spec 2026-11-25-sign-claims D6): a fact and a default, the model's `ignore_claims` overrides it.
  */
-export async function knownPlaces(runtime: BotRuntime, block: string, from: Position): Promise<readonly SeenBlock[]> {
-  return (await readKnownPlaces(runtime, block, from)).values;
+export async function knownPlaces(runtime: BotRuntime, block: string, from: Position, claims: readonly SignClaimFact[] = [], ignoreClaims = false): Promise<readonly SeenBlock[]> {
+  return (await readKnownPlaces(runtime, block, from, claims, ignoreClaims)).values;
 }
 
-/** Filtering keeps public candidates unchanged, but never turns a hidden raw candidate into absence proof. */
-async function readKnownPlaces(runtime: BotRuntime, block: string, from: Position, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
+/**
+ * {@link knownPlaces} with whether the read proves the record's absence: a protected area filters its places out, but a
+ * partial read, a place already tried or a place an others' claim hid never turns a hidden candidate into absence proof.
+ */
+async function readKnownPlaces(runtime: BotRuntime, block: string, from: Position, claims: readonly SignClaimFact[], ignoreClaims = false, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
   const tried = triedSet(runtime);
-  const areas = await runtime.readProtectedRegions().catch(() => ({ values: [], complete: false }));
-  const guarded = (x: number, z: number) => areas.values.some((area) => area.min.x <= x + 8 && area.max.x >= x - 8 && area.min.z <= z + 8 && area.max.z >= z - 8);
+  // Copied before the reads: the agent's list is refreshed in place while this awaits.
+  const claimed = ignoreClaims ? [] : [...claims];
+  const own = await runtime.readProtectedRegions().catch(() => ({ values: [], complete: false }));
   // Read once (live 2026-10-04: one query per place, through thousands of chunks, held Ayla still for minutes).
   const read = await runtime.readSeenPlaces(block, from, FETCH_RANGE, FAR_CANDIDATES, dimension).catch(() => ({ values: [], complete: false }));
-  return {
-    values: read.values.filter((place) => !tried.has(`${place.x},${place.z}`) && !guarded(place.x, place.z)),
-    complete: read.complete === true && areas.complete === true && read.values.length < FAR_CANDIDATES && !read.values.some((place) => tried.has(`${place.x},${place.z}`)),
-  };
+  const places = read.values.filter((place) => !tried.has(`${place.x},${place.z}`));
+  const complete = read.complete === true && own.complete === true && read.values.length < FAR_CANDIDATES && places.length === read.values.length;
+  if (places.length === 0) return { values: places, complete };
+  const areas = await areasAround(runtime, own.values, from, places);
+  const claimedAt = (place: SeenBlock) => claimed.some((claim) => sameDimension(claim.dimension, place.dimension) && nearBox(claim, place));
+  const guarded = (place: SeenBlock) => areas.some((area) => nearBox(area, place)) || claimedAt(place);
+  return { values: places.filter((place) => !guarded(place)), complete: complete && !places.some(claimedAt) };
 }
 
-function triedSet(runtime: BotRuntime): Set<string> {
-  const tried = triedPlaces.get(runtime) ?? new Set<string>();
-  triedPlaces.set(runtime, tried);
-  return tried;
+/**
+ * The protected areas that keep far `places` off: hers and the other bots' (plan 2026-11-25-sign-claims-a3 T15), the
+ * latter read around `from` out to the farthest place. Either read failing leaves the other (a place is then offered as
+ * before; the runtime still refuses a protected block).
+ */
+async function areasAround(runtime: Pick<BotRuntime, "peerRegions">, own: readonly ProtectedArea[], from: Position, places: readonly SeenBlock[]): Promise<readonly ProtectedArea[]> {
+  const farthest = Math.max(...places.map((place) => Math.hypot(place.x - from.x, place.z - from.z)));
+  // Whole blocks: the tool takes an integer radius, and a refused read would leave her own areas only (task review F1).
+  // The tool's widest read (plan sign-claims-a3 A9: a place past it is not checked against the other bots' areas).
+  const radius = Math.min(VIEW_PROTECTED_REGIONS_MAX_RADIUS, Math.ceil(farthest + KEEP_OFF));
+  return withPeerAreas(own, runtime, from, radius);
+}
+
+/** How near a box a far place (a chunk middle, standing for its chunk) is kept off: half a chunk. */
+const KEEP_OFF = 8;
+
+/** `place` lies within {@link KEEP_OFF} blocks of `box` across the ground. */
+function nearBox(box: { readonly min: Position; readonly max: Position }, place: { readonly x: number; readonly z: number }): boolean {
+  return box.min.x <= place.x + KEEP_OFF && box.max.x >= place.x - KEEP_OFF && box.min.z <= place.z + KEEP_OFF && box.max.z >= place.z - KEEP_OFF;
 }
 
 /** Horizontal distance from `from` to a known place. */
@@ -164,17 +199,53 @@ function nearer(from: Position, current: SeenBlock | undefined, candidate: SeenB
 }
 
 /**
+ * When others' claims kept off every far place she knows of `block` (none offered with them): the nearest of those
+ * places, null when there is none or claims were not weighed.
+ */
+async function nearestClaimedOnly(context: Pick<GatherContext, "runtime" | "claims" | "ignoreClaims">, block: string, from: Position): Promise<SeenBlock | null> {
+  if (context.ignoreClaims === true || (context.claims ?? []).length === 0) return null;
+  return (await knownPlaces(context.runtime, block, from, [], true))[0] ?? null;
+}
+
+/** The end of the words for a known place others claimed: a far fetch with the override goes there itself. */
+const CLAIMED_ELSE = "explore for it (toward land you have not seen), use another material, or say so";
+
+/** The run's set of places of `runtime` in `byBot`, made on first use. */
+function placeSet(byBot: WeakMap<BotRuntime, Set<string>>, runtime: BotRuntime): Set<string> {
+  const places = byBot.get(runtime) ?? new Set<string>();
+  byBot.set(runtime, places);
+  return places;
+}
+const triedSet = (runtime: BotRuntime) => placeSet(triedPlaces, runtime);
+const claimKeptSet = (runtime: BotRuntime) => placeSet(claimKeptPlaces, runtime);
+
+/**
  * A near search that found none has looked at every place within its range: the record's places there are stale
  * (cut since, or never what the record says) and are not offered again this run (live 2026-10-07: spruce "seen" 6
  * blocks from Ayla, none loaded; `explore` kept sending her back to it, `get_items` found none, for 15 minutes).
+ * A search that passed others' claims over (`passedOver` not null: the claims of the brain's list) is not empty there:
+ * a place near one of them, or one kept for a claim earlier this run, stays for a later fetch with `ignore_claims`
+ * (plan 2026-11-25-sign-claims-a3 T15). A claim the brain's list lacks (past its 200) still marks its place: accepted, rare.
  */
-async function forgetEmptyNear(runtime: BotRuntime, block: string, here: Position): Promise<void> {
+async function forgetEmptyNear(runtime: BotRuntime, block: string, here: Position, passedOver: readonly SignClaimFact[] | null = null): Promise<void> {
   const tried = triedSet(runtime);
+  const kept = passedOver === null ? new Set<string>() : claimKeptSet(runtime);
+  // Copied before the read: the agent's list is refreshed in place while this awaits.
+  const claimed = [...passedOver ?? []];
   for (const place of await runtime.seenPlaces(block, here, 0, FAR_CANDIDATES).catch(() => [])) {
     if (Math.hypot(place.x - here.x, place.z - here.z) > FETCH_RANGE) break;
-    tried.add(`${place.x},${place.z}`);
+    const key = `${place.x},${place.z}`;
+    if (kept.has(key) || claimed.some((claim) => sameDimension(claim.dimension, place.dimension) && nearBox(claim, place))) continue;
+    tried.add(key);
   }
 }
+
+/**
+ * The runtime passed others' claimed blocks over and offered `ignore_claims` (its `claimsPassedOver` words, kept by
+ * {@link keepClaimWords} through a far fetch's later failures): the place is not empty.
+ */
+const offersIgnoreClaims = (detail: string): boolean => detail.includes("ignore_claims");
+const passedClaimsOver = (result: GatherResult): boolean => result.status === "failed" && offersIgnoreClaims(result.detail);
 
 /** Observers and recipe inputs shared by a gathering's near and far collections. */
 interface FarCollection {
@@ -193,12 +264,12 @@ async function collectAtPlace(context: GatherContext, block: string, count: numb
   context.progress?.(`going ${way} to the ${block} ${notOpen(seen) ? `seen there (${skyPhrase(seen.sky)})` : "seen there"}, for ${purpose}`);
   context.heading?.({ x: seen.x, z: seen.z });
   // A place seen open to the sky is walked to on its open floor, never a cave floor under it; a roofed, under-water or unmarked one keeps the floor nearest her height.
-  const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), ...(seen.sky === "open" && { open_floor: true }), range: 12 }, why);
+  const there = await keptWalk(context, { x: seen.x, z: seen.z, near_y: Math.floor(here.y), ...(seen.sky === "open" && { open_floor: true }), range: 12 }, why);
   context.heading?.(null);
   if (there !== null) return { snapshot: await context.runtime.status(), result: there, navigationFailed: true };
   const { observe, breaksLeft, recipeInput } = collection;
   const source = recipeInput.drop === undefined ? block : `${String(recipeInput.drop)} from ${block}`;
-  let result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, undefined, observe);
+  let result = await act(context, "collect_block", collectInput(context, block, count, breaksLeft(), recipeInput), `Gather ${count} ${source} for ${purpose}.`, undefined, observe);
   if (result?.status === "failed") result = await checkToolReach(context, block, result, collection);
   return { snapshot: await context.runtime.status(), result, navigationFailed: false };
 }
@@ -221,7 +292,12 @@ function exhaustedSource(context: GatherContext, block: string, failed: GatherRe
     ? { sourceExhausted: block } : {};
 }
 
-/** Try known far sources after a near miss; only complete, safe searches may prove exhaustion. */
+/**
+ * None of `block` near that she may take: the nearest places she knows of ({@link knownPlaces}), at any distance, walked
+ * to and collected there (owner, 2026-10-07: "return the closest known resource and that's it"; a way over deep water
+ * needs a boat, and `navigate` says so). Null when collected, else what went wrong; with no place known, she is told to
+ * explore. Only a complete, safe search of places no claim hid may prove the source exhausted.
+ */
 async function fetchFarther(context: GatherContext, block: string, count: number, purpose: string, failed: GatherResult, collection: FarCollection): Promise<GatherResult | null> {
   const tried = triedSet(context.runtime);
   let snapshot = await context.runtime.status();
@@ -229,17 +305,23 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   const { position: start, dimension } = snapshot;
   const code = failed.status === "failed" ? errorCode(failed.detail) : null;
   // Trees near that none could be reached are as good as none (live 2026-10-10: the same unreachable trees, round after round).
-  if (code !== null && EMPTY_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, start);
-  const read = await readKnownPlaces(context.runtime, block, start, dimension);
-  let complete = read.complete && snapshot.health > 0;
+  if (code !== null && EMPTY_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, start, passedClaimsOver(failed) ? context.claims ?? [] : null);
+  const read = await readKnownPlaces(context.runtime, block, start, context.claims ?? [], context.ignoreClaims, dimension);
+  // A near search that passed others' claims over found the place claimed, not empty.
+  let complete = read.complete && snapshot.health > 0 && !passedClaimsOver(failed);
   // Places the record says lie under ground, under water or under a roof are walked after the open ones; the rest keep their order.
   const places = [...read.values.filter((place) => !notOpen(place)), ...read.values.filter((place) => notOpen(place))];
   if (places.length === 0) {
     const why = failed.status === "failed" ? ` (${failed.detail})` : "";
+    const claimed = await nearestClaimedOnly(context, block, start);
+    const farther = claimed !== null
+      ? `the ${block} you know of farther away lies in places others claimed with a sign: add "ignore_claims":true to take it anyway, ${CLAIMED_ELSE}`
+      : `you know of none farther away outside protected areas: ${CLAIMED_ELSE}`;
     snapshot = await context.runtime.status();
-    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}` };
+    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete && claimed === null, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and ${farther}${why}` };
   }
   let last = failed;
+  let offer = claimOffer(failed, start, null);
   // The hints name the nearest place of each kind, by distance from where she stood (the walk visits open places first).
   let nearestAcross: SeenBlock | undefined;
   let wet = 0;
@@ -272,7 +354,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     const step = attempt.result;
     if (attempt.navigationFailed && step !== null) {
       // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
-      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return { ...step, unavailable: block };
+      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return keepClaimWords({ ...step, unavailable: block }, offer);
       // A failed walk after a tool out of reach is still that miss: the words name the places left.
       last = failed.status === "failed" && failed.toolOutOfReach === true && step.status === "failed" ? { ...step, toolOutOfReach: true } : step;
       // The same water lies between her and any farther place: none is walked to (live 2026-10-10 run 10: ~1500 blocks swum). A nearer one is still walked.
@@ -289,16 +371,40 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     }
     if (step === null) return null;
     last = step;
-    if (step.status !== "failed" || !noneUsableNear(step)) return step.status === "failed" ? { ...step, unavailable: block } : step;
-    if (isSourceMiss(step)) unresolved -= 1;
-    tried.add(`${seen.x},${seen.z}`);
+    if (step.status !== "failed" || !noneUsableNear(step)) return step.status === "failed" ? keepClaimWords({ ...step, unavailable: block }, offer) : step;
+    offer = claimOffer(step, seen, offer);
+    // Claimed blocks passed over there (a claim the runtime learnt on the way): not empty, so no proof the source is exhausted, and kept for a fetch with the flag.
+    const passedOver = passedClaimsOver(step);
+    if (passedOver) complete = false;
+    else if (isSourceMiss(step)) unresolved -= 1;
+    (passedOver ? claimKeptSet(context.runtime) : tried).add(`${seen.x},${seen.z}`);
     if (!sameDimension(snapshot.dimension, dimension)) break;
   }
   if (tries === 0) snapshot = await context.runtime.status();
   if (deepWater !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? deepWater, failed) };
   if (tries === 0 && wet > 0 && nearestWet !== undefined) return { status: "failed", unavailable: block, detail: wetPlacesHint(block, wet, nearestWet, failed) };
   if (tries === 0 && nearestAcross !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross, failed) };
-  return last.status === "failed" ? { ...last, unavailable: block, ...exhaustedSource(context, block, failed, complete && unresolved === 0, snapshot, initial) } : last;
+  return last.status === "failed" ? keepClaimWords({ ...last, unavailable: block, ...exhaustedSource(context, block, failed, complete && unresolved === 0, snapshot, initial) }, offer) : last;
+}
+
+/** A collect of this fetch that passed others' claimed blocks over and offered `ignore_claims`, in the runtime's words, and where it searched. */
+interface ClaimOffer { readonly detail: string; readonly x: number; readonly z: number }
+
+/** The offer of `result` collected around `at`, else `earlier` (the latest offer of the fetch is kept). */
+function claimOffer(result: GatherResult, at: { readonly x: number; readonly z: number }, earlier: ClaimOffer | null): ClaimOffer | null {
+  if (result.status !== "failed" || !passedClaimsOver(result)) return earlier;
+  return { detail: result.detail, x: Math.floor(at.x), z: Math.floor(at.z) };
+}
+
+/**
+ * A far fetch's failure with the latest offer of `ignore_claims` kept (plan 2026-11-25-sign-claims-a2 T10b): a collect
+ * passed others' claimed blocks over and said so; the failures after it would replace its words, and the model would
+ * never read its way past the claim. The place is named: she has walked away from it since. A result that offers the
+ * flag itself, or one with no offer before it, is returned unchanged.
+ */
+function keepClaimWords(result: GatherResult, offer: ClaimOffer | null): GatherResult {
+  if (offer === null || result.status !== "failed" || result.detail.includes("ignore_claims")) return result;
+  return { ...result, detail: `${result.detail}; where you searched around ${offer.x} ${offer.z}: ${offer.detail}` };
 }
 
 /** Name wet sightings without offering a trip to a possibly submerged source. */
@@ -333,20 +439,26 @@ const COMPASS = ["east", "south-east", "south", "south-west", "west", "north-wes
  * (the bot data's explored chunks), how far and which way, or that it knows of none; the model decides what to do (go there, use another
  * material, tell whoever asked). Other failures are passed on as they are.
  */
-export async function notNear(context: Pick<GatherContext, "runtime">, block: string, detail: string, outOfReach = false): Promise<string> {
+export async function notNear(context: Pick<GatherContext, "runtime" | "claims" | "ignoreClaims">, block: string, detail: string, outOfReach = false): Promise<string> {
   const code = errorCode(detail);
   // No code: already worded. `outOfReach` (a tool out of reach): a refusal or a failed walk is worded too.
   if (code === null || (!NO_NEAR_CODES.includes(code) && (!outOfReach || LOOP_READ_CODES.includes(code)))) return detail;
   const snapshot = await context.runtime.status();
   const { position: here, dimension } = snapshot;
   // Only a search that found none within range proves the record near her stale (a walk may stop beside unsearched places).
-  if (NO_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, here);
+  // After a far fetch, `detail` keeps its claim words (keepClaimWords): what was passed over near here stays (task review F2).
+  if (NO_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, here, offersIgnoreClaims(detail) ? context.claims ?? [] : null);
   // A place she may still take from in this world, else one seen in another dimension.
   const elsewhere = await context.runtime.seenAt(block, here, FETCH_RANGE).catch(() => null);
-  const places = await knownPlaces(context.runtime, block, here);
+  const places = await knownPlaces(context.runtime, block, here, context.claims ?? [], context.ignoreClaims);
   const seen = places[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);
   const near = `no ${block} within ${FETCH_RANGE} blocks`;
-  if (seen === null) return `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
+  if (seen === null) {
+    // A collect_block searches only around her: the claimed place is named, for a walk there of the model's own.
+    const claimed = await nearestClaimedOnly(context, block, here);
+    if (claimed === null) return `${near}, and you know of none farther away: ${CLAIMED_ELSE} (${detail})`;
+    return `${near}; you saw some ${describeWay(here, claimed)}, around ${claimed.x} ${claimed.z}, in a place others claimed with a sign: go_to there, then collect_block with "ignore_claims":true to take it anyway (or get_items with "ignore_claims":true, which walks there itself); or ${CLAIMED_ELSE} (${detail})`;
+  }
   if (!sameDimension(seen.dimension, dimension)) return `${near}; you saw some in ${seen.dimension.replaceAll("_", " ")} around ${seen.x} ${seen.z} (${detail})`;
   if (!notOpen(seen)) {
     if (isWet(seen)) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;

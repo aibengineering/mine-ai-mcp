@@ -1,9 +1,10 @@
 import { HORIZONTAL_TICKS_PER_BLOCK } from "../goals/index.js";
 import { createMovements } from "../runtime.js";
+import { packKey } from "../world/world.js";
 import { BREAK_OPENS_INTO_LIQUID } from "../movements/policy.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { type LoadedBlock, loadedObservation } from "../world/world.js";
-import { DEEP_WATER_REASON, TERRAIN_BREAK_PENALTY, fallbackScaffoldItem } from "./movement-policy.js";
+import { DEEP_WATER_REASON, TERRAIN_BREAK_PENALTY, fallbackScaffoldItem, openRegionKey, preferredScaffoldItem, regionsLeftShut } from "./movement-policy.js";
 import { Vec3 } from "vec3";
 import type { Item } from "prismarine-item";
 import { blockClass, observeMineflayerBlock } from "./world.js";
@@ -109,6 +110,7 @@ test("the scaffold is whatever the inventory holds when it is read, and names th
   assert.deepEqual(createMovements(nether).scaffold, {
     itemType: netherrack.type,
     stateId: registry.blocksByName.netherrack!.defaultState,
+    reserve: 0,
   });
   assert.equal(createMovements(nether, { protectedScaffoldNames: ["netherrack"] }).scaffold, null);
   assert.equal(createMovements(nether, { scaffolding: false }).scaffold, null);
@@ -120,6 +122,7 @@ test("the scaffold is whatever the inventory holds when it is read, and names th
     itemType: registry.itemsByName.basalt!.id,
     stateId: basalt.defaultState,
     stateIdByAxis: { x: basalt.minStateId, y: basalt.defaultState, z: basalt.maxStateId },
+    reserve: 0,
   });
   const cobblestone = { type: registry.itemsByName.cobblestone!.id, name: "cobblestone", count: 16 };
   assert.equal("stateIdByAxis" in (createMovements(botCarrying({ cobblestone: 16 })).scaffold ?? {}), false);
@@ -298,6 +301,19 @@ test("scaffold admission follows other mobs moving into and out of a placement c
   assert.equal(policy.decidePlace(target.x, target.y, target.z, world).kind, "prohibited");
 });
 
+test("a cell the caller names is no scaffold's: placing there is refused with the reason, every other cell stays open, walking is untouched", () => {
+  const bot = botCarrying();
+  const named = { x: 1, y: 64, z: 0 };
+  const policy = createMovements(bot, { scaffoldRefusedCells: new Set([packKey(named.x, named.y, named.z)]) });
+  const refusal = policy.decidePlace(named.x, named.y, named.z, world);
+  assert.equal(refusal.kind, "prohibited");
+  if (refusal.kind === "prohibited") assert.match(refusal.reason, /cell kept for the structure's own block/);
+  assert.equal(policy.decidePlace(named.x + 1, named.y, named.z, world).kind, "allowed", "the cell beside it");
+  assert.equal(policy.decidePlace(named.x, named.y + 1, named.z, world).kind, "allowed", "the cell above it");
+  assert.equal(policy.decideStep(named.x, named.y, named.z, world).kind, "allowed", "walking through stays allowed");
+  assert.equal(createMovements(bot).decidePlace(named.x, named.y, named.z, world).kind, "allowed", "no names: as before");
+});
+
 test("a protected region refuses route digging and scaffolding in it, but not walking, other dimensions or its owner's build", () => {
   const bot = createFakeBot({ username: "Ayla" }).bot;
   let regions: readonly ProtectedRegion[] = [];
@@ -308,7 +324,7 @@ test("a protected region refuses route digging and scaffolding in it, but not wa
   assert.equal(policy.evaluateBreak(stone, inside, world).decision.kind, "penalized", "nothing protected yet");
 
   // Read live: a region added after the policy was made applies to its next check.
-  regions = [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }];
+  regions = [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house", heldBy: "Ayla", peer: false }];
   const refusal = { kind: "prohibited", reason: "inside protected region #1 'small medieval house' (owner Ayla)" };
   assert.deepEqual(policy.evaluateBreak(stone, inside, world).decision, refusal);
   assert.deepEqual(policy.confirmBreak(stone, { x: 2, y: 66, z: 2 }, world), refusal);
@@ -322,6 +338,57 @@ test("a protected region refuses route digging and scaffolding in it, but not wa
 
   bot.game.dimension = "the_nether";
   assert.equal(policy.evaluateBreak(stone, inside, world).decision.kind, "penalized", "an overworld region stays in the overworld");
+});
+
+test("a region another bot holds is refused by name, never exempt as the bot's own build, and no escape opens it", () => {
+  const bot = createFakeBot({ username: "Ayla" }).bot;
+  // Tom's file holds a region made "for" Ayla: owner Ayla, held by Tom.
+  const forAyla: ProtectedRegion = { regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "Tom's build", heldBy: "Tom", peer: true };
+  const own: ProtectedRegion = { ...forAyla, regionId: 2, min: { x: 10, y: 64, z: 0 }, max: { x: 12, y: 66, z: 2 }, label: "mine", heldBy: "Ayla", peer: false };
+  setProtectedRegionsProvider(bot, () => [forAyla, own]);
+  const policy = createMovements(bot);
+  const stone = observed(bot, "stone");
+  const refusal = { kind: "prohibited", reason: "inside Tom's protected area 'Tom's build' (owner Ayla)" };
+  assert.deepEqual(policy.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision, refusal, "named by its holder, with no id the model could release");
+  assert.deepEqual(createMovements(bot, { ignoreRegionsOwnedBy: "ayla" }).evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision, refusal, "owner Ayla does not make it Ayla's own");
+  assert.equal(createMovements(bot, { ignoreRegionsOwnedBy: "ayla" }).evaluateBreak(stone, { x: 11, y: 64, z: 1 }, world).decision.kind, "penalized", "her own region stays hers");
+
+  const escape = policy.ownRegionEscape;
+  assert.ok(escape);
+  assert.equal(escape.inside(1, 64, 1), false, "standing in a peer's region is not an own-region escape");
+  assert.equal(escape.inside(11, 64, 1), true, "standing in her own is");
+  escape.open();
+  assert.deepEqual(policy.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision, refusal, "an opened escape still keeps the peer's region shut");
+  assert.equal(policy.evaluateBreak(stone, { x: 11, y: 64, z: 1 }, world).decision.kind, "penalized", "and opens her own");
+  escape.close();
+});
+
+test("openRegions opens only the named regions for this policy: a second region of the same holder stays shut", () => {
+  const bot = createFakeBot({ username: "Ayla" }).bot;
+  const room: ProtectedRegion = { regionId: 4, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Someone", label: "room", heldBy: "Tom", peer: true };
+  const shed: ProtectedRegion = { ...room, regionId: 5, min: { x: 10, y: 64, z: 0 }, max: { x: 12, y: 66, z: 2 }, label: "shed" };
+  setProtectedRegionsProvider(bot, () => [room, shed]);
+  const stone = observed(bot, "stone");
+  const opened = createMovements(bot, { openRegions: new Set([openRegionKey(room)]) });
+  assert.equal(opened.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "penalized", "the opened room");
+  assert.equal(opened.decidePlace(1, 65, 1, world).kind, "allowed", "a placement in the opened room");
+  assert.deepEqual(opened.evaluateBreak(stone, { x: 11, y: 64, z: 1 }, world).decision,
+    { kind: "prohibited", reason: "inside Tom's protected area 'shed' (owner Someone)" }, "the shed, not opened");
+  assert.equal(createMovements(bot).evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "prohibited", "another policy keeps the room shut");
+});
+
+test("regionsLeftShut keeps one frozen array per provider array and rebuilds it for a new one", () => {
+  const room: ProtectedRegion = { regionId: 4, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Someone", label: "room", heldBy: "Tom", peer: true };
+  const shed: ProtectedRegion = { ...room, regionId: 5, label: "shed" };
+  const shut = regionsLeftShut(new Set([openRegionKey(room)]));
+  const regions = [room, shed];
+  const first = shut(regions);
+  assert.deepEqual(first, [shed]);
+  assert.ok(Object.isFrozen(first));
+  assert.equal(shut(regions), first, "the same array across two breaks with nothing changed");
+  const fresh = shut([room, shed, { ...shed, regionId: 6 }]);
+  assert.notEqual(fresh, first, "a new provider array is filtered anew");
+  assert.deepEqual(fresh.map((region) => region.regionId), [5, 6]);
 });
 
 test("a sealed pit's guard cells refuse route digging but not placing or walking", () => {
@@ -479,4 +546,52 @@ test("an escape may open into flowing water only: a source or lava beside the br
   assert.equal(beside(lava, false, "lava"), false, "lava stays refused");
   assert.equal(beside(water, false, "water"), true, "flowing water with nothing under it is let through in an escape");
   assert.equal(policy.opensOnlyIntoFlowingWater!(at.x, at.y, at.z, new MemoryWorld()), false, "nothing opened: no exception needed");
+});
+
+test("a reserved item at its reserve is not chosen, and the next admitted kind is", () => {
+  const dirtOnly = botCarrying({ dirt: 5 });
+  assert.equal(preferredScaffoldItem(dirtOnly, new Set(), new Map([["dirt", 5]])), null);
+  assert.equal(createMovements(dirtOnly, { reservedScaffoldCounts: new Map([["dirt", 5]]) }).scaffold, null);
+  const both = botCarrying({ dirt: 5, cobblestone: 7 });
+  const chosen = createMovements(both, { reservedScaffoldCounts: new Map([["dirt", 5]]) }).scaffold;
+  assert.equal(chosen?.itemType, both.registry.itemsByName.cobblestone!.id, "the policy's next admitted kind");
+  assert.equal(chosen?.reserve, 0, "an unreserved kind has no reserve");
+  // One above its reserve the item is chosen again, and the selection carries the reserve.
+  const spare = createMovements(dirtOnly, { reservedScaffoldCounts: new Map([["dirt", 4]]) }).scaffold;
+  assert.equal(spare?.itemType, dirtOnly.registry.itemsByName.dirt!.id);
+  assert.equal(spare?.reserve, 4);
+  assert.equal(createMovements(dirtOnly).scaffold?.reserve, 0, "no reserve_items: nothing kept back");
+});
+
+test("the reserve counts every stack of the item, not the first", () => {
+  const bot = botCarrying({ dirt: 70 });
+  assert.equal(bot.inventory.items().filter((item) => item.name === "dirt").length, 2, "70 dirt fill a stack of 64 and one of 6");
+  assert.equal(preferredScaffoldItem(bot, new Set(), new Map([["dirt", 70]])), null, "70 carried, 70 reserved");
+  assert.equal(preferredScaffoldItem(bot, new Set(), new Map([["dirt", 69]]))?.name, "dirt", "one above the reserve");
+  assert.equal(preferredScaffoldItem(bot, new Set(), new Map([["dirt", 10]]))?.name, "dirt", "a reserve under the first stack's count");
+});
+
+test("the reserve is read live: the item is skipped once the stack is spent down to it", () => {
+  const { bot, inventory } = createFakeBot({ carried: { dirt: 5 } });
+  const policy = createMovements(bot, { reservedScaffoldCounts: new Map([["dirt", 4]]) });
+  assert.equal(policy.scaffold?.reserve, 4, "5 carried, 4 reserved");
+  (inventory.updateSlot as (slot: number, item: Item | null) => void).call(inventory, 36, null);
+  assert.equal(policy.scaffold, null, "nothing carried");
+});
+
+test("the fallback skips an item at its reserve and takes the other common block", () => {
+  const bot = versioned([{ name: "stone", count: 80 }, { name: "oak_planks", count: 40 }]);
+  assert.equal(fallbackScaffoldItem(bot)?.name, "stone", "the one carried most of");
+  assert.equal(fallbackScaffoldItem(bot, new Set(), new Map([["stone", 80]]))?.name, "oak_planks");
+  assert.equal(fallbackScaffoldItem(bot, new Set(), new Map([["stone", 79]]))?.name, "stone", "one spare above the reserve");
+  assert.equal(fallbackScaffoldItem(bot, new Set(), new Map([["stone", 80], ["oak_planks", 40]])), null);
+  const selection = createMovements(bot, { scaffoldFallback: true, reservedScaffoldCounts: new Map([["stone", 79]]) }).scaffold;
+  assert.equal(selection?.itemType, bot.registry.itemsByName.stone!.id);
+  assert.equal(selection?.reserve, 79);
+});
+
+test("a name both kept and reserved is never placed: the name wins", () => {
+  const bot = botCarrying({ dirt: 64 });
+  const policy = createMovements(bot, { protectedScaffoldNames: ["dirt"], reservedScaffoldCounts: new Map([["dirt", 1]]) });
+  assert.equal(policy.scaffold, null);
 });

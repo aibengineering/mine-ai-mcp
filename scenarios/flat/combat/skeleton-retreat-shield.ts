@@ -2,6 +2,7 @@ import type { HostileContext } from "../../../src/survival/control/combat/contex
 import { executeHostileResponse } from "../../../src/survival/control/combat/respond.ts";
 import { completeResponse, encounterReceipt } from "../../../src/survival/control/combat/settlement.ts";
 import { CombatPerception } from "../../../src/survival/perception/combat/observations.ts";
+import { FoeMarks } from "../../../src/survival/state/foe-marks.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
 import { standStill } from "../../src/runtime.ts";
 import type { MineAiScenario } from "../../src/scenario-client.ts";
@@ -20,7 +21,7 @@ export const run: MineAiScenario = async (context) => {
     signal.throwIfAborted();
     await bot.waitForTicks(1);
   }
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   let shots = 0,
     blocked = 0,
     guardedTicks = 0,
@@ -74,6 +75,7 @@ export const run: MineAiScenario = async (context) => {
       perception,
       resolvedIds: perception.resolvedIds,
       attackerIds: new Set([skeleton.id]),
+      foes: perception.foes,
     };
     log(`RETREAT_START ${JSON.stringify({ healthBefore, start, shots, skeleton: skeleton.position })}`);
     using scenarioCombat1 = new ScenarioCombat(bot, navigation);

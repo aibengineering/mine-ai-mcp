@@ -10,16 +10,17 @@ import { footprintStandsOnCell } from "./player-physics.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { confirmFakeDigs } from "../test-support/life-saving-placements.js";
+import { protectedRegion } from "../test-support/protected-region.js";
 import * as placements from "./life-saving-placements.js";
 import { regionChangeRefusal, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
 import { isBurning, isInFire, isInLava } from "../survival/perception/body.js";
 import { burnLeft, recordFireContact } from "../survival/perception/burn.js";
 
 const CELL = new Vec3(2, 64, 0);
-const REGION: ProtectedRegion = {
+const REGION: ProtectedRegion = protectedRegion({
   regionId: 7, owner: "Tom", label: "garden", dimension: "overworld",
   min: { x: -20, y: 63, z: -20 }, max: { x: 20, y: 70, z: 20 },
-};
+});
 
 function scene(simulatePhysics = false, confirmsDigs = true) {
   const fixture = createFakeBot({

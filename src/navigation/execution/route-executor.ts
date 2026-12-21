@@ -330,6 +330,8 @@ export class RouteExecutor {
       invalidated: this.#invalidatedResult,
     });
     if (issued) this.request.passages.remember(opened);
+    // A click that went out may have placed its block before the cut: the run's owner is told, confirmed or not (it digs what it finds).
+    if (result.kind === "cancelled" && issued && operation.kind === "place") this.request.placementCutAfterClick?.(operation);
     if (result.kind === "cancelled" || result.kind === "invalidated") return result;
     const failed = { kind: operation.kind, position };
     if (result.kind === "effect_failed") {

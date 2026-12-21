@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+
+name: template-builds-log-palisade
+tags: [acceptance]
+description: >-
+  The regional log palisade (a wall, not a house: no door, no sign, anchored by its first block) built from its template
+  file call by call, as the build skill sends it. The bill is 27 oak_log; every cell of the palisade and of the ring around
+  it is read back, so a block of the wrong kind, a log on the wrong axis or a scaffold left standing fails the run.
+
+# The palisade stands on dirt, a clear ground of 33 x 33 around it.
+reset:
+  - "fill -16 -60 -8 16 -40 24 air"
+
+geometry:
+  - fill: { block: dirt, from: [-16, -60, -8], to: [16, -60, 24] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: iron_shovel, count: 1 }
+      - { item: oak_log, count: 27 }
+      - { item: dirt, count: 32 }
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/template-build.ts
+
+params:
+  template: log-palisade
+  door: { x: 0, y: -59, z: 2 }
+  facing: north
+
+goal:
+  kind: all
+  timeout: 900
+  goals:
+    - { kind: completion, who: Actor }

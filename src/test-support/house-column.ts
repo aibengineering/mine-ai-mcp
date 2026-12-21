@@ -38,5 +38,5 @@ export function houseRoomColumn(x: number, z: number, floorY: number, ridge: Fak
 
 /** The protected region of a house standing on a footing: feet level up to the ridge, around x 3, z 0 and a few blocks each way. */
 export function houseRegionAround(footingY: number, owner = "Tom") {
-  return [{ regionId: 1, dimension: "overworld", min: { x: -8, y: footingY + 1, z: -8 }, max: { x: 12, y: footingY + 1 + RIDGE_ABOVE_FEET, z: 8 }, owner, label: "house" }];
+  return [{ regionId: 1, dimension: "overworld", min: { x: -8, y: footingY + 1, z: -8 }, max: { x: 12, y: footingY + 1 + RIDGE_ABOVE_FEET, z: 8 }, owner, label: "house", heldBy: "TestBot", peer: false }];
 }

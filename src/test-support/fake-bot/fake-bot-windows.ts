@@ -6,6 +6,7 @@
  */
 import type { Bot } from "mineflayer";
 import { createRequire } from "node:module";
+import type { Vec3 } from "vec3";
 import type { FakeBot } from "./fake-bot.js";
 import type { ServerEntities } from "./fake-bot-entities.js";
 import type { FakeInventory } from "./fake-inventory.js";
@@ -144,7 +145,7 @@ function followClientPredictions(bot: FakeBot, windows: FakeWindowServer): void 
 /** The windows are installed at the first call: the plugins add some thirty client listeners, which most tests never need. */
 export function attachFakeWindows(
   bot: FakeBot,
-  parts: { server: FakeServer; world: FakeWorld; inventory: FakeInventory; containers: Readonly<Record<string, Readonly<Record<string, number>>>>; spawn: ServerEntities["spawn"] },
+  parts: { server: FakeServer; world: FakeWorld; inventory: FakeInventory; containers: Readonly<Record<string, Readonly<Record<string, number>>>>; spawn: ServerEntities["spawn"]; takesClick: (location: Vec3) => boolean },
 ): FakeWindows {
   const windows: FakeWindowServer = createWindowServer(bot, parts);
   let installed: WindowApi | undefined;
@@ -154,6 +155,18 @@ export function attachFakeWindows(
       followClientPredictions(bot, windows);
     }
     return installed;
+  };
+  // A block used by a click (a barrel) opens its window for the bot too: the plugin that files `open_window` is installed with it.
+  const openAt = windows.openAt.bind(windows);
+  windows.openAt = (location) => {
+    api();
+    openAt(location);
+  };
+  // A player slot the server changes is the bot's own `set_slot`: the plugin that applies it is installed with it.
+  const setPlayerSlot = windows.setPlayerSlot.bind(windows);
+  windows.setPlayerSlot = (slot, item) => {
+    api();
+    setPlayerSlot(slot, item);
   };
   // The client's own prediction of a click or a close is not what the server's record follows: it applies the click itself.
   const forwarded: WindowApi = {

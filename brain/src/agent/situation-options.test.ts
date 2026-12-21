@@ -794,3 +794,28 @@ test("the home fact names the home record, not a nearer own house; the night clo
   assert.deepEqual(v.options.map((o) => o.label), near.options.map((o) => o.label));
   assert.deepEqual(v.hidden, near.hidden);
 });
+
+test("a hit keeps who hit and how, the hostiles beside and the relation line for the shrink floor, each only when there is one", () => {
+  const relation = "You and Bob: 40, you like Bob.";
+  const kept = (near: readonly string[], line: string | null) => view({
+    info: { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: "arrow", kind: "arrow", near: [...near], relation: line } },
+    snapshot: snapshot({ health: 17, foes: ["Bob"] }), night: false,
+  }).kept;
+  assert.deepEqual(kept(["zombie"], relation), ["Bob hit you (arrow, by arrow)", "a zombie was beside you", relation]);
+  assert.deepEqual(kept([], relation), ["Bob hit you (arrow, by arrow)", relation]);
+  assert.deepEqual(kept(["zombie"], null), ["Bob hit you (arrow, by arrow)", "a zombie was beside you"]);
+  assert.deepEqual(kept([], null), ["Bob hit you (arrow, by arrow)"]);
+  assert.deepEqual(view({ info: { kind: "hit", cause: "Bob hit you", raisedAt: 0 }, night: false }).kept, [], "no hit fact, nothing to keep");
+});
+
+test("night, respawn and low health keep no fact at the shrink floor and read as before", () => {
+  const weigh = ["boldness steady (cautious, steady or bold)", "gear: unknown", "health 6/20", "food 20/20, no food carried", "no work"];
+  const carryOn = { label: "go back to your own goals", form: '{"done":"carry on"}' };
+  const dig = { label: "dig an emergency shelter here", form: '{"skill":"dig_shelter"}' };
+  const { armourPoints: _points, combat: _combat, armour: _armour, ...ungeared } = snapshot({ health: 6 });
+  const noHome = "you know no home of yours";
+  assert.deepEqual(view({ snapshot: ungeared }), { facts: [noHome], kept: [], weigh, options: [carryOn, dig], hidden: [], home: null });
+  assert.deepEqual(view({ info: respawnInfo, snapshot: ungeared }), { facts: [noHome], kept: [], weigh, options: [carryOn, dig], hidden: [], home: null });
+  // By day: low health at night offers the dig too.
+  assert.deepEqual(view({ info: lowHealthInfo, snapshot: ungeared, night: false }), { facts: [noHome], kept: [], weigh, options: [carryOn], hidden: [], home: null });
+});

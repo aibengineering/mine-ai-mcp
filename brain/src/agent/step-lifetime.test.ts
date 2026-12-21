@@ -27,7 +27,7 @@ test("an idle respawn situation runs its planned step and is described as an eve
   using _installed = clock.install();
   const runtime = new FakeRuntime();
   const { mind, action } = scriptedMind();
-  const agent = new Agent({ persona: testPersona({ settings: { ...testPersona().settings, goalCallsPerMinute: 1 } }), runtime, mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5 });
+  const agent = new Agent({ persona: testPersona({ settings: { ...testPersona().settings, goalCallsPerMinute: 1 } }), runtime, mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0 });
   const controller = new AbortController();
   let running: Promise<void> | undefined;
   try {
@@ -72,7 +72,7 @@ for (const depth of [1, 2]) test(`later work queues below an order under ${depth
   using _installed = clock.install();
   const runtime = new FakeRuntime();
   const { mind, chat, action } = scriptedMind();
-  const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5 });
+  const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0 });
   const controller = new AbortController();
   let running: Promise<void> | undefined;
   try {
@@ -97,7 +97,7 @@ for (const depth of [1, 2]) test(`later work queues below an order under ${depth
 
 test("finishing a failed situation does not record an own-goal outcome", () => {
   const runtime = new FakeRuntime();
-  const agent = new Agent({ persona: testPersona(), runtime, mind: scriptedMind().mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING });
+  const agent = new Agent({ persona: testPersona(), runtime, mind: scriptedMind().mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, obeyRandom: () => 0 });
   const situation = newWork({ text: "event", requester: null, purpose: null }, null, { info: { kind: "night", cause: "night", raisedAt: 0 }, order: null, told: false });
   stackOf(agent).push(situation);
   const internals = agent as unknown as { finish(work: Work, outcome: "failed", detail: string): void; lastFailed: unknown; memory: { lately: unknown[] } };

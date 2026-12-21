@@ -120,11 +120,12 @@ const OWN_TEST = new Set([
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.
+  "player-hit.ts", "fight-player.ts", // both need a second player's entity; player-hit.test.ts and the pvp/ scenarios run them.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
 /** Wall-clock waits of a driver's params, cut to nothing: the census reads what the driver asks, not how long it waits. */
-const NO_WAIT_PARAMS = { walkMs: 1, silentMs: 0 };
+const NO_WAIT_PARAMS = { walkMs: 1, silentMs: 0, cancelAfterMs: 0 };
 
 test("hunt loot policy frames both wall corners, the pool and the next dry walk once", async () => {
   const scene = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/hunt/hunt-loot-terrain-policy.yaml"));
@@ -141,8 +142,11 @@ test("hunt loot policy frames both wall corners, the pool and the next dry walk 
 const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
   "collect-route-refusal.ts": "collect_block",
   "arrow-reservation.ts": "view_status", "ground-first-barter.ts": "view_status",
-  "netherrack-bank.ts": "view_blocks", "preserve-storage.ts": "use_container",
+  "netherrack-bank.ts": "view_blocks", "level-parts.ts": "view_blocks", "preserve-storage.ts": "use_container",
   "workshop.ts": "craft_item", "lava-pool-escape.ts": "view_status", "explore-frontier.ts": "explore_frontier",
+  // The drivers read the toss's or the build's result (`drop`, `blocks`), which the stand-in's bare success does not carry.
+  "hand-over.ts": "drop_item", "hand-over-walks-off.ts": "drop_item", "toss-rest-distance.ts": "drop_item",
+  "template-build.ts": "build_structure",
 };
 const CHAT_BOUNDARIES = new Set(["death-is-read.ts", "zombie-at-night.ts", "unreachable-shooter-ledge.ts", "killed-mid-action.ts", "flint-from-gravel.ts", "contact-fight-health.ts"]);
 const CENSUS_STOP = Symbol("stand-in has no answer");
@@ -295,7 +299,7 @@ function smeltedResult(produced: unknown): ActionResult {
  * says, a bucket used on the `refuse` cell is refused, the first navigate of a cancel scenario (`settleWithinMs`) stays
  * pending until `cancel_foreground_action` and reads cancelled, anything else succeeds.
  */
-async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame): Promise<Recorded[]> {
+async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame, username?: string): Promise<Recorded[]> {
   const { client: _launch, ...scenario } = await loadScenario(file);
   const driver = path.basename(_launch.args.find((arg) => arg.startsWith("drivers/"))!);
   const definition = scenarioDefinitionSchema.parse({ ...scenario, params: withoutWallWaits(scenario.params) });
@@ -328,6 +332,7 @@ async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame):
   let policy = POLICY_SNAPSHOT;
   const context = scenarioTestContext({
     scenario: definition,
+    username,
     arena: frame,
     bot,
     client: {
@@ -371,6 +376,18 @@ async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame):
   } finally {
     data.close();
   }
+  return recorded;
+}
+
+/**
+ * A scenario with several players is run once as each, so a driver that gives each player its own part is seen in all of
+ * them. One after the other: each run installs its own mocked clock, and two installed at once would share the timers.
+ */
+async function recordEveryPlayer(run: CensusRun, file: string, frame: ArenaFrame): Promise<Recorded[]> {
+  const { players } = await loadScenario(file);
+  if (players.length < 2) return recordDriverRun(run, file, frame);
+  const recorded: Recorded[] = [];
+  for (const player of players) recorded.push(...(await recordDriverRun(run, file, frame, player.name)));
   return recorded;
 }
 
@@ -503,8 +520,8 @@ test("both planned drops frame their source, queried floor and both navigation d
 
 for (const { file, driver, run, name } of scenarios.filter(({ driver, name, requiresServerViewDistance }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name) && !requiresServerViewDistance)) {
   test(`${name}: ${path.basename(driver)} asks for the zero run's cells moved into the lane`, async () => {
-    const atZero = await recordDriverRun(run, file, arenaFrame(ZERO_ARENA));
-    const inLane = await recordDriverRun(run, file, SIDEWAYS);
+    const atZero = await recordEveryPlayer(run, file, arenaFrame(ZERO_ARENA));
+    const inLane = await recordEveryPlayer(run, file, SIDEWAYS);
     assert.deepEqual(inLane, shifted(atZero, SIDEWAYS));
     if (name === "scenarios/combat/evade-flat-skeleton-held-cover.yaml") {
       assert.deepEqual(inLane.find(({ action }) => action === "summon"),
@@ -530,9 +547,13 @@ const NO_COORDINATE_DRIVERS: Readonly<Record<string, string>> = {
   "death-is-read.ts": "no action; the death is made by a chat command on the actor itself (@s)",
   "explore-frontier.ts": "a heading and a chunk count",
   "ground-first-barter.ts": "barter by the nearest piglin, no coordinate",
+  "hand-over-walks-off.ts": "BLIND: its receiver walks off only once view_status shows the toss on the ground, which the stand-in never shows; the walk_to cell is read by the lane run of the scenario",
   "hovering-blaze-contact.ts": "summons the probe blaze by chat using arenaPoint; the collect_mob_drop input holds no x or z",
   "idle-then-breathe.ts": "no action, reads the air",
   "lava-pool-escape.ts": "asks only view_status; the teleport is a chat command built from the params' pool floor through arenaPoint",
+  "partial-cell-dig-out.ts": "BLIND: it checks that the body stands in a two-high stalk before its navigate, which the stand-in's empty world never shows; the navigate target is read by the lane runs of the scenarios (partial-cell-dig-out, partial-cell-no-dig-fails)",
+  "toss-to-ledge-measure.ts": "BLIND: the giver ends at once without a receiver in the stand-in; its walk-off cell is the bot's own cell shifted, read from the bot, never from params",
+  "toss-rest-distance.ts": "drop_item to a player and pick_up_items around the spot the toss reported: the cells it asks for are the server's answer",
   "sleep-until-morning.ts": "one sleep action with no input; the bed is set up in the scenario's own commands (an exclusive scene, never shifted to a lane)",
   "sleep-walk-back.ts": "two sleep actions with no input; it moves the actor by offsets from where it stands (@s), never to a coordinate",
   "unreachable-shooter-ledge.ts": "teleports by chat using arenaPoint; action inputs read claim identities without coordinates",

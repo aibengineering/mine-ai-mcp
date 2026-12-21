@@ -20,7 +20,7 @@ test("an agent stopped while an ordered dig_shelter waits ends its run within a 
   const tiers = scriptedMind();
   tiers.chat.reply({ say: "Okay!", route: "act", request: "dig in" });
   tiers.action.reply({ step: { skill: "dig_shelter" } });
-  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others("Vex"), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5 });
+  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others("Vex"), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0 });
   const controller = new AbortController();
   const running = agent.run(controller.signal);
   t.after(async () => { controller.abort(); await running; });

@@ -3,7 +3,7 @@ import test from "node:test";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { temporaryBotData } from "../../test-support/bot-data.js";
+import { recordChunk, temporaryBotData } from "../../test-support/bot-data.js";
 import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops } from "./index.js";
 import { nearestExploredBiome } from "./explored-biome.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
@@ -145,19 +145,10 @@ test("frontier lookup chooses the nearest matching biome, resolving ties and ign
   const request = parseViewBlockDropsRequest({ items: ["beef"] });
   const explored = async () => (await readDrops(b, request, {}, data, 1.5)).drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored;
   assert.equal(await explored(), null);
-  data.transaction((db) => {
-    db.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES ('the_nether|0|0', 'the_nether', 0, 0, 'a', 'b', 0)").run();
-    db.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES ('the_nether|0|0', 'mushroom_fields', 1)").run();
-  });
+  recordChunk(data, { dimension: "the_nether", chunkX: 0, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
   assert.equal(await explored(), null);
-  data.transaction((db) => {
-    const chunk = db.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES (?, ?, ?, 0, 'a', 'b', 0)");
-    const biome = db.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, 1)");
-    for (const [key, dimension, x] of [["overworld|-1|0", "overworld", -1], ["overworld|1|0", "overworld", 1]] as const) {
-      chunk.run(key, dimension, x); biome.run(key, "mushroom_fields");
-    }
-    biome.run("overworld|1|0", "forest");
-  });
+  recordChunk(data, { chunkX: -1, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
+  recordChunk(data, { chunkX: 1, chunkZ: 0, biomes: [["mushroom_fields", 1], ["forest", 1]] });
   assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields"], { x: 15, z: 8 }), { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
   assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 15, z: 8 }), { biome: "forest", x: 24, z: 8, distance: 9 });
   assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 8, z: 8 }), { biome: "mushroom_fields", x: -8, z: 8, distance: 16 });
@@ -235,10 +226,7 @@ test("an unknown item that is a mob is answered with its drops", async () => {
 test("mobs lists a mob's spawn biomes, nearest explored biome and loaded count", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const b = bot("1.21.4"); b.entity.position = new Vec3(15, 64, 8);
-  data.transaction((db) => {
-    db.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES ('overworld|0|0', 'overworld', 0, 0, 'a', 'b', 0)").run();
-    db.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES ('overworld|0|0', 'plains', 1)").run();
-  });
+  recordChunk(data, { chunkX: 0, chunkZ: 0, biomes: [["plains", 1]] });
   const result = await readDrops(b, parseViewBlockDropsRequest({ mobs: ["sheep"] }), {}, data, 1.5);
   assert.equal(result.status, "succeeded");
   assert.equal(result.drops.mobs.length, 1);

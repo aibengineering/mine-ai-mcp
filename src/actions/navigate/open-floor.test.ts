@@ -124,7 +124,7 @@ test("a house ground floor under a roof 6 above, inside a region: the floor; out
   assert.equal((await walk(outside, { near_y: 64, open_floor: true })).targetY, 71, "no region: the roof");
   const inside = house();
   setProtectedRegionsProvider(inside.bot, () => [
-    { regionId: 1, dimension: "overworld", min: { x: -8, y: 64, z: -8 }, max: { x: 12, y: 70, z: 8 }, owner: "Tom", label: "house" },
+    { regionId: 1, dimension: "overworld", min: { x: -8, y: 64, z: -8 }, max: { x: 12, y: 70, z: 8 }, owner: "Tom", label: "house", heldBy: "TestBot", peer: false },
   ]);
   assert.equal((await walk(inside, { near_y: 64, open_floor: true })).targetY, 64, "inside a region: the floor");
 });
@@ -306,7 +306,7 @@ test("a closed iron door and a closed trapdoor keep their columns: no door floor
 });
 
 // Plan 2026-12-13-l6fix-home-checks Task 1: a range 1 walk to the column of a chest or bed of a house inside a protected region ends beside it, on the floor.
-const HOUSE_REGION = { regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: -3 }, max: { x: 6, y: 67, z: 3 }, owner: "Tom", label: "house" };
+const HOUSE_REGION = { regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: -3 }, max: { x: 6, y: 67, z: 3 }, owner: "Tom", label: "house", heldBy: "TestBot", peer: false };
 
 /** A room on the ground (top 63): plank walls x 0..6, z -3..3 from 64 to 66, air inside, a plank roof at 67, a chest at 3,64,0; the region over it unless `withRegion` is false. */
 function houseWithChest(extra: Cells = {}, withRegion = true) {

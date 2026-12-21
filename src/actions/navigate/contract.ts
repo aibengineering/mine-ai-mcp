@@ -1,6 +1,7 @@
 /** MCP contract and factual outcomes for one absolute navigation request. */
 import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
+import { MAX_KEEP_ITEMS, itemIdSchema, reserveCountsOf, reserveItemsInputSchema } from "../reserve-items.js";
 
 export const NAVIGATE = "navigate" as const;
 export const NAVIGATE_DESCRIPTION =
@@ -53,6 +54,14 @@ export const navigateInputSchema = z
       .describe(
         "Accept a target with nothing to stand on and scaffold up to it deliberately, for example to build a lookout or reach a floating structure. Off by default because a mid-air y usually means the surface height was guessed; the bot can dig its way back down a pillar it built.",
       ),
+    keep_items: z
+      .array(itemIdSchema)
+      .max(MAX_KEEP_ITEMS)
+      .default([])
+      .describe(
+        "Items the route must not place as scaffold (blocks kept for later work); the fallback scaffold skips them too.",
+      ),
+    reserve_items: reserveItemsInputSchema,
   });
 
 export interface NavigateRequest {
@@ -69,6 +78,10 @@ export interface NavigateRequest {
   readonly dig: boolean;
   /** The caller means to end on scaffolding it places: a mid-air target is accepted. */
   readonly build: boolean;
+  /** Items the route never places as scaffold, the fallback scaffold included (blocks the caller keeps for later work). */
+  readonly keepItems: readonly string[];
+  /** Counts the route keeps back of an item: it places the item only while it carries more than the count (empty: none). */
+  readonly reserveItems: ReadonlyMap<string, number>;
 }
 
 export function parseNavigateRequest(input: unknown): NavigateRequest {
@@ -83,6 +96,8 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     scaffold: value.scaffold,
     dig: value.dig,
     build: value.build,
+    keepItems: value.keep_items,
+    reserveItems: reserveCountsOf(value.reserve_items),
   };
 }
 
@@ -171,6 +186,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() })
     .optional()
     .describe("The land the bot swam to first, when it started at sea with no boat; absent when none."),
+  regionsOpened: z
+    .array(z.strictObject({ heldBy: z.string(), regionId: z.number().int().nullable(), owner: z.string(), peer: z.boolean() }))
+    .optional()
+    .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file); absent when none."),
 });
 
 export const navigateResultSchema = actionResultSchema({
@@ -180,6 +199,16 @@ export const navigateResultSchema = actionResultSchema({
 export type NavigationEvidence = z.output<typeof navigationEvidenceSchema>;
 export type NavigateResult = z.output<typeof navigateResultSchema>;
 export type NavigateOutput = ActionOutput<typeof NAVIGATE, NavigateResult>;
+
+/** A region a leg out opened: its holder, its id (null for a peer's: ids belong to one file), its owner, whether another bot stored it. */
+export type OpenedRegion = NonNullable<NavigationEvidence["regionsOpened"]>[number];
+
+/** How a result names an opened region: a peer's by its holder only, since its id is one of another bot's file. */
+export function describeOpenedRegion(region: OpenedRegion): string {
+  return region.peer
+    ? `${region.heldBy}'s protected area (owner ${region.owner})`
+    : `${region.heldBy}'s protected area #${region.regionId} (owner ${region.owner})`;
+}
 
 /** The code of a leg that got almost no nearer; the whole error text is built by `slowWalkText` (`slow-walk.ts`). */
 export const NAVIGATION_SLOW_CODE = "[NAVIGATION_SLOW]";
@@ -203,4 +232,6 @@ export const navigateOutcomes = {
   deepWater: (target: { x: number; z: number }, start: { x: number; z: number }, length: number) =>
     `[NAVIGATION_DEEP_WATER] The way to ${target.x}, ${target.z} crosses deep open water from about ${start.x}, ${start.z} (${length}+ blocks of it seen); no boat is carried: carry a boat to cross by boat, or choose a way over land.`,
   boatCrossingFailed: (detail: string) => `[NAVIGATION_BOAT_FAILED] Crossing deep water by boat failed: ${detail}.`,
+  regionOpened: (area: string) => `opened ${area} to leave it`,
+  regionNotLeft: (area: string, reason: string) => `; could not leave ${area}: ${reason}`,
 } as const;

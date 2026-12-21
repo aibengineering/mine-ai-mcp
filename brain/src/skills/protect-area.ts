@@ -11,7 +11,7 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   if (step.player !== undefined) {
     const snapshot = await context.runtime.status();
     const seen = whereIs(snapshot, step.player, context.self);
-    if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player)}` };
+    if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player, context.requester)}` };
     centre = seen;
   } else if (step.x !== undefined && step.y !== undefined && step.z !== undefined) {
     centre = { x: step.x, y: step.y, z: step.z };

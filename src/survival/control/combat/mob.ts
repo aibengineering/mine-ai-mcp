@@ -29,6 +29,11 @@ export function emptyCombatEvidence<Kind extends string>(targetId: number, kind:
   };
 }
 
+/** A pursuit of a hostile mob or of a player waits for `engage_min_health`; a passive animal never did. */
+function hasEngageFloor(target: Parameters<typeof isHostile>[0]): boolean {
+  return (target?.type === "player" && target.isValid) || isHostile(target);
+}
+
 export interface MobObservation {
   position(value: CombatPosition | null): void;
   execution(read: () => CombatExecutionSnapshot): void;
@@ -57,6 +62,7 @@ function engagementContext({ bot, policy, perception, survival }: FightEnvironme
   return {
     resolvedIds: perception.resolvedIds,
     attackerIds: perception.attackerIds,
+    foes: perception.foes,
     perception,
     survival,
     get policy() { return policy.combat; },
@@ -137,7 +143,7 @@ export async function runMobEngagement(
   const { bot, navigation, policy, survival, reportDecision } = environment;
   const satisfied = callerSatisfied && recordingGoal(callerSatisfied, targetId, reportDecision);
   const minimumHealth =
-    movement === "pursue" && isHostile(bot.entities[targetId]) ? policy.combat.engage_min_health : 0;
+    movement === "pursue" && hasEngageFloor(bot.entities[targetId]) ? policy.combat.engage_min_health : 0;
   const purpose =
     movement === "pursue"
       ? ({ kind: "pursuit", targetId, minimumHealth } as const)

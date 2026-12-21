@@ -9,7 +9,8 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
-import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
+import { type FakeChat, type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
+import { type FakeOtherPlayers, attachFakeOtherPlayers } from "./fake-bot-other-players.js";
 import { attachHeldShooterCommands } from "./fake-held-shooter-command.js";
 import { attachHealCommand } from "./fake-heal-command.js";
 import { attachFakeDigging } from "./fake-bot-digging.js";
@@ -20,6 +21,7 @@ import { type FakeEntities, attachFakeItems, createFakeEntities } from "./fake-b
 import { attachFakeLavaFlow } from "./fake-bot-lava-flow.js";
 import { attachFakePhysics } from "./fake-bot-physics.js";
 import { type PlaceBlockWithOptions, attachFakePlacement } from "./fake-bot-placement.js";
+import { attachFakeBlockUse, usedKindAt } from "./fake-bot-block-use.js";
 import { type FakeSignsOptions, attachFakeSigns } from "./fake-bot-signs.js";
 import { attachFakePlugins, offlineUuidOf } from "./fake-bot-plugins.js";
 import { type FakePlayerSpec, attachFakeSleep, playersOf } from "./fake-bot-sleep.js";
@@ -82,6 +84,11 @@ export interface FakeBotOptions {
   readonly carried?: FakeInventoryOptions["carried"];
   /** The stacks the server keeps in the container blocks (a chest, a barrel) of `cells`, by `"x,y,z"`: item name to the number held, filling the slots from 0. */
   readonly containers?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /**
+   * Whether a block with an `open` state is opened by a click in hand, by its name (default: all are). A test names the blocks it measured
+   * as shut, e.g. `(name) => name !== "iron_trapdoor"` (contract check `door-hinge-and-use` V3).
+   */
+  readonly opensByHand?: (name: string) => boolean;
   /** Entities by id (not the bot's own, which is id 1). */
   readonly entities?: Readonly<Record<number, FakeEntitySpec>>;
   /** Other players by username; the bot's own entry is added. */
@@ -115,6 +122,10 @@ export interface FakeHarness {
   readonly windows: FakeWindows;
   /** What other actors do to the bot and the creatures around her: hurt, swing, kill, health, a blast. */
   readonly combat: FakeCombat;
+  /** Lines the bot hears: a player's chat, a system line (Mineflayer's chat patterns run on them). */
+  readonly chat: FakeChat;
+  /** Other players: listed to the bot when they join, tracked to it (an entity with a position) by the server's range and their game mode. */
+  readonly otherPlayers: FakeOtherPlayers;
   /** The server sends its `tags` packet (login, or a `/reload`); shape: contract check `server-tags`. */
   emitTags(groups: readonly FakeTagGroup[]): void;
 }
@@ -235,23 +246,28 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const swing = attachFakeSwing({ server, inventory });
   attachFakeBoatDamage(bot, { server, entities: serverEntities, inventory, swing });
   seatPassengersOfSpecs(bot, server, entities, options.entities ?? {});
-  const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn });
+  // A click on a door, trapdoor, gate or barrel is a use, not a placement: the windows and the placement leave it to the block use.
+  const opensByHand = options.opensByHand ?? (() => true);
+  const takesClick = (location: Vec3) => usedKindAt({ world, inventory, windows, opensByHand }, location) !== null;
+  const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn, takesClick });
+  attachFakeBlockUse(bot, { server, world, inventory, windows, opensByHand });
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const signs = attachFakeSigns(bot, server, world, options.signs);
-  attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
-  const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing });
+  attachFakePlacement(bot, { clock, server, world, inventory, windows, signs, takesClick });
+  const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities });
+  const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing, players: otherPlayers });
   attachFakeLavaFlow({ server, world });
   attachFakeFire(bot, server, combat.burn);
   attachFakeFindBlocks(bot);
   const breath = attachFakeBreath(bot, { server });
   attachFakeSleep(bot, { server, world, combat });
-  attachFakeChat(bot, { server, options: options.chat });
+  attachFakePlugins(bot, client, username);
+  const chat = attachFakeChat(bot, { server, ...(options.chat !== undefined && { options: options.chat }) });
   attachHeldShooterCommands(bot, server);
   attachHealCommand(bot, server, combat);
-  attachFakePlugins(bot, client, username);
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));
-  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, emitTags: (groups) => emitFakeTags(bot, groups) };
+  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, chat, otherPlayers, emitTags: (groups) => emitFakeTags(bot, groups) };
 }
 
 /** The test's entities as Prismarine entities, sized from the version's data, keyed by id. */

@@ -70,7 +70,7 @@ for (const tps of RATES) {
     ["only its head is in her region", () => { const h = ownPocketBed(tps); region(h, { x: 2, y: 60, z: -5 }, { x: 8, y: 70, z: 5 }); return h; }],
     ["it is in another player's region", () => {
       const h = ownPocketBed(tps);
-      setProtectedRegionsProvider(h.bot, () => [{ regionId: 8, dimension: "overworld", owner: "Alice", label: "hers", min: { x: -5, y: 60, z: -5 }, max: { x: 5, y: 70, z: 5 } }]);
+      setProtectedRegionsProvider(h.bot, () => [{ regionId: 8, dimension: "overworld", owner: "Alice", label: "hers", min: { x: -5, y: 60, z: -5 }, max: { x: 5, y: 70, z: 5 }, heldBy: "TestBot", peer: false }]);
       return h;
     }],
     ["she did not place it", () => {

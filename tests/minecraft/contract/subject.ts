@@ -5,6 +5,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { FakeCell, FakeHarness, ShotProjectile, Weather } from "../../../src/test-support/fake-bot/index.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
+import { joinOnFake, joinOnServer } from "./other-player.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
 import { acknowledgedCommand } from "../drivers/server-commands.ts";
@@ -13,6 +14,23 @@ export { blockArgument } from "./subject-position.ts";
 
 /** A cell or a point written in arena-local coordinates, as the fixtures and the checks write them. */
 export type LocalPoint = readonly [number, number, number];
+
+/** The game modes a second player is put in. */
+export type OtherPlayerMode = "survival" | "spectator";
+
+/** A second player on the server: another client the bot hears of, not one a check acts through. */
+export interface OtherPlayer {
+  /** The server moves the player to `position` (a world position); the bot hears of it over the next ticks. */
+  moveTo(position: Vec3): Promise<void>;
+  /** The server puts the player in a game mode (`/gamemode`). */
+  setGameMode(mode: OtherPlayerMode): Promise<void>;
+  /** The player logs out. */
+  leave(): Promise<void>;
+  /** `/damage <name> <amount>` (type generic, no source): the player's health drops by `amount`; the client hears it in its metadata, the check waits for it. */
+  hurt(amount: number): Promise<void>;
+  /** `/kill <name>`: the player dies and the server brings them back with the same entity id (the check waits for the removal and the return). */
+  kill(): Promise<void>;
+}
 
 /** Mineflayer keeps the ridden entity on the bot too; its typings leave it out. */
 export type ContractBot = Bot & { vehicle?: Entity | null };
@@ -53,8 +71,8 @@ export interface ContractSubject {
   setWeather(weather: Weather): Promise<void>;
   /** The server spawns `stack` as an item entity at `position` (a world position: `world` of a local one), pickable after `pickupDelayTicks`; resolves with it once the client has it. */
   summonItem(stack: { readonly name: string; readonly count: number }, position: Vec3, pickupDelayTicks: number): Promise<Entity>;
-  /** Another actor hurts the bot (`/damage`: a mob's attack by `sourceId`, or no source); resolves once the client heard the hurt. */
-  hurtBot(amount: number, sourceId: number | null): Promise<void>;
+  /** Another actor hurts the bot (`/damage`: a mob's attack by `sourceId`, an arrow `arrowId` shot by it, or no source); `damageType` names the type (`minecraft:thorns`, `on_fire`, ...) in place of the default. Resolves once the client heard the hurt. */
+  hurtBot(amount: number, sourceId: number | null, arrowId?: number, damageType?: string): Promise<void>;
   /** The server kills a mob (`/kill`); resolves once the client heard it die. */
   kill(entityId: number): Promise<void>;
   /** Set a tracked entity's health through a server edit; the check waits for its metadata answer. */
@@ -100,6 +118,8 @@ export interface ContractSubject {
   serverGameTime(): Promise<number>;
   /** The server sends a time packet now, as it does at each `/time set`: the command with the day time the client holds, harmless server-wide (the same value). Resolves once the command is sent; the packet comes with the next ticks. */
   resendTime(): Promise<void>;
+  /** A second player named `name` joins the server, standing where the server puts it; the check calls `leave` at its end. */
+  joinPlayer(name: string): Promise<OtherPlayer>;
 }
 
 /** The projectiles a mob shoots at the bot that the checks name. */
@@ -115,6 +135,16 @@ const SUMMON_MATCH_DISTANCE = 0.5;
 function selectorOf(entity: Entity): string {
   const { x, y, z } = entity.position;
   return `@e[type=${entity.name},x=${x},y=${y},z=${z},distance=..0.5,limit=1]`;
+}
+
+/** The damage type and source of a `/damage`: a mob's attack by `sourceId`, an arrow (`by` the arrow, `from` the shooter), or `generic` with none. */
+function damageSourceArguments(bot: Bot, sourceId: number | null, arrowId: number | undefined, damageType: string | undefined): string {
+  if (sourceId === null) return `minecraft:${damageType ?? "generic"}`;
+  const source = bot.entities[sourceId]!;
+  // A player is named by its name (`by Other`); a mob by its selector.
+  const shooter = source.type === "player" ? source.username! : selectorOf(source);
+  if (arrowId !== undefined) return `minecraft:${damageType ?? "arrow"} by ${selectorOf(bot.entities[arrowId]!)} from ${shooter}`;
+  return `minecraft:${damageType ?? "mob_attack"} by ${shooter}`;
 }
 
 /** Resolve with the first `event` for which `wanted` holds, or throw after the wall bound (the command did nothing: is the bot op?). */
@@ -336,6 +366,7 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
       server.answer(() => server.resendTime());
       await clock.advance(50);
     },
+    joinPlayer: (name) => joinOnFake(harness, name),
     ...fakeBlockActions(harness, { now, wait }, afterAnswer),
     ...fakeBodyPosition(harness, { now, wait }),
     seatedOnServer: async (vehicle) => server.ridersOf(vehicle.id).includes(bot.entity.id),
@@ -356,8 +387,8 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     },
     summonItem: (stack, position, pickupDelayTicks) =>
       afterAnswer(() => entities.spawn({ name: "item", position, item: stack, pickupDelayTicks }), "summonItem"),
-    async hurtBot(amount, sourceId) {
-      await afterAnswer(() => combat.hurtBot(amount, sourceId), "hurtBot");
+    async hurtBot(amount, sourceId, arrowId, damageType) {
+      await afterAnswer(() => combat.hurtBot(amount, sourceId, arrowId, damageType), "hurtBot");
     },
     async kill(entityId) {
       await afterAnswer(() => combat.kill(entityId), "kill");
@@ -441,6 +472,7 @@ export function serverContractSubject(bot: Bot, arena: ArenaFrame): ContractSubj
     ...serverGameActions(bot),
     serverTicks: (ticks, wallMs) => serverTicksPassed({ bot, now, wait }, ticks, wallMs),
     serverGameTime: gameTimeQueries.ask,
+    joinPlayer: (name) => joinOnServer(bot, name),
     ...serverBlockActions(bot, (command, cell, name) => commandUntil(bot, command, cell, name)),
     ...serverBodyPosition(bot, { now, wait }),
     // Sent and not awaited, like `setWeather`: the packet is what the check listens for.
@@ -481,9 +513,9 @@ export function serverContractSubject(bot: Bot, arena: ArenaFrame): ContractSubj
       return spawned;
     },
     mobTakesItem: (mob, item) => waitForMobPickup(bot, { now, wait }, mob, item),
-    async hurtBot(amount, sourceId) {
+    async hurtBot(amount, sourceId, arrowId, damageType) {
       const heard = heardWithin(bot, "entityHurt", (entity: Entity) => entity === bot.entity, "/damage");
-      const source = sourceId === null ? "minecraft:generic" : `minecraft:mob_attack by ${selectorOf(bot.entities[sourceId]!)}`;
+      const source = damageSourceArguments(bot, sourceId, arrowId, damageType);
       bot.chat(`/damage ${bot.username} ${amount} ${source}`);
       await heard;
     },

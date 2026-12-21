@@ -3,6 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../../world/protected-regions.js";
+import { protectedRegion } from "../../../test-support/protected-region.js";
 import { blastBarrierCells } from "./blast-barrier.js";
 import { blastBarrierScope } from "../../control/combat/scopes/blast-barrier.js";
 import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
@@ -28,7 +29,7 @@ function barrierBot(regions: readonly ProtectedRegion[]) {
   setProtectedRegionsProvider(bot, () => regions);
   return { bot, threats };
 }
-const column = (x: number, owner: string): ProtectedRegion => ({
+const column = (x: number, owner: string): ProtectedRegion => protectedRegion({
   regionId: 3, dimension: "overworld", min: { x, y: 60, z: -5 }, max: { x, y: 70, z: 5 }, owner, label: "a build",
 });
 

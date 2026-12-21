@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+
+name: companion-misattributed-hit
+tags: [regression]
+description: >-
+  Regression guard for misattributed hits: a player's attack and its thorns hit the bot beside a zombie, with no mark on the player.
+  The bot kills the zombie and never hits the player back (its health stays 16 and its client hears no hurt); the hurt_by rows name
+  the attack's kind player_attack with the zombie beside it, and the thorns hit as kind thorns (driver drivers/player-hit.ts, plan 2026-12-05-pvp-by-relationship-w1 T6b).
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/player-hit.ts
+
+setup:
+  - difficulty normal
+  - gamerule naturalRegeneration false
+
+tick: []
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 4 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+    inventory: []
+
+params:
+  actor: 0
+  target: 1
+  scene: misattributed
+  watch_ticks: 2400
+
+goal:
+  kind: all
+  timeout: 240
+  # Longest still span of the passing runs at 20 tps (game ticks, 2026-12-06): 403; 2 x 403 rounded up to 20 = 820.
+  stillTicks: 820
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }
+    - { kind: health, who: Target, health: 16 }

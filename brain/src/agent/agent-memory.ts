@@ -1,25 +1,30 @@
 // What the agent knows and keeps across restarts: known places, farms, protected areas, its own outcomes, activity time, the unfinished house.
+import { forgetOldActivityNotes } from "../activity-note-rotation.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
+import { unfinishedName } from "../building/house-facts.ts";
+import { STRUCTURE_WORDS } from "../building/structures.ts";
+import { resumeStep, templateOfHouse } from "../building/templates.ts";
 import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { temporaryRoles } from "../building/materials.ts";
-import { styleOrDefault } from "../building/plan.ts";
-import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
-import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
-import type { UnfinishedHouse } from "../skills.ts";
-import { RESUME_RANGE } from "../skills/build-house.ts";
-import { isHomeHouse } from "../skills/set-home.ts";
-import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
-import { StayWatch } from "./stay.ts";
-import { homeChestRoom, homeDetail } from "./home-view.ts";
-import { sameDimension } from "../bot-data-sql.ts";
-import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
+import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
+import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
+import { memoryNote, recall, recallQuery, shelterNotesQuery, staleShelterNotes, type KnownFarm, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
+import { minutesAgo } from "../minutes-ago.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import { withPeerAreas } from "../protected-areas.ts";
+import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import type { UnfinishedHouse } from "../skills.ts";
 import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
 import { readZone } from "../skills/light-zone.ts";
+import { isHomeHouse } from "../skills/set-home.ts";
+import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
+import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
+import { homeChestRoom, homeDetail } from "./home-view.ts";
+import { StayWatch } from "./stay.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -31,8 +36,6 @@ const KNOWN_FARMS = 4;
 const ACTIVITY_MEMORY = 200;
 /** How often activity-time notes older than the last hour of play are deleted (the hour rotates). */
 const ROTATE_EVERY_MS = 10 * 60_000;
-/** At most this many notes deleted in one `note_delete`. */
-const DELETE_BATCH = 500;
 /** How often the home's chests are read again (its bed is seen at every goal call). */
 const HOME_READ_MS = 30_000;
 /** How far from the home's door its chests are read (the chests inside its box are the ones counted). */
@@ -141,17 +144,29 @@ export class AgentMemory {
   readonly times: ActivityTime[] = [];
   /** The areas it never digs or places blocks in (ADR-012), kept in step with the skills that change them. */
   readonly areas: ProtectedArea[] = [];
+  /**
+   * Others' sign claims around it at its last read, nearest first (spec 2026-11-25-sign-claims D7), replaced in place by
+   * {@link refreshClaims}: a running skill's context holds this list and sees the latest read.
+   */
+  readonly claims: SignClaimFact[] = [];
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
+  readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);
   /** The combat stance last chosen before this brain started (null: none was noted); the agent starts with it. */
   combatStance: string | null = null;
-  /** The unfinished house as last saved to memory, to save it again only when it changed. */
-  private savedUnfinished = "null";
   /** When old activity notes were last deleted. */
   private rotatedAt = Number.NEGATIVE_INFINITY;
+  /** The last claim read failed: the next failure is not logged again until a read works. */
+  private claimsReadFailing = false;
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
   private lastPosition: FarmReading | null = null;
 
   constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body) {}
+
+  /** The persona's Minecraft username: the name its own builds are told by (an unfinished house for another player names him). */
+  get username(): string {
+    return this.options.persona.username;
+  }
 
   /**
    * The places shown to the models: the known ones, and the unfinished house with where to stand to resume it (live
@@ -172,7 +187,7 @@ export class AgentMemory {
     const house = this.building.unfinished;
     if (house === null) return known;
     const { x, y, z } = house.site.door;
-    return [...known, { name: `your unfinished ${house.kind}`, detail: `door ${x} ${y} ${z}; go within ${RESUME_RANGE} blocks of the door, then build it again to finish it` }];
+    return [...known, { name: unfinishedName(house, this.username), detail: `${STRUCTURE_WORDS[house.structure ?? "house"].entry} ${x} ${y} ${z}; ${resumeStep(house)} walks there and goes on with it` }];
   }
 
   /** The home record as a place the models read (its name, door and facing), or null when none is known. */
@@ -378,7 +393,8 @@ export class AgentMemory {
   houseToImprove(): KnownPlace | null {
     const home = this.homePlace();
     const house = home?.house;
-    if (house !== undefined && temporaryRoles(house.materials, styleOrDefault(house.style), house.plainRoles).length > 0) return home;
+    const template = house === undefined ? undefined : templateOfHouse(house);
+    if (house !== undefined && template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0) return home;
     return this.temporaryHouse();
   }
 
@@ -461,6 +477,14 @@ export class AgentMemory {
     if (outcome.status !== "succeeded") this.options.log(`could not forget old shelter notes (${outcome.status}): ${outcome.error ?? ""}`);
   }
 
+  /**
+   * The areas the models are shown: her own, and the other bots' near `snapshot` (a peer's area has no id of hers). `areas`
+   * stays her own alone: the skills, `release_area` and the consent guard read it. Never rejects.
+   */
+  async areasToShow(snapshot: BotSnapshot): Promise<ProtectedArea[]> {
+    return withPeerAreas(this.areas, this.options.runtime, snapshot.position);
+  }
+
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
   async recallAreas(): Promise<void> {
     try {
@@ -471,8 +495,27 @@ export class AgentMemory {
     }
   }
 
-  /** What it knew before this brain started: the memories saved as notes in this world's bot data. */
-  async recallMemory(): Promise<void> {
+  /**
+   * Reads others' claims around where `snapshot` stands (one SQL read through the runtime), before each decision that
+   * shows them. A failed read keeps the last list and is logged once until a read works again. Never rejects.
+   */
+  async refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]> {
+    try {
+      const read = await this.options.runtime.signClaims(this.options.persona.username, { position: snapshot.position, dimension: snapshot.dimension });
+      this.claims.splice(0, this.claims.length, ...read);
+      this.claimsReadFailing = false;
+    } catch (error) {
+      // The claims of another dimension (it went through a portal) are no places near it: only this one's are kept.
+      const here = this.claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension));
+      this.claims.splice(0, this.claims.length, ...here);
+      if (!this.claimsReadFailing) this.options.log(`could not read others' sign claims: ${String(error)}; keeps the ${this.claims.length} it knew`);
+      this.claimsReadFailing = true;
+    }
+    return [...this.claims];
+  }
+
+  /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */
+  async recallMemory(): Promise<Recalled | null> {
     const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
@@ -483,12 +526,15 @@ export class AgentMemory {
       this.farms.push(...recalled.farms);
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
-      this.savedUnfinished = JSON.stringify(recalled.unfinished);
+      this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
-      this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}`);
+      this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
+      this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish
+      return recalled;
     } catch (error) {
       this.options.log(`could not recall its memory: ${String(error)}`);
+      return null;
     }
   }
 
@@ -497,35 +543,23 @@ export class AgentMemory {
     return monotonicNow() - this.rotatedAt >= ROTATE_EVERY_MS;
   }
 
-  /**
-   * Deletes its activity-time notes older than its last hour of play (spec 2026-10-04-activity-time-travel-
-   * terraforming: only the last hour is kept), at start and then every {@link ROTATE_EVERY_MS}.
-   */
+  /** Deletes its activity-time notes older than its last hour of play, at start and then every {@link ROTATE_EVERY_MS}. */
   async rotateActivityNotes(): Promise<void> {
     this.rotatedAt = monotonicNow();
-    try {
-      const rows = await this.options.runtime.queryBotData(activityNotesQuery(this.options.persona.username));
-      const stale = staleActivityNotes(rows, RECENT_MINUTES);
-      for (let start = 0; start < stale.length; start += DELETE_BATCH) {
-        const outcome = await this.body.act("note_delete", { note_ids: stale.slice(start, start + DELETE_BATCH) }, "Forget what is older than my last hour of play.");
-        if (outcome.status !== "succeeded") {
-          this.options.log(`could not forget old activity notes (${outcome.status}): ${outcome.error ?? ""}`);
-          return;
-        }
-      }
-      if (stale.length > 0) this.options.log(`forgot ${stale.length} activity note(s) older than its last hour of play`);
-    } catch (error) {
-      this.options.log(`could not forget old activity notes: ${String(error)}`);
-    }
+    await forgetOldActivityNotes(this.options.runtime, this.body, this.options.persona.username, this.options.log);
   }
 
-  /** Saves one memory as a note; it takes the body between steps (the runtime runs `note_save` as a task). */
-  memorize(memory: Memory): void {
-    this.body.act("note_save", memoryNote(memory), "Remember this across restarts.")
+  /** Saves one memory as a note; it takes the body between steps (the runtime runs `note_save` as a task). Resolves whether the note was saved; never rejects. */
+  memorize(memory: Memory): Promise<boolean> {
+    return this.body.act("note_save", memoryNote(memory), "Remember this across restarts.")
       .then((outcome) => {
         if (outcome.status !== "succeeded") this.options.log(`could not save a memory (${outcome.status}): ${outcome.error ?? ""}`);
+        return outcome.status === "succeeded";
       })
-      .catch((error: unknown) => this.options.log(`could not save a memory: ${String(error)}`));
+      .catch((error: unknown) => {
+        this.options.log(`could not save a memory: ${String(error)}`);
+        return false;
+      });
   }
 
   /** Saves the combat stance the model chose, so the next brain starts with it. */
@@ -535,10 +569,7 @@ export class AgentMemory {
 
   /** Saves the unfinished house to memory when it differs from the last saved one. */
   memorizeUnfinishedHouse(): void {
-    const unfinished = JSON.stringify(this.building.unfinished);
-    if (unfinished === this.savedUnfinished) return;
-    this.savedUnfinished = unfinished;
-    this.memorize({ kind: "unfinished_house", house: this.building.unfinished });
+    this.unfinishedSaver.request();
   }
 
   /** Counts a step's time towards its activity; a long enough one is remembered across restarts. */
@@ -553,11 +584,4 @@ export class AgentMemory {
     this.lately.push(line);
     if (this.lately.length > OWN_MEMORY) this.lately.splice(0, this.lately.length - OWN_MEMORY);
   }
-}
-
-/** `14 min ago` (or `just now`) from an ISO time, for the situation the models read. */
-function minutesAgo(iso: string): string {
-  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
-  if (!Number.isFinite(minutes)) return "some time ago";
-  return minutes < 1 ? "just now" : minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
 }

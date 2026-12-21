@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
-import { styleOrDefault } from "../building/plan.ts";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, steppedClocks } from "../testing.ts";
@@ -10,7 +9,7 @@ import { contextFor } from "./skill-fixtures.test.ts";
 
 test("go_to_player explains an unseen online or offline player without navigating", async () => {
   for (const { players, player, detail } of [
-    { players: [{ username: "Tester", position: null }], player: "tester", detail: "cannot see tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are" },
+    { players: [{ username: "Tester", position: null }], player: "tester", detail: "cannot see tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so" },
     { players: [], player: "Tom", detail: "cannot see Tom: Tom is not online now" },
   ]) {
     const runtime = new FakeRuntime();
@@ -18,6 +17,15 @@ test("go_to_player explains an unseen online or offline player without navigatin
     assert.deepEqual(await runStep({ skill: "go_to_player", player }, contextFor(runtime)), { status: "failed", detail });
     assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 0);
   }
+});
+
+test("an unseen player inside an order says the give-up reason reaches the asker (plan 2026-12-10-order-completion T5b)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tester", position: null }] };
+  assert.deepEqual(await runStep({ skill: "go_to_player", player: "tester" }, contextFor(runtime, { requester: "Steve" })), {
+    status: "failed",
+    detail: "cannot see tester: Tester is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason",
+  });
 });
 
 test("a followed player lost from sight ends with the online explanation", async (t) => {
@@ -31,11 +39,25 @@ test("a followed player lost from sight ends with the online explanation", async
   await flush();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
   for (let i = 0; i < 8; i++) await clock.advance(750);
-  assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or say so and ask them where they are" });
+  assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or say so" });
+});
+
+test("a followed player lost from sight inside an order says the give-up reason reaches the asker (plan 2026-12-10-order-completion T5b)", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 1, y: 64, z: 0 } }] };
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const following = runStep({ skill: "follow_player", player: "Tom", distance: 3, minutes: 2 }, contextFor(runtime, { signal: controller.signal, requester: "Steve" }));
+  await flush();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
+  for (let i = 0; i < 8; i++) await clock.advance(750);
+  assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
 });
 
 test("the follow line names the minutes field and the 5-minute default it uses without it", () => {
-  assert.equal(skillUsage("follow_player", styleOrDefault(undefined)), '{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long (5 without it)');
+  assert.equal(skillUsage("follow_player", "europe"), '{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long (5 without it)');
 });
 
 test("a follow asked for by a player ends after ten minutes without a word from them", async () => {

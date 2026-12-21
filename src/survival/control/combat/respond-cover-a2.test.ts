@@ -9,6 +9,7 @@ import { createFakeBot, createFakeClock } from "../../../test-support/fake-bot/i
 import { SEALED_BOX } from "../../../test-support/shelter-shell.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
 import { executeHostileResponse } from "./respond.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 
 /** A closed shell, a zombie threat at 3 blocks and the given hunger: 20 carries a regeneration source, 4 does not. */
 function hideScene(food: number, reason: "hurt" | "cover", ticksPerSecond: number) {
@@ -18,7 +19,7 @@ function hideScene(food: number, reason: "hurt" | "cover", ticksPerSecond: numbe
   const { bot } = harness;
   const navigation = createNavigationRuntime(bot);
   const base = combatTestContext(bot);
-  const context = { ...base, attackerIds: new Set<number>(), perception: new CombatPerception(bot),
+  const context = { ...base, attackerIds: new Set<number>(), perception: new CombatPerception(bot, new FoeMarks()),
     policy: { ...base.policy, recovery_timeout_ms: 10_000, hide: "when_exposed" as const } };
   const controller = engagingCombat(bot, async targetId => ({ kind: "unreachable", observation: "target is unreachable",
     targetId, attacks: 0, stylesUsed: [], weaponsUsed: [], shieldRaisedSwings: 0, projectileGuards: 0, explosions: 0 }));

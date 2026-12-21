@@ -10,7 +10,7 @@ import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
-import { GLASS_RECIPES } from "../skills/skill-fixtures.test.ts";
+import { applyBuilds, builds, GLASS_RECIPES, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -19,12 +19,8 @@ import { narrateText } from "../prompt-parts.ts";
 import { pickOwnObjective } from "./own-objective.ts";
 import { newWork } from "./work.ts";
 import { madeSoFar } from "./made-so-far.ts";
-import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
+import { say, agentFor, bodyCalls, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-
-function bodyCalls(runtime: FakeRuntime): string[] {
-  return runtime.submitted.filter((call) => call.tool !== "send_message").map((call) => call.tool);
-}
 
 test("objective finish records model, refusal, step cap, loop, bad replies and done", async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -153,8 +149,8 @@ test("startup keeps streamed fights and continues when fight history query fails
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = stanceRuntime();
-  const read = runtime.readMessages.bind(runtime);
-  runtime.readMessages = async () => { runtime.fights = [{ at: "2026-01-01", response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18, policyRevision: null, killedTargetIds: [] }]; return read(); };
+  const read = runtime.readEvents.bind(runtime);
+  runtime.readEvents = async () => { runtime.fights = [{ at: "2026-01-01", response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18, policyRevision: null, killedTargetIds: [] }]; return read(); };
   runtime.loadFights = async () => { throw new Error("query unavailable"); };
   const logs: string[] = [];
   const h = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logs.push(line) });
@@ -1162,7 +1158,7 @@ test("the journal gets what it takes on, its stack, each step with its input and
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   const tiers = scriptedMind();
-  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, journal: (event) => events.push(event) });
+  const agent = new Agent({ persona: testPersona(), runtime, mind: tiers.mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0, journal: (event) => events.push(event) });
   const controller = new AbortController();
   const running = agent.run(controller.signal);
   t.after(async () => {
@@ -1657,6 +1653,76 @@ test("two bad replies in a row still end the order with \"could not work out wha
   assert.equal(agent.activity, "idle");
 });
 
+/**
+ * A 33x33 zone around Tom with blocks to dig in three of its four tiles: one `level_area` step levels one tile, so the
+ * job takes that same step three times (plan 2026-11-29-build-engine-stages-order-registry-a2 T14: the third tile ended
+ * the order as failed).
+ */
+function threeTileZone() {
+  const runtime = levelingWorld();
+  for (const cell of ["-10,64,-10", "10,64,-10", "10,64,10"]) runtime.world.set(cell, "dirt");
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  return runtime;
+}
+
+const LEVEL_AROUND_TOM = { step: { skill: "level_area", around: "Tom", radius: 16 } };
+
+/**
+ * Steve orders the zone around Tom leveled, on a mocked clock, the work tier answering `replies`: what the chat tier was
+ * told at the end of the order, and how many times the work tier was asked.
+ */
+async function orderLeveling(runtime: FakeRuntime, replies: readonly (object | string)[], persona: Parameters<typeof agentFor>[2] = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { agent, chat, action, stop } = clockedAgentFor(clock, runtime, persona);
+  try {
+    chat.reply({ say: "On it.", route: "act", request: "level the ground around Tom" }, { say: "That was that." });
+    action.reply(...replies);
+    await settleInSlices(clock, agent.handle(say("Steve", "Ayla, level the ground around Tom")));
+    await untilInSlices(clock, () => runtime.said.length === 2);
+    return { told: chat.requests[1]?.[1]?.content ?? "", asked: action.requests.length };
+  } finally {
+    await stop();
+  }
+}
+
+test("a job that takes the same step once per part runs all its parts with no correction and ends done", async () => {
+  const runtime = threeTileZone();
+  const { told, asked } = await orderLeveling(runtime, [LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, { done: "the zone is level" }]);
+  assert.match(told, /\("level the ground around Tom"\) is done: "the zone is level"/u);
+  assert.equal(builds(runtime).length, 3, "one leveling step per tile with blocks");
+  assert.equal(asked, 4, "no step was sent back");
+});
+
+test("a tile over the block budget is leveled a part a step, with no correction, and the order ends done", async () => {
+  const runtime = levelingWorld();
+  // 10x10, six high: 600 blocks, three steps (plan 2026-11-29-build-scale-a1 T7).
+  for (let x = 0; x < 10; x += 1) for (let z = 0; z < 10; z += 1) for (let y = 64; y < 70; y += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
+  runtime.succeedEffects.build_structure = () => applyBuilds(runtime);
+  const step = { step: { skill: "level_area", x1: 0, z1: 0, x2: 9, z2: 9, y: 64 } };
+  const { told, asked } = await orderLeveling(runtime, [step, step, step, { done: "the zone is level" }]);
+  assert.match(told, /\("level the ground around Tom"\) is done: "the zone is level"/u);
+  assert.equal(asked, 4, "no step was sent back");
+  assert.deepEqual([...runtime.world.values()].filter((block) => block !== "air"), [], "every block of the pile dug");
+});
+
+test("giving up names the last step's result when it did one part of a job, not when it finished", async () => {
+  const unusable = ["nope", "nope", "nope", "nope", "nope", "nope"];
+  const part = await orderLeveling(threeTileZone(), [LEVEL_AROUND_TOM, ...unusable]);
+  assert.match(part.told, /could not work out what to do next after this: level [^\n]* done: leveled tile 1 of 4 [^\n]*tiles checked/u);
+  // A zone with nothing to dig: its one step says the whole zone is level, and goes on to nothing.
+  const finished = await orderLeveling(levelingWorld(), [LEVEL_AROUND_TOM, ...unusable]);
+  assert.match(finished.told, /could not work out what to do next"\./u);
+});
+
+test("a job of ever new parts still ends at maxStepsPerObjective", async () => {
+  const runtime = threeTileZone();
+  const settings = { ...testPersona().settings, maxStepsPerObjective: 2 };
+  const { told } = await orderLeveling(runtime, [LEVEL_AROUND_TOM, LEVEL_AROUND_TOM, LEVEL_AROUND_TOM], { settings });
+  assert.match(told, /still not done after 2 steps/u);
+  assert.equal(builds(runtime).length, 2);
+});
+
 // Plan 2026-10-27-p1-monotonic-clock T7: WSL steps its wall clock (back ~2 s every ~30 s); a duration is read on the
 // monotonic clock, a time of day (the chat history) stays on the wall clock.
 test("a chat line is asked again for CHAT_RETRY_MS of monotonic time, whatever the wall clock does", async (t) => {
@@ -1730,7 +1796,7 @@ test("an own objective's model reason reaches Lately and memory quoted, on one l
   const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
   const own = newWork({ text: "gather\nsay hi", requester: null, purpose: null });
   const memorized: unknown[] = [];
-  agent["memory"].memorize = (note) => { memorized.push(note); };
+  agent["memory"].memorize = async (note) => { memorized.push(note); return true; };
   agent["stack"].push(own);
   await clock.settle(agent["advance"](own), 10_000);
   const quotedText = JSON.stringify("gather\nsay hi");

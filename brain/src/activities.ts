@@ -4,13 +4,13 @@ import type { ForegroundTool } from "./runtime-client.ts";
 /**
  * The kinds of work a character spends its time on (spec 2026-10-03-specialisations-preferences): our vocabulary, like
  * the skill names, not game knowledge. Preferences name them, the time per activity is counted in them, and the
- * opportunities a character sees are tagged with them. Some have no skill yet (trading, pvp, guarding): a persona may
+ * opportunities a character sees are tagged with them. Some have no skill yet (guarding): a persona may
  * still love or hate them, the feeling is in the prompt until the skill exists. Storing has `store_items`, but that is an
  * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet.
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
-  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
+  "exploring", "following", "socialising", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
@@ -30,6 +30,8 @@ const WORDS: Readonly<Partial<Record<Activity, string>>> = {
   digging: "digging out a cellar, a pond or a tunnel",
   terraforming: "reshaping ground",
   following: "following someone",
+  socialising: "chatting with someone",
+  trading: "trading items with someone",
   foraging: "foraging",
   exploring: "exploring",
 };
@@ -40,13 +42,21 @@ export function describeActivity(activity: Activity): string {
 }
 
 /**
- * The activity a model named: by id (`mob_combat`) or as the prompts word it (`fighting monsters`), in any case.
- * Anything else, "none" included, is no activity.
+ * The activity a model named: by id (`mob_combat`) or as the prompts word it (`fighting monsters`), in any case,
+ * alone or at the start of more words (`trading iron_ingot`, `building: a house`; the longest name wins). A name
+ * inside the text, glued to another word (`buildings`) or none at all ("none" included) is no activity.
  */
 export function parseActivity(text: string | undefined): Activity | null {
   if (text === undefined) return null;
   const words = text.trim().toLowerCase().replace(/[_\s]+/gu, " ");
-  return ACTIVITIES.find((activity) => activity.replaceAll("_", " ") === words || describeActivity(activity).toLowerCase() === words) ?? null;
+  let best: { activity: Activity; length: number } | null = null;
+  for (const activity of ACTIVITIES) {
+    for (const name of [activity.replaceAll("_", " "), describeActivity(activity).toLowerCase()]) {
+      const startsHere = words === name || (words.startsWith(name) && !/[\p{L}\p{N}]/u.test(words.charAt(name.length)));
+      if (startsHere && (best === null || name.length > best.length)) best = { activity, length: name.length };
+    }
+  }
+  return best?.activity ?? null;
 }
 
 /** Game facts the activity of a step depends on, looked up by the agent through the runtime. */
@@ -108,7 +118,9 @@ function actionActivity(action: ActionTime, facts: ActivityFacts): Activity | nu
 export function activityOf(step: Step, actions: readonly ActionTime[], facts: ActivityFacts): Activity | null {
   switch (step.skill) {
     case "build":
-    case "improve_house": return "building";
+    case "improve_house":
+    case "abandon_house":
+    case "list_houses": return "building";
     case "level_area": return "terraforming";
     case "farm": return "farming";
     case "hunt": return facts.hostile.has(step.mob) ? "mob_combat" : "hunting";
@@ -116,6 +128,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "go_to":
     case "go_to_player": return "travelling";
     case "follow_player": return "following";
+    case "fight_player":
+    case "call_off_fight": return "pvp";
     case "collect_block": return gatheringActivity(step.block, facts);
     case "craft_item": return making(step.item, facts);
     case "get_items": {
@@ -140,7 +154,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "store_items":
     case "protect_area":
     case "release_area":
-    case "set_home": return null;
+    case "set_home":
+    case "wait": return null;
   }
 }
 
@@ -151,17 +166,21 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
 export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> = {
   build: ["building"],
   improve_house: ["building"],
+  abandon_house: ["building"],
+  list_houses: ["building"],
   level_area: ["terraforming"],
   farm: ["farming"],
   explore: ["exploring"],
   go_to: ["travelling"],
-  go_to_player: ["travelling"],
+  go_to_player: ["travelling", "socialising"],
   follow_player: ["following"],
+  fight_player: ["pvp"],
+  call_off_fight: ["pvp"],
   hunt: ["hunting", "mob_combat"],
   collect_block: ["woodcutting", "mining", "digging", "foraging"],
   craft_item: ["crafting", "cooking"],
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
-  give_item: [],
+  give_item: ["trading"],
   recover_items: [],
   drop_item: [],
   store_items: [],
@@ -173,6 +192,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   combat_stance: [],
   protect_area: [],
   release_area: [],
+  wait: [],
   set_home: [],
 };
 

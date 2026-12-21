@@ -8,6 +8,7 @@ import { useNativeDigging } from "../../test-support/fake-bot/native-digging.js"
 import { installNativeDigClock } from "../../navigation/index.js";
 import { watch } from "../../test-support/pending.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { executeRawAction } from "./raw-action.js";
 import { parseRawActionRequest, rawActionInputSchema } from "./contract.js";
 import { useBucketOutcomes } from "../use-bucket/contract.js";
@@ -220,7 +221,7 @@ test("a native call that synchronously aborts is stopped and drained", async () 
 });
 
 /** Protected regions at raw digs and placements (plan 2026-11-07-p4-06a-threat T5b, ADR-012). */
-const regionAround = (owner: string, cell: { x: number; y: number; z: number }): ProtectedRegion => ({
+const regionAround = (owner: string, cell: { x: number; y: number; z: number }): ProtectedRegion => protectedRegion({
   regionId: 9, dimension: "overworld", owner, label: "Tom's place",
   min: { x: cell.x - 1, y: cell.y - 1, z: cell.z - 1 }, max: { x: cell.x + 1, y: cell.y + 1, z: cell.z + 1 },
 });

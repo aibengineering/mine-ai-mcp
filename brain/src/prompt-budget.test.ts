@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { farmPromptFacts, goalP50 } from "./prompt-fixtures.ts";
+import { farmPromptFacts, goalP50, orderCheckWorst } from "./prompt-fixtures.ts";
 import { opportunityLine } from "./opportunities.ts";
-import { goalParts } from "./prompt-parts.ts";
+import { goalParts, SHRINK_ORDER } from "./prompt-parts.ts";
+import { personaPrompt } from "./llm-mind.ts";
+import { orderCheckParts, orderCheckSystemPrompt } from "./order-end-check.ts";
 import { HINTS } from "./prompt-budget.ts";
 import {
   budgetFor,
@@ -13,9 +15,21 @@ import {
   fitPrompt,
   MIN_BUDGET,
   ModelCalibration,
+  PROMPT_BUDGET,
   reservedTokens,
   type PromptPart,
 } from "./prompt-budget.ts";
+
+test("the order check's worst case fits its budget at level 0, and 10 tokens less would cut its steps", () => {
+  const input = orderCheckWorst();
+  const system = orderCheckSystemPrompt(personaPrompt(input.persona));
+  assert.ok(personaPrompt(input.persona).length >= 1800);
+  assert.equal(input.steps.length, 20);
+  const fitted = (tokens: number) => fitPrompt(system, orderCheckParts(input), SHRINK_ORDER.check, tokens, DEFAULT_CHARS_PER_TOKEN);
+  assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
+  assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
+  assert.deepEqual(fitted(PROMPT_BUDGET.check - 10).shrunk, ["steps: older details cut to 160 characters"]);
+});
 
 /** A part that renders `lengths[level]` copies of `char` (level beyond the list: the last one). */
 function sized(key: string, lengths: readonly number[], extra: Partial<PromptPart> = {}): PromptPart {
@@ -98,12 +112,12 @@ test("separators: empty renders are skipped with their separator, none before th
 });
 
 test("budgetFor takes the table value, cut by the window minus the reply room, never under MIN_BUDGET", () => {
-  assert.equal(budgetFor("work", null), 9216);
-  assert.equal(budgetFor("work", 16384), 9216);
+  assert.equal(budgetFor("work", null), 10264);
+  assert.equal(budgetFor("work", 16384), 10264);
   assert.equal(budgetFor("goal", null), 6400);
   assert.equal(budgetFor("goal", 16384), 6400);
-  assert.equal(budgetFor("work", 11264), 9216);
-  assert.equal(budgetFor("work", 11263), 9215);
+  assert.equal(budgetFor("work", 12312), 10264);
+  assert.equal(budgetFor("work", 12311), 10263);
   assert.equal(budgetFor("goal", 8448), 6400);
   assert.equal(budgetFor("goal", 8447), 6399);
   assert.equal(budgetFor("work", 4096), 2048);

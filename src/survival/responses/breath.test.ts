@@ -5,6 +5,7 @@ import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/inde
 import { watch } from "../../test-support/pending.js";
 import { waterFixture } from "../../test-support/water.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { Budgets } from "../state/budgets.js";
 import { roofDigFits, surface } from "./breath.js";
 
@@ -260,7 +261,7 @@ test("a roof dig that would outlast the air and half the health is not started: 
 });
 
 /** A region of `owner` over the whole scene (plan 2026-11-07-p4-06a-threat T5b, ADR-012). */
-const sceneRegionOf = (owner: string): ProtectedRegion => ({
+const sceneRegionOf = (owner: string): ProtectedRegion => protectedRegion({
   regionId: 6, dimension: "overworld", owner, label: "Tom's lake house",
   min: { x: BOX.x[0], y: BOX.y[0], z: BOX.z[0] }, max: { x: BOX.x[1], y: BOX.y[1], z: BOX.z[1] },
 });

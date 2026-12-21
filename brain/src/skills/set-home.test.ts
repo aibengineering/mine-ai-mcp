@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { templateFor } from "../building/templates.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
-import { houseBox } from "./build-house.ts";
+import { houseBox } from "../building/house-site.ts";
 import { holdsFeet, ownHousesOf, SET_HOME_RANGE } from "./set-home.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -34,7 +35,7 @@ test("standing inside a house's box makes that house the home, even when another
   const result = await runStep({ skill: "set_home" }, context);
   assert.deepEqual(result, { status: "done", detail: "this is your home now: house B, door 12 64 2" });
   assert.equal(homes.length, 1);
-  const box = houseBox(planHouse(styleOrDefault("medieval"), "small", { door: B.house!.door, facing: "north" }).batches.flat());
+  const box = houseBox(planTemplate(templateFor("medieval-small")!, { door: B.house!.door, facing: "north" }).batches.flat());
   assert.deepEqual(homes[0], { name: "house B", door: B.house!.door, facing: "north", dimension: "overworld", ...box, house: B.house });
 });
 
@@ -102,7 +103,7 @@ test("a door just over 16 blocks away is refused with a distance over 16, never 
 });
 
 /** The north-facing small medieval house B's box and the feet positions on each side of each of its six bounds. */
-const BOX_B = houseBox(planHouse(styleOrDefault("medieval"), "small", { door: B.house!.door, facing: "north" }).batches.flat());
+const BOX_B = houseBox(planTemplate(templateFor("medieval-small")!, { door: B.house!.door, facing: "north" }).batches.flat());
 
 test("the box holds the feet from its minimum cell to its maximum cell, on every axis", () => {
   const { min, max } = BOX_B;

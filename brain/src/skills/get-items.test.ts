@@ -16,10 +16,12 @@ import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { gatherMaterials, keepInputRefusal, type GatherContext } from "../gathering/gather-materials.ts";
 import { planRound } from "../gathering/plan-round.ts";
+import { ReplacementGuard } from "../kept-replacement.ts";
 import { carried } from "../gathering/stacks.ts";
 import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+import { smeltCalls, smeltRuntime } from "./smelt-fixtures.test.ts";
 
 /** Enforce settle's cell/count invariant, which the receipt schema cannot express (gathering-b review, 2026-12-05). */
 function collectReceipt(value: unknown) {
@@ -462,7 +464,7 @@ test("a fetch that crafts a chestplate and then fails wears it and stays failed"
 // Guard, green before and after the change: the old failed branch never wore, and a fetch with a purpose leaves wearing to its caller.
 test("a failed internal fetch with a purpose that crafted a chestplate wears nothing", async () => {
   const runtime = chestplateThenSmeltFails();
-  const result = await getItems(contextFor(runtime), CHESTPLATE_AND_INGOT, "crafting something else");
+  const result = await getItems(contextFor(runtime), CHESTPLATE_AND_INGOT, { purpose: "crafting something else" });
   assert.equal(result.status, "failed", JSON.stringify(result));
   assert.doesNotMatch(result.status === "failed" ? result.detail : "", /wore/u);
   assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, "the chestplate was crafted before the smelt failed");
@@ -567,19 +569,6 @@ const shovelLost = (runtime: FakeRuntime, dirt: number) => ({
     runtime.addItem("wooden_shovel", -1);
   },
 });
-
-function smeltRuntime(inventory: { name: string; count: number }[] = []): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.recipes = GLASS_RECIPES;
-  runtime.smelting = { glass: ["sand", "red_sand"], iron_ingot: ["deepslate_iron_ore", "iron_ore", "raw_iron"], coal: ["coal_ore", "deepslate_coal_ore"], cooked_beef: ["beef"] };
-  runtime.simulateInventory = true;
-  runtime.snapshot = { ...runtime.snapshot, inventory };
-  return runtime;
-}
-
-function smeltCalls(runtime: FakeRuntime) {
-  return runtime.submitted.filter((call) => call.tool === "smelt_item").map((call) => call.input);
-}
 
 /** A planned food load before a walk; the live hunger outcomes in food Task 6 consumed its raw input. */
 const BEEF_JOB = { input: "beef", output: "cooked_beef", count: 5, fuel: "coal", fuelCount: 1, fuelWorth: 8 };
@@ -936,7 +925,7 @@ test("a kept input refused a second time is not kept again", async () => {
   assert.ok(typeof plan !== "string");
   const step = { status: "failed", detail: "[NO_TARGET_IN_RANGE] none usable", unavailable: "sand", sourceExhausted: "sand" } as const;
   const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
-  const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [] }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
+  const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [], guard: new ReplacementGuard(wanted, []) }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
   assert.equal(keepInputRefusal(outcome, inventory), true);
   assert.equal(keepInputRefusal(outcome, inventory), false);
 });
@@ -1089,8 +1078,8 @@ test("get_items fetches items like a player: logs, a table to carry, a wooden pi
   const items = SMALL_MEDIEVAL.map(({ name, count }) => ({ item: name, count }));
   const result = await runStep({ skill: "get_items", items }, contextFor(runtime));
   assert.equal(result.status, "done");
-  // Glass panes for the windows: sand with the rest, the furnace crafted with the house blocks, glass smelted with
-  // planks, then the panes and the planks the fuel used up.
+  // Glass panes for the windows: sand with the rest, the furnace crafted with the house blocks, the planks that crafting took
+  // made up (the fake plans like the runtime: carried planks are used before logs), glass smelted with planks, then the panes.
   assert.deepEqual([...new Set(runtime.submitted.map(describeCall))], [
     "collect oak_log",
     "collect sand",
@@ -1099,8 +1088,9 @@ test("get_items fetches items like a player: logs, a table to carry, a wooden pi
     "craft wooden_pickaxe at table",
     "collect stone",
     "craft spruce_stairs+oak_planks+spruce_slab+oak_door+furnace at table",
+    "craft oak_planks at table",
     "smelt_item",
-    "craft oak_planks+glass_pane at table",
+    "craft glass_pane at table",
   ]);
   assert.ok(runtime.submitted.filter((call) => call.tool === "collect_block").every((call) => Number(call.input.count) <= 32));
   const calls = runtime.submitted.map((call) => call.tool === "smelt_item" ? `smelt ${String(call.input.item_name)}` : describeCall(call));
@@ -1108,7 +1098,8 @@ test("get_items fetches items like a player: logs, a table to carry, a wooden pi
   assert.ok(calls.indexOf("craft wooden_pickaxe at table") < calls.indexOf("collect stone"), calls.join(" | "));
   assert.ok(calls.findIndex((call) => call.startsWith("craft") && call.includes("furnace")) < calls.indexOf("smelt sand"), calls.join(" | "));
   assert.ok(calls.indexOf("smelt sand") < calls.findIndex((call) => call.includes("glass_pane")), calls.join(" | "));
-  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 6, fuel_item_name: "oak_planks", temporary_workstation: true }]);
+  // The planks the furnace's craft took are made up before the smelt and kept (replacement first), so a carried log burns.
+  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 6, fuel_item_name: "oak_log", temporary_workstation: true }]);
   assert.ok(runtime.snapshot.inventory.some((stack) => stack.name === "glass_pane" && stack.count >= 3));
 });
 
@@ -1677,7 +1668,7 @@ test("a fetch that got its items is done when only the walk back failed (live 20
   runtime.failures.navigate = "[NAVIGATION_DEEP_WATER] Deep open water ahead";
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, contextFor(runtime));
   assert.equal(result.status, "done");
-  assert.match(result.status === "done" ? result.detail : "", /^got 3 oak_log; could not walk back: \[NAVIGATION_DEEP_WATER\]/u);
+  assert.match(result.status === "done" ? result.detail : "", /^got 3 oak_log; could not walk back: \[NAVIGATION_DEEP_WATER\].*; \{"skill":"go_to","x":0,"y":64,"z":0\} tries again$/u);
 });
 
 test("get_items fetches that many more of each item", async () => {
@@ -1701,24 +1692,6 @@ test("get_items keeps what it carried: planks that crafting the new items used u
   assert.ok(count("oak_fence") >= 3);
   assert.ok(count("oak_planks") >= 20, `still carries the 20 planks (${count("oak_planks")})`);
   assert.ok(runtime.submitted.some((call) => call.tool === "collect_block" && call.input.block_name === "oak_log"), "chopped logs to make the planks again");
-});
-
-test("get_items that used her own carried planks for a craft, with no logs near to replace them, says what it used", async () => {
-  const runtime = new FakeRuntime();
-  runtime.recipes = HOUSE_RECIPES;
-  runtime.simulateInventory = true;
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_planks", count: 20 }, { name: "oak_log", count: 2 }, { name: "crafting_table", count: 1 }] };
-  // The fake planner counts only raw leaves, so the craft itself takes her planks the way the game's does (6 of the 20).
-  const submit = runtime.submit.bind(runtime);
-  runtime.submit = async (tool, input, ...rest) => {
-    if (tool === "craft_item") runtime.addItem("oak_planks", -6);
-    return submit(tool, input, ...rest);
-  };
-  // The logs that would make them again are out of range.
-  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log block left within 64 blocks of where the run started; none is loaded farther either.";
-  const result = await runStep({ skill: "get_items", items: [{ item: "oak_fence", count: 3 }] }, contextFor(runtime));
-  assert.deepEqual(runtime.submitted.map(describeCall), ["craft oak_fence at table", "collect oak_log"]);
-  assert.deepEqual(result, { status: "done", detail: "got 3 oak_fence, now carrying 3 oak_fence (crafted 3 oak_fence; used 6 oak_planks of what you carried (none near to replace it))" });
 });
 
 test("get_items does not fetch back the scaffold blocks spent walking home to craft", async () => {
@@ -1894,7 +1867,11 @@ test("a fetch whose craft finds no room makes room and crafts again once", async
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 64 }] });
   const result = await runStep({ skill: "get_items", items: [{ item: "wooden_pickaxe", count: 1 }] }, { ...contextFor(runtime), needed: needsOnlyTools });
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item", "drop_item", "craft_item"]);
+  // Room is made once. The pickaxe takes carried planks and sticks, so (plan 2026-11-12-house-build-fixes Task 4) they are replaced
+  // first, in one batch that finds no room, then again after the room is made; the sticks took planks, which one more craft makes up.
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "craft_item" || call.tool === "drop_item").map(describeCall), [
+    "craft oak_planks+stick at table", "drop_item", "craft oak_planks+stick at table", "craft oak_planks at table", "craft wooden_pickaxe at table",
+  ]);
 });
 
 test("a required modded harvest tool that cannot be replaced ends the fetch once, by class", async () => {

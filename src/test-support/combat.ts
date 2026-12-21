@@ -11,6 +11,7 @@ import type { FakeServer } from "./fake-bot/index.js";
 import { serverTickPace } from "../world/server-tick-pace.js";
 import { swingReadiness } from "../survival/weapons/swing-readiness.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
+import { FoeMarks, NO_FOES } from "../survival/state/foe-marks.js";
 import { CreeperClearance } from "../survival/perception/combat/creepers.js";
 import { DEFAULT_COMBAT_POLICY } from "../survival/policy/combat/contract.js";
 import { DEFAULT_FOOD_POLICY, DEFAULT_SURVIVAL_POLICY } from "../survival/policy/contract.js";
@@ -43,7 +44,7 @@ afterEach(disposeCombatTestResources);
 export function createTestCombatController(
   bot: Bot,
   navigation: NavigationRuntime,
-  perception = own(new CombatPerception(bot)),
+  perception = own(new CombatPerception(bot, new FoeMarks())),
   footing = own(new FootingRecovery(bot, navigation.world)),
   survival: SurvivalResources = survivalResources(),
 ) {
@@ -59,7 +60,7 @@ export class TestCombatPosition extends CombatPosition {
       navigation,
       target,
       dead,
-      own(new CombatPerception(bot)),
+      own(new CombatPerception(bot, new FoeMarks())),
       () => DEFAULT_COMBAT_POLICY,
       survivalResources().answered,
     );
@@ -84,7 +85,7 @@ export function combatResourceRefusalForTest(
     navigation,
     target,
     policy,
-    own(new CombatPerception(bot)),
+    own(new CombatPerception(bot, new FoeMarks())),
     survivalResources().answered,
   );
 }
@@ -97,6 +98,7 @@ export function combatTestContext(bot: Bot): ResponseContext {
     food: DEFAULT_FOOD_POLICY,
     resolvedIds: new Set(),
     attackerIds: new Set(),
+    foes: NO_FOES,
   };
 }
 

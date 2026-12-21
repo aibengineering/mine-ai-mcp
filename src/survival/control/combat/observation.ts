@@ -25,7 +25,8 @@ import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCo
 import { estimateShelter } from "../../responses/shelter-estimate.js";
 import { contextPolicy, type HostileContext } from "./context.js";
 import { answeredEvadeKind, responseScope } from "./scopes/response.js";
-const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set() };
+import { NO_FOES } from "../../state/foe-marks.js";
+const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES };
 function inContact(threat: HostileThreat, context: HostileContext): boolean {
   return threat.distance <= HOSTILE_CONTACT_RANGE || context.attackerIds.has(threat.id);
 }

@@ -11,8 +11,11 @@ import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
 import { assessHuntFailure } from "../gathering/hunt-drops.ts";
 import type { ActOutcome } from "../body.ts";
+import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { houseReserve, openedClauses, walkKeeping } from "../walks.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 
 /**
@@ -65,17 +68,28 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
  * A go_to with y walks to that block. Without y (spec D1) it walks to the open floor at x z (`open_floor`: never a cave floor
  * under it; `near_y`, the bot's own height, only picks among the open floors, say a roof or the ground under it), which is
  * read first: the status read is the only place the height comes from, so a failed or stopped read sends no walk.
+ * The model's own walk keeps an unfinished house's blocks (`houseReserve`), and on no path is walked once more by the one
+ * retry rule (plan 2026-11-14 Task 7b, spec open choice 4). What the walks opened to leave protected areas is said after
+ * the result, once per area even when both walks saw it (plan 2026-11-29-destructive-orders-rest-a1 T6).
  */
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  const losses = (result: unknown) => lostTools(result).map(lostToolDetail);
+  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result.
+  const opened = new Set<string>();
+  const lost = new Set<string>();
+  const seen = (outcome: ActOutcome) => {
+    for (const clause of openedClauses(outcome)) opened.add(clause);
+    for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
+  };
+  const words = () => `${[...opened].join("")}${[...lost].join("")}`;
   if (step.y !== undefined) {
-    const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, { signal: context.signal });
+    const outcome = await walkKeeping(context, { x: step.x, y: step.y, z: step.z }, why, (await houseReserve(context)).keep, [], GO_TO_RANGE, seen);
     if (context.signal.aborted) return { status: "stopped" };
-    const result = resultOf("navigate", outcome, `reached ${step.x} ${step.y} ${step.z}`, losses);
+    if (outcome.status === "succeeded") return { status: "done", detail: `reached ${step.x} ${step.y} ${step.z}${words()}` };
+    const failed = `${outcome.error ?? `navigate ${outcome.status}`}${words()}`;
     // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
     // decides, never its text (as claim-sign.ts `signOutcome`).
-    if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
-    return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
+    if (outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return { status: "failed", detail: failed };
+    return { status: "failed", detail: `${failed}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
   }
   let here: BotSnapshot;
   try {
@@ -86,11 +100,18 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   }
   // A stop during the read sends no walk. Body.act would also refuse an aborted call; this line keeps the rule at the step.
   if (context.signal.aborted) return { status: "stopped" };
-  const doneDetail = (result: unknown): string => {
-    const end = navigationEndSchema.safeParse(result);
-    return end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
+  const walk = async (kept: WalkKeep) => {
+    const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...walkKeepInput(kept) }, why, { signal: context.signal });
+    seen(outcome);
+    return outcome;
   };
-  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE }, why, doneDetail, losses);
+  // The house's blocks are read after the status read: a failed or stopped read sends no walk and asks nothing else.
+  const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (outcome.status !== "succeeded") return { status: "failed", detail: `${outcome.error ?? `navigate ${outcome.status}`}${words()}` };
+  const end = navigationEndSchema.safeParse(outcome.result);
+  const reached = end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
+  return { status: "done", detail: `${reached}${words()}` };
 }
 
 /**
@@ -129,15 +150,17 @@ function recoveryLine(pickup: PickUpItemsResult["pickup"], verb: "recovered" | "
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {
   // Within the fetch range, like get_items: a trip is a go_to of its own (spec 2026-10-03 fetch-range).
+  // Others' sign claims are passed over by the tool unless the step says otherwise (spec 2026-11-25-sign-claims D6).
+  const ignoreClaims = step.ignore_claims === true;
   const policy = context.cavePolicy;
   const caveInput = policy === undefined ? {} : policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
-  const outcome = await context.body.act("collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE, ...caveInput }, why, { signal: context.signal });
+  const outcome = await context.body.act("collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE, ...(ignoreClaims && { ignore_claims: true }), ...caveInput }, why, { signal: context.signal });
   context.onCollectEvidence?.(outcome.result);
   if (context.signal.aborted) return { status: "stopped" };
   const detail = collectDetail(outcome.result, outcome.status === "succeeded");
   if (outcome.status === "succeeded") return { status: "done", detail: detail ?? `collected ${step.count} ${step.block}` };
   const failure = [outcome.error ?? `collect_block ${outcome.status}`, ...(detail === null ? [] : [detail])].join("; ");
-  return { status: "failed", detail: await notNear(context, step.block, failure) };
+  return { status: "failed", detail: await notNear({ ...context, ignoreClaims }, step.block, failure) };
 }
 
 /** Describe confirmed gains on substitution or interruption, without renaming the requested block's ordinary success. */
@@ -154,9 +177,12 @@ function collectDetail(result: unknown, succeeded: boolean): string | null {
   return `${gain}; ${sameNeedClause(sameNeed, recipe)}`;
 }
 
+/** Eats the named food, unless an agreed trade owes, or a trade that ended holds, all of what is carried of it. */
 export async function eat(context: SkillContext, step: Extract<Step, { skill: "eat" }>, why: string): Promise<SkillResult> {
+  const owed = context.owed?.() ?? [];
+  const fact = owed.length === 0 ? null : noSpareFact(owed, (await context.runtime.status()).inventory, step.food);
   // No refusal from the bar here: golden apples and chorus fruit are edible when it is full, so the game answers.
-  return await once(context, "eat_food", { food_name: step.food }, why, `ate ${step.food}`);
+  return fact === null ? await once(context, "eat_food", { food_name: step.food }, why, `ate ${step.food}`) : { status: "failed", detail: fact };
 }
 
 export async function equip(context: SkillContext, step: Extract<Step, { skill: "equip" }>, why: string): Promise<SkillResult> {

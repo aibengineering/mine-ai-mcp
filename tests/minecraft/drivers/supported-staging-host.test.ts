@@ -55,8 +55,10 @@ test("the two exclusive End scenes differ only in name and actual/reset tick rat
   assert.deepEqual(normalize(fast, 20), normalize(slow, 10));
 });
 
-test("the actual host loads the declared driver and passes the frozen witness identity at both rates", async () => {
-  for (const rate of [20, 10]) for (const fault of ["none", "missing", "digest", "source", "json"] as const) {
+// One test per launch: a launch loads the whole host module graph in a fresh process (~3.5 s with the checkout on
+// /mnt/c, ~0.3 s on WSL's disk), so ten launches in one test passed the 30 s hang limit there; each keeps that limit.
+for (const rate of [20, 10]) for (const fault of ["none", "missing", "digest", "source", "json"] as const) {
+  test(`the actual host at ${rate} tps ${fault === "none" ? "loads the declared driver and passes the frozen witness identity" : `refuses a ${fault === "missing" ? "missing manifest" : fault === "json" ? "malformed manifest" : fault === "digest" ? "manifest with a wrong digest" : "frozen source that changed"}`}`, async () => {
     await using root = await mkdtempDisposable("/dev/shm/staging-host-");
     const artifacts = path.join(root.path, "artifacts"), frozen = path.join(root.path, "residual-source");
     mkdirSync(artifacts); mkdirSync(frozen);
@@ -94,7 +96,7 @@ test("the actual host loads the declared driver and passes the frozen witness id
         assert.match(answer.detail ?? "", fault === "missing" ? /absolute frozen manifest/u : fault === "json" ? /JSON/u : /digest/u);
         assert.equal(logs.some(line => line.includes("CALL ")), false);
         assert.throws(() => readFileSync(path.join(artifacts, "residual.jsonl")), /ENOENT/u);
-        continue;
+        return;
       }
       assert.match(answer.detail ?? "", /Invalid recorded inventory slot 0/u);
       assert.equal(readFileSync(path.join(artifacts, "residual-manifest.json"), "utf8"), manifest);
@@ -108,5 +110,5 @@ test("the actual host loads the declared driver and passes the frozen witness id
       assert.deepEqual(await verifyResidual(root.path, manifestFile), { complete: true, runtimeBoundary: "ended",
         exercised: false, condition: false, success: false, deaths: 0 });
     } finally { stop.abort(); await child.stop("control complete"); }
-  }
-});
+  });
+}

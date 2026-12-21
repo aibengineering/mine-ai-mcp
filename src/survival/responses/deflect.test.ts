@@ -10,6 +10,7 @@ import { incomingFireball } from "../perception/combat/fireball.js";
 import { deflectFireball } from "./deflect.js";
 import { responseScope } from "../control/combat/scopes/response.js";
 import { contextPolicy } from "../control/combat/context.js";
+import { NO_FOES } from "../state/foe-marks.js";
 import { secureCombatHandoff } from "../control/combat/handoff.js";
 import { createNavigationRuntime, createMovements, exactBlockGoal } from "../../navigation/index.js";
 
@@ -35,7 +36,7 @@ for (const rate of [20, 10]) for (const row of [
   const added = listenersAddedSince(bot);
   const ball = combat.launchFireball(new Vec3(2, 65.5, 0.5), new Vec3(-0.2, 0, 0));
   const started = server.gameTime;
-  const knowledge = { resolvedIds: new Set<number>(), attackerIds: new Set("attacker" in row ? [61] : []) };
+  const knowledge = { resolvedIds: new Set<number>(), attackerIds: new Set("attacker" in row ? [61] : []), foes: NO_FOES };
   const result = await clock.settle(deflectFireball(bot, ball.id, new AbortController().signal, knowledge), 1_000);
   assert.equal(result.kind, row.withheld ? "withheld" : "reflected");
   assert.equal(result.attacks, row.withheld ? 0 : 1);

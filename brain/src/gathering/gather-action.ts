@@ -4,6 +4,7 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import type { ActOutcome } from "../body.ts";
 import { MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
+import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { errorCode } from "../runtime-client.ts";
 import type { Knowledge } from "./how-to-get.ts";
@@ -85,6 +86,16 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   observe?.(outcome);
   if (outcome.status === "succeeded") return null;
   return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }), ...(tool === "collect_block" && toolRefusal(outcome)) };
+}
+
+/**
+ * A gathering's walk (to a seen block, to dry ground, home, to a station) with `input`: it carries `walkKeep` (`gatherMaterials`
+ * adds the fetched items by name) as `keep_items` and `reserve_items`, and on no path is walked once more by the one retry rule
+ * ({@link walkRelaxing}, `walkCounts`: the bag when the fetch began). Null when it arrived, else the failure or stop.
+ */
+export async function keptWalk(context: Parameters<typeof act>[0] & Pick<GatherContext, "walkKeep" | "walkCounts">, input: Record<string, unknown>, rationale: string): Promise<GatherResult | null> {
+  const walk = (keep: WalkKeep) => act(context, "navigate", { ...input, ...walkKeepInput(keep) }, rationale);
+  return walkRelaxing(context, context.walkKeep ?? NO_KEEP, context.walkCounts ?? [], walk, (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
 }
 
 /** What a `collect_block` result reports (src/actions/collect-block/contract.ts `collected`), on success and on failure. */

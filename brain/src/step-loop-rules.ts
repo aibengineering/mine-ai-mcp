@@ -29,8 +29,9 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
   if (stuckInARow) return `${record.step} ${record.outcome === "done" ? "changed nothing" : "failed the same way"} ${same} times in a row: ${record.detail}`;
   // The same step done `same` times in a row ends the objective as failed, gaining or not (a requester must not be told
   // done) (live 2026-10-11 run 10: "collect 16 dirt" 60+ times, "get 1 oak_boat" 13): a gain that never ends the
-  // objective is no progress for it. A failed or another step in between resets the count.
-  if (record.outcome === "done" && last.length === same && last.every((step) => step.step === record.step && step.outcome === "done")) {
+  // objective is no progress for it. A failed or another step in between resets the count, and a job done part by part
+  // with the same step is not counted.
+  if (record.outcome === "done" && last.length === same && last.every((step) => step.step === record.step && step.outcome === "done") && !eachPartNew(last)) {
     return `the same step (${record.step}) was done ${same} times in a row and the objective is not reached`;
   }
   // The same failure between other steps is the same loop (live 2026-10-09: Ayla's farm in a cave failed "25 not
@@ -42,6 +43,12 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
     return `${record.step} failed the same way ${same} times: ${record.detail}`;
   }
   return skillFailureVerdict(state, record, skill, limits.maxSkillFailuresInARow);
+}
+
+/** Every result before the newest asked for the same step again, each having done another part: one job, not a stuck step. */
+function eachPartNew(steps: readonly StepRecord[]): boolean {
+  const parts = steps.map((step) => step.goesOn);
+  return parts.slice(0, -1).every((part) => part !== undefined) && new Set(parts).size === parts.length;
 }
 
 /**

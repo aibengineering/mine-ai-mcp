@@ -6,6 +6,7 @@ import { scenarioDefinitionSchema } from "mine-labs";
 import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
 import type { FakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { watch } from "../../../src/test-support/pending.ts";
+import { protectedRegion } from "../../../src/test-support/protected-region.ts";
 import { pendingLifeSavingPlacements, recordLifeSavingPlacement, removeLifeSavingPlacements } from "../../../src/world/life-saving-placements.ts";
 import { setProtectedRegionsProvider } from "../../../src/world/protected-regions.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -99,9 +100,9 @@ for (const rate of RATES) {
       using _timers = clock.install();
       const { bot, server, world } = createFakeBot({ clock, server: { ticksPerSecond: rate }, cells: { "1,64,0": "cobblestone" } });
       const cell = new Vec3(1, 64, 0);
-      setProtectedRegionsProvider(bot, () => [{
+      setProtectedRegionsProvider(bot, () => [protectedRegion({
         regionId: 1, owner: "Builder", label: "pool", dimension: "overworld", min: cell, max: cell,
-      }]);
+      })]);
       recordLifeSavingPlacement(bot, cell, "block");
       await clock.advance(190 * msPerTick);
       const startTick = server.gameTime;

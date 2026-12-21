@@ -91,7 +91,7 @@ export function meleeApproachGoal(
   bot: Bot, targetId: number, world: WorldView, attackers?: () => readonly Position3[],
   options: { readonly hovering?: boolean } = {},
 ): Goal {
-  const rays = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z)));
+  const rays = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z), x, z));
   return {
     resolve(observation) {
       const entity = bot.entities[targetId];

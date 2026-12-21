@@ -48,6 +48,8 @@ export interface RouteExecutionRequest {
   readonly stepStarted: (step: PlannedStep) => void;
   readonly phase: (step: PlannedStep, phase: MovementPhase) => void;
   readonly effectConfirmed: (operation: Exclude<PlannedOperation, { kind: "move" }>) => void;
+  /** A placement whose click went out when the route was cut, before the world confirmed it: its block may stand. */
+  readonly placementCutAfterClick?: (operation: Extract<PlannedOperation, { kind: "place" }>) => void;
   readonly stepCompleted: (step: PlannedStep, arrival: BlockPosition) => StepDecision;
   readonly hurtingDropNow?: () => HurtingDropSnapshot;
   readonly hurtingDropLanded?: (receipt: { readonly blocks: number; readonly damage: number }) => void;

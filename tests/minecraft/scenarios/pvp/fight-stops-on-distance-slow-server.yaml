@@ -1,0 +1,40 @@
+template: ../../templates/toss-rest-distance.yaml
+
+name: fight-stops-on-distance-slow-server
+tags: [regression, reliability]
+description: >-
+  fight_player stops once the target is farther than its distance stop, at ten ticks per second: the same fight as
+  fight-stops-on-distance, with the server's clock halved (plan 2026-12-05-pvp-by-relationship-w1 T6a).
+setup:
+  - "difficulty normal"
+  - "gamerule naturalRegeneration false"
+  - "tick rate 10"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: stone_sword, count: 1 }
+      - { item: bread, count: 8 }
+  - name: Target
+    pos: [2.5, -60, 0.5]
+    health: 16
+params:
+  scenario: stop_on_distance
+  actor: 0
+  target: 1
+  target_farther_than: 8
+  teleport_blocks: 12
+  # Measured: the bot closed 0.00 blocks after the teleport in 3 of 3 runs at 10 tps and 3 of 3 at 20 tps (the detail prints two
+  # decimals). 1.5 x 0.00 would be a bound of zero, so the bound is the print's resolution: 0.01 block.
+  max_travel_blocks: 0.01
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/fight-player.ts]
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: completion, who: Target }

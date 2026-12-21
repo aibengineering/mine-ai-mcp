@@ -48,6 +48,24 @@ test("planCoverExit reports the exit only while report_open_sky is on, as the ru
   assert.deepEqual((await fake.status()).coverExit, { at, plannedAt: "2026-11-09T00:00:00.000Z", reached: true });
 });
 
+test("the fake peer read refuses a radius the tool refuses", async () => {
+  const fake = new FakeRuntime();
+  const center = { x: 0.5, y: 64, z: 0.5 };
+  for (const radius of [96.5, 0, 1025]) await assert.rejects(fake.peerRegions(center, radius));
+  assert.deepEqual(
+    fake.peerReads.map((read) => read.radius),
+    [96.5, 0, 1025],
+    "a refused read is still recorded",
+  );
+});
+
+test("the fake peer read answers a radius the tool accepts with the set peers", async () => {
+  const fake = new FakeRuntime();
+  const peer = { regionId: -1, holder: "Bruno", owner: "Bruno", label: "house", min: { x: 40, y: 60, z: 40 }, max: { x: 44, y: 70, z: 44 } };
+  fake.peers = [peer];
+  assert.deepEqual(await fake.peerRegions({ x: 0.5, y: 64, z: 0.5 }, 96), [peer]);
+});
+
 test("combat edits preserve navigation, project health and reject stale revisions", async () => {
   const fake = new FakeRuntime();
   fake.snapshot = { ...fake.snapshot, policy: { revision: "r1", digStraightDown: false, reportOpenSky: true, scaffoldBlocks: ["stone"], criticalHealth: 8, combatDefaults: { critical_health: 8, terrain: { dig: true, place: true } }, combatSet: {} } };

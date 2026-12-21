@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockArea, Position } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import type { ProtectedArea } from "../runtime-client.ts";
+import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { claimsOver } from "../protected-areas.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { farmBox, farmPlot } from "./plot.ts";
 import { chooseSite, farmStandsOnSoil, REFUSAL_HOLD_MS, TillFacts } from "./site.ts";
@@ -295,4 +296,31 @@ test("a refusal for bad ground only carries no overlaps; without areas the site 
   assert.ok("refusal" in found);
   assert.equal("overlaps" in found ? found.overlaps : undefined, undefined);
   assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [])), asked);
+});
+
+/** Another's sign claim over a box (spec 2026-11-25-sign-claims D6), as the agent's read lists it (the bot's own left out). */
+const claim = (owner: string, min: Position, max: Position): SignClaimFact => ({ owner, kind: "structure", pending: false, dimension: "minecraft:overworld", min, max, sign: { x: min.x - 1, y: 65, z: min.z }, lines: [owner, "keep out", "", ""] });
+
+test("a farm plot overlapping a claim moves to the nearest plot clear of it (plan 2026-11-25-sign-claims T7b)", async () => {
+  const claimedHouse = claim("Tom", house.min, house.max);
+  const chosen = siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [], [claimedHouse]));
+  assert.ok(chosen !== null);
+  assert.deepEqual(claimsOver([claimedHouse], farmBox(chosen)), []);
+  // As for a protected area of the same box: the ring clears x -3..3 seven blocks east or west.
+  assert.equal(Math.hypot(chosen.water.x - asked.water.x, chosen.water.z - asked.water.z), 7);
+});
+
+test("a claim touching only the ring moves the plot; one a block beyond the ring does not", async () => {
+  const ringOnly = claim("Tom", { x: 3, y: 62, z: 2 }, { x: 3, y: 65, z: 6 });
+  assert.notDeepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [], [ringOnly])), asked);
+  const beyond = claim("Tom", { x: 4, y: 62, z: 2 }, { x: 4, y: 65, z: 6 });
+  assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [], [beyond])), asked);
+});
+
+test("no plot clear of a claim within the radius refuses, quotes its owner and hands the claim back for the farm skill", async () => {
+  const town = claim("Tom", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
+  const found = await chooseSite(new CountingRuntime(), asked, undefined, [], [town]);
+  assert.match(refusalOf(found), /clear of a place claimed by a sign \("Tom", sign at -61 65 -60\)/u);
+  assert.deepEqual("claimed" in found ? found.claimed : null, [town]);
+  assert.equal("overlaps" in found ? found.overlaps : undefined, undefined, "no protected area is named when none is in the way");
 });

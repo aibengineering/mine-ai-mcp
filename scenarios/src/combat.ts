@@ -3,6 +3,7 @@ import type { NavigationRuntime } from "../../src/navigation/index.ts";
 import type { ResponseContext } from "../../src/survival/control/combat/context.ts";
 import { createCombatController } from "../../src/survival/control/combat/controller.ts";
 import { CombatPerception } from "../../src/survival/perception/combat/observations.ts";
+import { FoeMarks, NO_FOES } from "../../src/survival/state/foe-marks.ts";
 import { type HideOptions, type HideResult, hideInPlace } from "../../src/survival/responses/hide.ts";
 import { FootingRecovery } from "../../src/survival/responses/footing.ts";
 import { survivalResources } from "../../src/survival/state/resources.ts";
@@ -19,7 +20,7 @@ export class ScenarioCombat implements Disposable {
   constructor(bot: Bot, navigation: NavigationRuntime) {
     this.bot = bot;
     this.navigation = navigation;
-    this.perception = new CombatPerception(bot);
+    this.perception = new CombatPerception(bot, new FoeMarks());
     this.footing = new FootingRecovery(bot, navigation.world);
     this.controller = createCombatController(bot, navigation, this.perception, this.footing, this.survival);
     const controller = this.controller;
@@ -28,6 +29,7 @@ export class ScenarioCombat implements Disposable {
       survival: this.survival,
       resolvedIds: this.perception.resolvedIds,
       attackerIds: this.perception.attackerIds,
+      foes: this.perception.foes,
       get policy() {
         return controller.policy.combat;
       },
@@ -45,7 +47,7 @@ export class ScenarioCombat implements Disposable {
     return hideInPlace(bot, {
       ...options,
       navigation: this.navigation,
-      threatContext: { ...this.context, resolvedIds: new Set(), attackerIds: new Set() },
+      threatContext: { ...this.context, resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES },
     });
   }
   [Symbol.dispose]() {

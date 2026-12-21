@@ -147,7 +147,7 @@ class Sight {
         this.#touchedUncertain = true;
         return null;
       }
-      const boxes = obstaclesOf(block);
+      const boxes = obstaclesOf(block, x, z);
       if (boxes === null) this.#touchedUncertain = true;
       return boxes ?? NO_OBSTACLE;
     });

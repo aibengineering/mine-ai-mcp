@@ -11,6 +11,7 @@ import { executeHostileResponse } from "../control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../control/combat/settlement.js";
 import { CombatPerception } from "../perception/combat/observations.js";
 import { hideInPlace } from "./hide.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 /** A closed shell and one directive threat; the real navigation is also available to the follow-up. */
 function hideScene(food = 4, sealed = true) {
@@ -20,7 +21,7 @@ function hideScene(food = 4, sealed = true) {
   const { bot } = harness;
   const navigation = createNavigationRuntime(bot);
   const base = combatTestContext(bot);
-  const context = { ...base, attackerIds: new Set<number>(), perception: new CombatPerception(bot),
+  const context = { ...base, attackerIds: new Set<number>(), perception: new CombatPerception(bot, new FoeMarks()),
     policy: { ...base.policy, recovery_timeout_ms: 10_000, hide: "when_exposed" as const } };
   let engagements = 0;
   const controller = engagingCombat(bot, async targetId => {

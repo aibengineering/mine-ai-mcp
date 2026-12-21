@@ -2,8 +2,8 @@
  * Make every cell of a structure hold its block.
  *
  * This is Baritone's `BuilderProcess`, and it keeps that shape: every tick it
- * finds the cells that are wrong, breaks the wrong ones in reach, places the
- * placeable ones in reach without moving, and otherwise hands the pathing
+ * finds the cells that are wrong, breaks the wrong ones in reach, places or
+ * uses by hand the others in reach without moving, and otherwise hands the pathing
  * behaviour one composite goal of the cells it can work next, revalidated as
  * the world changes rather than reissued. So the goal here is the same kind of
  * continuously evaluated object `MineProcess` uses: every time the planner
@@ -29,6 +29,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import type { WorldBlock } from "../../../world/index.js";
 import { asVec3, monotonicNow } from "../../../utils/index.js";
 import type { TurnYieldOptions } from "../../../utils/turn-yield.js";
 import {
@@ -42,7 +43,7 @@ import {
 import {
   anyGoal,
   describeCalculationFailure,
-  nearGoal,
+  exactBlockGoal,
   packKey,
   type BlockPosition,
   type BreakBlockInPlace,
@@ -52,13 +53,17 @@ import {
   type NavigationResult,
 } from "../../index.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { navigationFeet } from "../../world/block-geometry.js";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
+import { clingsBehindFacing } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
-import { described, faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
-import { enclosesBot } from "./build-enclosure.js";
 import { workInReach } from "./build-in-reach.js";
+import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
+import { CellUses, stateToUse } from "./use-cell.js";
+import { takeScaffoldDown } from "./scaffold-takedown.js";
+import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
+import { planStandColumns, type StandColumns } from "./stand-columns.js";
+import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
@@ -70,19 +75,12 @@ export function keptWith(live: CellKeys, kept: CellKeys): CellKeys {
 }
 
 /**
- * How far a cell may be from the feet to be worked without moving, measured
- * feet cell to cell the way `nearGoal` measures arrival, so a route that
- * reports "already there" and the in-reach test agree; the first live run
- * looped on their disagreement. Four blocks between cells keeps the eyes within
- * the server's 4.5-block use reach in every direction.
- */
-export const BUILD_REACH = 4;
-
-/**
  * Passes that change nothing before the process stops. One covers a route that
  * completed without bringing anything into reach; a second in a row means the
  * world and the loop disagree about what is workable, and continuing would
- * only repeat the disagreement.
+ * only repeat the disagreement. A step out that moved the bot between two idle
+ * routes does not reset the count (it neither counts nor forgives), so "step
+ * out, route back in" cannot alternate for ever.
  */
 const IDLE_PASSES = 2;
 
@@ -105,6 +103,12 @@ export interface BuildRequest {
   /** A route refusal lasts while this observation stays equal. Without it, the refusal lasts the run. */
   readonly routeObservation?: () => string;
   readonly route: Navigate;
+  /**
+   * Whether the cells the ground cannot serve are worked from the top of pillars of scaffold (default true). The pillars are
+   * planned from the level the bot first stood on, so a structure the bot climbs as it builds (a staircase up a tower, whose
+   * route places no scaffold) sets false and works each cell from where its own finished part leads.
+   */
+  readonly standColumns?: boolean;
   readonly breakInPlace: BreakBlockInPlace;
   /** Whether the target has a reachable visible face from these feet. */
   readonly canSeeDig: (target: BlockPosition, standing: Position3) => boolean;
@@ -119,8 +123,9 @@ export interface BuildRequest {
 
 export interface BuildResult {
   readonly status: "complete" | "stopped";
-  /** Why the run stopped short, when one event rather than the cell states explains it. */
+  /** Why the run stopped short, when one event rather than the cell states explains it; `routeStop` when it is a route failure. */
   readonly reason: string | null;
+  readonly routeStop?: true;
   readonly placed: number;
   readonly dug: number;
   readonly passes: number;
@@ -142,32 +147,17 @@ export interface PlacedScaffold {
 export class BuildProgress {
   placed = 0;
   dug = 0;
+  /** Blocks opened or closed by hand: for the idle count and the one-use bound, never a credit for the audit. */
+  readonly uses = new CellUses();
   passes = 0;
   readonly refused = new Map<number, { readonly reason: string; readonly cause: RefusalCause; readonly stamp?: string }>();
   readonly scaffold = new Map<number, PlacedScaffold>();
+  /** The feet level the bot walked on when the request first looked at the world: the level its stand columns rise from. */
+  groundY: number | null = null;
+  /** The item entities lying about when the request's first takedown began: a resumed takedown still picks up the drops a cut one left. */
+  lyingBeforeTakedown: ReadonlySet<number> | null = null;
   /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
   readonly bodyLooks = new Map<number, number>();
-}
-
-const keyOf = (position: BlockPosition) => packKey(position.x, position.y, position.z);
-
-/**
- * The cell the bot's feet are in, as navigation counts it: standing on a floor lower than a full block (farmland,
- * soul sand, mud), the floored position is the floor block itself (live 2026-10-03: on farmland at y 75.94, a water
- * cell beside her read as sealing her in).
- */
-export function feetOf(bot: Bot): Vec3 {
-  return asVec3(navigationFeet(bot.entity.position, bot.entity.onGround === true));
-}
-
-function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
-  const min = new Vec3(Infinity, Infinity, Infinity);
-  const max = new Vec3(-Infinity, -Infinity, -Infinity);
-  for (const { position } of cells) {
-    min.set(Math.min(min.x, position.x), Math.min(min.y, position.y), Math.min(min.z, position.z));
-    max.set(Math.max(max.x, position.x), Math.max(max.y, position.y), Math.max(max.z, position.z));
-  }
-  return { min, max };
 }
 
 function carriedCounts(bot: Bot): Map<string, number> {
@@ -186,9 +176,22 @@ export class BuildTargeting {
   readonly #states = new Map<number, BuildCellState>();
   /** The correct cells as packed keys, handed to the movement policy and kept current. */
   readonly protectedCells = new Set<number>();
+  /** Those of them a bot cannot walk through (a ladder is protected, yet no wall): what the enclosure check fills. */
+  readonly #obstructingCells = new Set<number>();
   /** The last stamped failure in this attempt, even if its cell becomes workable again. */
   lastRouteRefusal: string | undefined;
   readonly #bounds: { readonly min: Vec3; readonly max: Vec3 };
+  readonly #cellAt: ReadonlyMap<number, BuildCell>;
+  /** Where the structure will hold a block of its own, built yet or not: no stand column goes through these. */
+  readonly #ownBlockCells: ReadonlySet<number>;
+  /** The reach of the bot's eye, read once per build (the attribute does not change within a call). */
+  readonly #range: number;
+  /**
+   * The columns for the cells the ground cannot serve, with the cells they were chosen for: kept while those cells stay
+   * the same and every column is still free. Chosen again at each look from where the bot has walked to, equal columns
+   * fall the other way and the route walking to the first is revised at every step (Mine Labs 2026-11-17, saltbox roof).
+   */
+  #columns: { readonly owed: string; readonly plan: StandColumns } | null = null;
   #refreshedAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(
@@ -200,11 +203,20 @@ export class BuildTargeting {
     readonly progress: BuildProgress = new BuildProgress(),
   ) {
     this.#bounds = boundsOf(request.cells);
+    this.#cellAt = new Map(request.cells.map((cell) => [keyOf(cell.position), cell]));
+    this.#ownBlockCells = new Set(request.cells.filter((cell) => !digsClear(cell)).map((cell) => keyOf(cell.position)));
+    this.#range = blockRangeOf(bot);
+    this.progress.groundY ??= feetOf(bot).y;
+  }
+
+  /** Whether the bot's eye, over its feet cell, reaches this cell: the server's own test of a placement or a dig. */
+  reaches(position: BlockPosition): boolean {
+    return withinBlockReach(eyeOver(feetOf(this.bot)), position, this.#range);
   }
 
   /** Work done or given up on: an in-reach iteration that leaves it as it was ends its loop. */
   get workDone(): number {
-    return this.progress.placed + this.progress.dug + this.progress.refused.size;
+    return this.progress.placed + this.progress.dug + this.progress.uses.landed.size + this.progress.refused.size;
   }
 
   /** Stamped refusals a later failure made final: no new entry in `refused`, yet one cell less to try. */
@@ -259,10 +271,13 @@ export class BuildTargeting {
 
     this.#states.clear();
     this.protectedCells.clear();
+    this.#obstructingCells.clear();
     for (const cell of this.request.cells) {
-      if (cell.blockName === "air") continue;
+      if (digsClear(cell)) continue;
       const block = bot.blockAt(asVec3(cell.position));
-      if (block !== null && holdsCell(block, cell)) this.protectedCells.add(keyOf(cell.position));
+      if (block === null || !(holdsCell(block, cell) || singleOfDouble(block, cell) || holdsButOpen(block, cell))) continue;
+      this.protectedCells.add(keyOf(cell.position));
+      if (obstructs(bot, block)) this.#obstructingCells.add(keyOf(cell.position));
     }
     for (const cell of this.request.cells) {
       this.#states.set(keyOf(cell.position), this.classify(cell, feet, head, carried, routeStamp));
@@ -281,26 +296,51 @@ export class BuildTargeting {
     const position = asVec3(cell.position);
     const block = this.bot.blockAt(position);
     if (block === null) return { kind: "unloaded" };
-    if (holdsCell(block, cell) || (cell.blockName === "air" && isAir(block))) return { kind: "correct" };
+    if (holdsCell(block, cell) || (digsClear(cell) && isAir(block))) return { kind: "correct" };
     const refused = this.progress.refused.get(keyOf(cell.position));
     if (refused !== undefined && (refused.stamp === undefined || refused.stamp === routeStamp())) {
       return { kind: "refused", cause: refused.cause, reason: refused.reason };
     }
     // A cell asked to be air can only be dug clear, so asking is allowing.
-    if (cell.blockName === "air") return { kind: "diggable", holds: block.name };
-    if (!isReplaceableForPlacement(block, this.bot.version)) {
+    if (digsClear(cell)) return { kind: "diggable", holds: block.name };
+    if (holdsButOpen(block, cell)) return stateToUse(this.progress.uses, keyOf(cell.position));
+    if (!singleOfDouble(block, cell) && !isReplaceableForPlacement(block, this.bot.version)) {
       return this.request.removeWrongBlocks
-        ? { kind: "diggable", holds: described(block, cell) }
+        ? this.unlessHingeHeld(cell, { kind: "diggable", holds: described(block, cell) })
         : { kind: "blocked", holds: described(block, cell) };
     }
     if (position.equals(feet) || position.equals(head)) return { kind: "occupied" };
-    const placement = findPlacementSupport(this.bot, position, undefined, (face) => faceFits(face, cell));
+    // A door is hung from a side wall as readily as from the floor, yet it pops when the block under it goes: nothing is
+    // placed on a cell whose block under it is still to be replaced, whatever else it could rest on. An empty cell under
+    // is no block to replace (a lantern hangs from its beam, which stands above it).
+    const under = this.bot.blockAt(position.offset(0, -1, 0));
+    if (under !== null && !isAir(under) && this.awaitsFinalBlock(under)) return { kind: "unsupported" };
+    const clings = clingsBehindFacing(this.bot.registry, cell.blockName);
+    const placement = findPlacementSupport(this.bot, position, (support) => isSolid(support) && !this.awaitsFinalBlock(support) && !supportTakesSlab(support, cell), (face) => faceFits(face, withoutForeignHinge(this.bot.registry, cell), clings));
     if (!placement) return { kind: "unsupported" };
     if ((carried.get(cell.blockName) ?? 0) === 0) return { kind: "not_carried" };
-    const after = new Set(this.protectedCells);
-    after.add(keyOf(cell.position));
+    const after = new Set(this.#obstructingCells);
+    if (!clings) after.add(keyOf(cell.position));
     if (enclosesBot(this.bot, feet, after, this.#bounds)) return { kind: "would_enclose" };
-    return { kind: "placeable", support: placement.support, face: placement.face };
+    return this.unlessHingeHeld(cell, { kind: "placeable", support: placement.support, face: placement.face });
+  }
+
+  /** `work` (a dig or a placement), unless a door's hinge cannot be had (`hingeHold`): a refusal is given for the whole run. */
+  private unlessHingeHeld(cell: BuildCell, work: BuildCellState): BuildCellState {
+    const held = hingeHold(this.bot, cell, (side) => (this.awaitsFinalBlock(side) && !this.progress.refused.has(keyOf(side.position)) ? this.#cellAt.get(keyOf(side.position)) : undefined));
+    if (held?.kind === "refused") this.refuse(cell, held.reason, held.cause);
+    return held ?? work;
+  }
+
+  /**
+   * Whether this block is one the request still changes: a cell of the structure that does not yet hold its block, under
+   * `removeWrongBlocks` (a wrong block, dug out; a double's single slab, filled) or asked to be air. A block placed against
+   * a dug one goes with it: a door put on the stone its call then digs for the support popped and its item was lost
+   * (house-templates scenario log-cabin), so such a block is no support until the cell holds its own block.
+   */
+  private awaitsFinalBlock(support: WorldBlock): boolean {
+    const cell = this.#cellAt.get(keyOf(support.position));
+    return cell !== undefined && !holdsCell(support, cell) && (this.request.removeWrongBlocks || digsClear(cell));
   }
 
   stateOf(cell: BuildCell): BuildCellState {
@@ -317,16 +357,13 @@ export class BuildTargeting {
 
   /**
    * The cells worth going to, lowest first and nearest on a tie, so a wall
-   * rises from its supports: those placeable or diggable now, and those not
-   * loaded yet, which become one or the other once the bot is near them.
+   * rises from its supports: those placeable, usable or diggable now, and those
+   * not loaded yet, which become one of these once the bot is near them.
    */
   targets(): readonly BuildCell[] {
     const from = this.bot.entity.position;
     return this.request.cells
-      .filter((cell) => {
-        const kind = this.stateOf(cell).kind;
-        return kind === "placeable" || kind === "diggable" || kind === "unloaded";
-      })
+      .filter((cell) => TARGET_KINDS.has(this.stateOf(cell).kind))
       .sort(
         (left, right) =>
           (this.highestFirst ? right.position.y - left.position.y : left.position.y - right.position.y) ||
@@ -346,14 +383,13 @@ export class BuildTargeting {
     );
   }
 
-  /** Any cell beside the structure but outside its bounds is a way out. */
+  /** Any side the structure cannot seal it in from is a way out. */
   outsideGoal(): Goal {
-    const feet = feetOf(this.bot);
-    return nearGoal({ x: this.#bounds.max.x + 2, y: feet.y, z: this.#bounds.max.z + 2 }, 2);
+    return stepOutGoal(this.bot, this.#bounds, this.#obstructingCells, this.request.cells.filter((cell) => OWED_KINDS.has(this.stateOf(cell).kind) || (this.stateOf(cell).kind === "diggable" && !digsClear(cell))), feetOf(this.bot).y);
   }
 
   private workGoal(target: BuildCell): Goal {
-    const approach = nearGoal(target.position, BUILD_REACH);
+    const approach = reachGoal(target.position, this.#range);
     return {
       resolve: (observation) => {
         const spatial = approach.resolve(observation);
@@ -380,16 +416,56 @@ export class BuildTargeting {
   }
 
   /**
+   * The columns to stand on for the cells to place that the ground cannot serve, from the last look at the world: a cell
+   * out of the eye's reach from the ground is worked from the top of a pillar chosen to serve many cells, not from
+   * under itself. Only a cell to place is served so (a dig also needs a visible face, which the cell's own goal checks).
+   */
+  private standColumns(): StandColumns {
+    if (this.request.standColumns === false) return { columns: [], served: new Set() };
+    const feet = feetOf(this.bot);
+    const ground = this.progress.groundY ?? feet.y;
+    const cells = this.request.cells.flatMap((cell) => {
+      const kind = this.stateOf(cell).kind;
+      // Every block still owed, the layers waiting for their support included: a roof's layers share their pillars.
+      return OWED_KINDS.has(kind) && !digsClear(cell)
+        ? [{ ...cell.position, key: keyOf(cell.position), placeable: kind === "placeable" }]
+        : [];
+    });
+    const owed = cells.map((cell) => `${cell.key}${cell.placeable ? "+" : "-"}`).join(",");
+    const isFree = (x: number, y: number, z: number): boolean => {
+      const key = packKey(x, y, z);
+      if (this.#ownBlockCells.has(key)) return false;
+      const block = this.bot.blockAt(new Vec3(x, y, z));
+      return block !== null && (!obstructs(this.bot, block) || this.progress.scaffold.has(key));
+    };
+    const kept = this.#columns;
+    // A kept column is free from the ground to the head room of its top (the cells `planStandColumns` asked free).
+    const stillFree = (plan: StandColumns) =>
+      plan.columns.every((column) => Array.from({ length: column.height + 2 }, (_, up) => isFree(column.x, ground + up, column.z)).every(Boolean));
+    if (kept !== null && kept.owed === owed && stillFree(kept.plan)) return kept.plan;
+    const plan = planStandColumns({ cells, ground, range: this.#range, near: feet, isFree });
+    this.#columns = { owed, plan };
+    return plan;
+  }
+
+  /**
    * The goal Baritone revalidates rather than reissues: within reach of any
-   * workable cell. Every snapshot is a fresh look at the structure, so a route
-   * already running walks on to whatever is workable now.
+   * workable cell, or on top of a column that serves the cells the ground cannot.
+   * Every snapshot is a fresh look at the structure, so a route already running
+   * walks on to whatever is workable now.
    */
   goal(): Goal {
     return {
       resolve: (observation) => {
         const targets = this.targets();
         if (targets.length === 0) return { kind: "invalid", observation: "No workable cell remains." } as const;
-        return anyGoal(targets.map((target) => this.workGoal(target))).resolve(observation);
+        const { columns, served } = this.standColumns();
+        const ground = this.progress.groundY ?? feetOf(this.bot).y;
+        const goals = [
+          ...columns.map((column) => exactBlockGoal({ x: column.x, y: ground + column.height, z: column.z })),
+          ...targets.filter((target) => !served.has(keyOf(target.position))).map((target) => this.workGoal(target)),
+        ];
+        return anyGoal(goals).resolve(observation);
       },
     };
   }
@@ -400,11 +476,12 @@ export class BuildTargeting {
       .join("|");
   }
 
-  result(status: BuildResult["status"], reason: string | null): BuildResult {
+  result(status: BuildResult["status"], reason: string | null, routeStop = false): BuildResult {
     this.refresh();
     return {
       status,
       reason,
+      ...(routeStop && { routeStop: true as const }),
       placed: this.progress.placed,
       dug: this.progress.dug,
       passes: this.progress.passes,
@@ -425,8 +502,11 @@ export async function build(
   // Every block the routes of this request placed (live 2026-10-11, Theo: a ring of dirt at head height round his new
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
   const scaffold = progress.scaffold;
-  const onPlacement = takingScaffoldDown ? undefined : (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
+  // The takedown's own routes pillar up to the highest block too: what they place is kept, for the next round of the takedown.
+  const onPlacement = (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
   let idlePasses = 0;
+  // A step-out that moved the bot ran since the last route pass: if the next idle route reaches the limit, the stop says so.
+  let steppedOutSinceRoute = false;
 
   for (;;) {
     // Each pass gives the event loop a turn: a pass whose route and work resolve at once (nothing to walk, nothing in
@@ -436,48 +516,60 @@ export async function build(
     if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
     targeting.progress.passes += 1;
     targeting.refresh();
-    if (targeting.wrong().length === 0) return takingScaffoldDown ? targeting.result("complete", null) : takeScaffoldDown(bot, request, targeting.result("complete", null), scaffold);
+    if (targeting.wrong().length === 0) return takingScaffoldDown ? targeting.result("complete", null) : takeScaffoldDown(bot, request, targeting.result("complete", null), progress);
 
     // Standing in a cell the structure needs means every placement around it
     // would either be refused or wall the bot into a pit, so step out first;
     // likewise when every remaining placement would seal the bot in.
     if (targeting.standingInStructure() || targeting.onlyEnclosing()) {
       const before = feetOf(bot);
-      const exit = await request.route({ movements, goal: targeting.outsideGoal(), signal: request.signal, stopSignal: request.stopSignal, ...(onPlacement && { onPlacement }) });
+      const exit = await request.route({ movements, goal: targeting.outsideGoal(), signal: request.signal, stopSignal: request.stopSignal, onPlacement });
       if (exit.status === "stopped") {
         return targeting.result("stopped", `could not step out of the structure: ${exit.reason}`);
       }
-      // An exit that left the bot where it was changes nothing the next pass would see.
-      idlePasses = feetOf(bot).equals(before) ? idlePasses + 1 : 0;
+      // An exit that left the bot where it was changes nothing the next pass would see: it counts. One that moved neither
+      // counts nor resets: moving out is not work (a reset here let "step out" and "route back in" alternate for ever,
+      // review B1), and the exit route cannot place, dig or refuse a cell, so nothing here is progress.
+      if (feetOf(bot).equals(before)) idlePasses += 1;
+      else steppedOutSinceRoute = true;
       if (idlePasses >= IDLE_PASSES) {
         return targeting.result("stopped", "could not step out of the structure: the way out leaves it where it stands");
       }
       continue;
     }
 
-    const pass = await workOrWalk(bot, request, targeting, movements, idlePasses, onPlacement);
+    const steppedOut = steppedOutSinceRoute;
+    steppedOutSinceRoute = false;
+    const pass = await workOrWalk(bot, request, targeting, movements, idlePasses, steppedOut, onPlacement);
     if ("idlePasses" in pass) {
       idlePasses = pass.idlePasses;
       continue;
     }
     // A body may have left a cell it refused: with no other work in hand, this is the last place to look.
-    const ended = await endShortUnlessCellFreed(bot, request, targeting, pass.shortReason);
+    const ended = await endShortUnlessCellFreed(bot, request, targeting, pass.shortReason, pass.routeStop === true);
     if (ended !== null) return ended;
     idlePasses = 0;
   }
 }
 
-/** What a pass leaves: the idle count the next pass starts from, or the reason the build would end short here. */
-type WorkPass = { readonly idlePasses: number } | { readonly shortReason: string | null };
+/**
+ * What a pass leaves: the idle count the next pass starts from, or the reason the build would end short here
+ * (`routeStop` when a route failure or the idle-passes stop explains it).
+ */
+type WorkPass = { readonly idlePasses: number } | { readonly shortReason: string | null; readonly routeStop?: true };
 
-/** Work what is in reach, else walk one leg toward the workable cells, counting passes that change nothing. */
+/**
+ * Work what is in reach, else walk one leg toward the workable cells, counting passes that change nothing.
+ * `steppedOut`: a step out that moved the bot ran since the last route pass, so an idle stop says so.
+ */
 async function workOrWalk(
   bot: Bot,
   request: BuildRequest,
   targeting: BuildTargeting,
   movements: MovementPolicy,
   idlePasses: number,
-  onPlacement?: (placed: PlacedScaffold) => void,
+  steppedOut: boolean,
+  onPlacement: (placed: PlacedScaffold) => void,
 ): Promise<WorkPass> {
   const progressBefore = targeting.passProgress;
   if (await workInReach(bot, request, targeting, movements, request.signal)) return { idlePasses: 0 };
@@ -491,16 +583,19 @@ async function workOrWalk(
     // A goal the search could not reach is not a reason to abandon the build,
     // only that cell — unless the targets already changed underneath it.
     if (targeting.identity() === routed && !targeting.refuseClosest(feetOf(bot), route.reason, "route")) {
-      return { shortReason: route.reason };
+      return { shortReason: route.reason, routeStop: true };
     }
   }
 
   const idle = targeting.passProgress === progressBefore ? idlePasses + 1 : 0;
   if (idle < IDLE_PASSES) return { idlePasses: idle };
+  if (steppedOut) {
+    return { shortReason: `${IDLE_PASSES} passes changed nothing: the bot stepped out of the structure and the walk back to the work placed and dug nothing; last route ${route.status}` };
+  }
   const lastRoute = targeting.lastRouteRefusal === undefined
     ? `last route ${route.status}`
     : `last work route refusal: ${targeting.lastRouteRefusal}`;
-  return { shortReason: `${IDLE_PASSES} passes changed nothing; ${lastRoute}` };
+  return { shortReason: `${IDLE_PASSES} passes changed nothing; ${lastRoute}`, routeStop: true };
 }
 
 /** One leg: walk under a goal that keeps re-evaluating, working every arrival, until nothing workable remains. */
@@ -509,7 +604,7 @@ async function runRoute(
   request: BuildRequest,
   targeting: BuildTargeting,
   movements: MovementPolicy,
-  onPlacement?: (placed: PlacedScaffold) => void,
+  onPlacement: (placed: PlacedScaffold) => void,
 ): Promise<NavigationResult> {
   const goal = targeting.goal();
   const stampsRefusals = request.routeObservation !== undefined;
@@ -525,7 +620,7 @@ async function runRoute(
   };
   return request.route({
     movements: request.routeMovements?.(targeting.protectedCells) ?? movements,
-    ...(onPlacement && { onPlacement }),
+    onPlacement,
     goal: stampsRefusals ? trackedGoal : goal,
     onArrival: async ({ signal }) => {
       // An arrival that works nothing ends the route: continuing would ask the
@@ -557,34 +652,3 @@ async function runRoute(
   });
 }
 
-/** Whether the scaffold block placed at a cell still stands there. */
-const standsStill = (bot: Bot, placed: PlacedScaffold): boolean => bot.blockAt(asVec3(placed.position))?.stateId === placed.stateId;
-
-/**
- * Takes the scaffold down after a complete build: every block the routes placed (in any attempt) that is no cell of
- * the structure and still stands, highest first, through the build's own loop with those cells as air (the
- * structure's cells stay as they are, so they stay protected). One pass: scaffold this pass places itself, or cannot
- * reach, stays and is reported; scaffold already gone (taken down by an earlier attempt, a reflex or another bot) is
- * skipped and counts as removed. A failure here never fails the build, except an abort, which a resume runs again.
- */
-async function takeScaffoldDown(
-  bot: Bot,
-  request: BuildRequest,
-  built: BuildResult,
-  scaffold: ReadonlyMap<number, PlacedScaffold>,
-): Promise<BuildResult> {
-  if (scaffold.size === 0) return built;
-  const structure = new Set(request.cells.map((cell) => keyOf(cell.position)));
-  const temporary = [...scaffold.entries()].filter(([key]) => !structure.has(key)).map(([, placed]) => placed);
-  const standing = temporary.filter((placed) => standsStill(bot, placed)).sort((a, b) => b.position.y - a.position.y);
-  if (standing.length > 0) {
-    try {
-      await build(bot, { ...request, removeWrongBlocks: true, cells: [...request.cells, ...standing.map(({ position }) => ({ position, blockName: "air" }))] }, true);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      void error;
-    }
-  }
-  const left = standing.filter((placed) => standsStill(bot, placed)).map(({ position }) => position);
-  return { ...built, scaffold: { placed: scaffold.size, removed: temporary.length - left.length, left } };
-}

@@ -3,6 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, type FakeServer } from "../test-support/fake-bot/index.js";
 import { placementAt } from "../test-support/placement-request.js";
+import { protectedRegion } from "../test-support/protected-region.js";
 import { pendingLifeSavingPlacements } from "./life-saving-placements.js";
 import { placeBlock, placeSolidBlockInto, type InventoryItem } from "./placement.js";
 import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
@@ -11,7 +12,7 @@ import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } 
 const STANDING = new Vec3(3.5, 64, 3.5);
 const SERVER_ANSWER_MS = 50;
 const CELL = new Vec3(0, 64, 0);
-const regionOf = (owner: string, regionId = 7): ProtectedRegion => ({
+const regionOf = (owner: string, regionId = 7): ProtectedRegion => protectedRegion({
   regionId, dimension: "overworld", min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 66, z: 1 }, owner, label: "Tom's place",
 });
 

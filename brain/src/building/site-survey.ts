@@ -3,10 +3,11 @@ import { homeSitesSql } from "../bot-data-sql.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
-import { siteBox } from "../skills/build-house.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
-import { planHouse, siteAt } from "./plan.ts";
+import { siteBox } from "./house-site.ts";
+import { planTemplate, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
+import { classicTemplate } from "./templates.ts";
 
 /** How far from the bot a known site may lie, in blocks (the survey's radius, O3). */
 export const SURVEY_RADIUS = 256;
@@ -39,10 +40,12 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS);
   if (sql === null) return [];
   const sites: HomeSite[] = [];
+  // The style's small house; a style that ships none has no box to test, so no site is dropped for a claim.
+  const template = classicTemplate(style.id, "small");
   for (const row of await runtime.queryBotData(sql)) {
     const site = siteFromRow(row);
     if (site === null) continue;
-    if (overlapsOf(areas, siteBox(planHouse(style, "small", siteAt(site.door, null)))).length > 0) continue;
+    if (template !== undefined && overlapsOf(areas, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
     sites.push(site);
     if (sites.length === limit) break;
   }

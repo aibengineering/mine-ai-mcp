@@ -169,7 +169,7 @@ test("a carried bed refused inside another owner's region fails as no safe zone,
   const { h, state } = bedPlacingBot(undefined, false);
   using _installed = h.clock.install();
   setProtectedRegionsProvider(h.bot, () => [
-    { regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's yard", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 } },
+    { regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's yard", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 }, heldBy: "TestBot", peer: false },
   ]);
   setBed(h, "white_bed", new Vec3(20, 20, 0));
   const nav = noRouteNavigation();

@@ -12,6 +12,7 @@ import { CombatPerception } from "../perception/combat/observations.js";
 import { FootingRecovery } from "./footing.js";
 import { enclosedInPlace, hideInPlace } from "./hide.js";
 import { HIDE_FROM, HIDE_SETTLE_MS, knockedHide, knockedReflexes, knockWhen, steering } from "./hide-knock-fixture.test.js";
+import { FoeMarks } from "../state/foe-marks.js";
 
 /** Enough blocks to wall in where the bot stands. */
 const RING = { carried: { cobblestone: 32 } };
@@ -346,7 +347,7 @@ for (const rate of [20, 10]) test(`the shield the recovery raises is lowered bef
 
 for (const rate of [20, 10]) test(`the hostile receipt carries the hide's knocks at its top level at ${rate} tps`, async () => {
   await using f = knockedHide({ ...RING, position: OFF_CENTRE, rate });
-  using perception = new CombatPerception(f.bot);
+  using perception = new CombatPerception(f.bot, new FoeMarks());
   knockWhen(f, () => steering(f));
   const controller = engagingCombat(f.bot, unexpectedEngage);
   const request = { kind: "hide" as const, reason: "hurt" as const, threats: [] };

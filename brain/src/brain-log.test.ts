@@ -43,3 +43,29 @@ test("past its size cap the log starts again, the full one kept as the previous 
   assert.equal(lines(join(dir, BRAIN_LOG_FILE)).at(-1)?.seq, 5);
 });
 
+test("conversation events and a chat row with its conversation are written as they are", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-log-"));
+  const path = join(dir, BRAIN_LOG_FILE);
+  const log = new BrainLog(path);
+  const events = [
+    { kind: "conversation", event: "opened", id: "Ayla-1", members: ["Ayla", "Theo"], conversationKind: "social", topic: "the mine", planned: "short" },
+    { kind: "conversation", event: "joined", id: "Ayla-1", members: ["Ayla", "Theo", "Bruno"], member: "Bruno", why: "named Theo" },
+    { kind: "conversation", event: "left", id: "Ayla-1", members: ["Ayla", "Theo"], member: "Bruno", why: "out of range" },
+    { kind: "conversation", event: "ended", id: "Ayla-1", members: ["Ayla", "Theo"], reason: "goodbye", lines: 4, minutes: 1.5, gist: "Talked about the mine." },
+    { kind: "chat", speaker: "Theo", text: "hi", channel: "chat", lines: 1, route: "answer", say: "hello", superseded: false, conversation: "Ayla-1" },
+  ] as const;
+  for (const event of events) log.write(event as never);
+  assert.deepEqual(lines(path).map(({ seq: _seq, at: _at, ...event }) => event), events);
+});
+
+test("trade and relation events are written as they are", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-log-"));
+  const path = join(dir, BRAIN_LOG_FILE);
+  const log = new BrainLog(path);
+  const events = [
+    { kind: "trade", event: "agreed", partner: "Theo", tradeId: "Ayla-Theo-1", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me", note: "" },
+    { kind: "relation", event: "scored", partner: "Theo", scoreKind: "promise_broken", delta: -20, score: -20, why: "did not pay 2 of 3 bread" },
+  ] as const;
+  for (const event of events) log.write(event, new Date("2026-10-19T12:00:00Z"));
+  assert.deepEqual(lines(path).map(({ seq: _seq, at: _at, ...event }) => event), events);
+});

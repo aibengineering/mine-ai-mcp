@@ -7,6 +7,8 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import mineflayer from "mineflayer";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { SqlBotData } from "../bot-data/index.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
@@ -15,6 +17,7 @@ import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
 import { Vec3 } from "vec3";
 import { placedLightsOf } from "../world/placed-lights.js";
 import { serverTagsOf } from "../world/server-tags.js";
+import { readSignClaims } from "../world/claim-provider.js";
 import { sleepMs } from "../utils/wall-timers.js";
 import { parseHostOptions } from "./config.js";
 import { attachBotWatchers, kickReason, startRuntimeHost } from "./runtime-host.js";
@@ -22,6 +25,18 @@ import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
 import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 
 const source = { kind: "unavailable", reason: "Host lifecycle test" } as const;
+
+/** Real time the tool plugin gets to load its pathfinder (it does so in a 0 ms timer of its own, `mineflayer-tool/lib/index.js` line 8). */
+const PATHFINDER_LOAD_REAL_MS = 5_000;
+
+/** The tool plugin loads the pathfinder, and so its `physicsTick` listener, in a timer: wait for the pathfinder itself, not for a guess of how long the timer takes (a loaded event loop ran it after the host's whole failed start: 0 listeners seen, 2 reds in 40 runs). */
+async function pathfinderLoaded(bot: object): Promise<void> {
+  const loaded = () => Reflect.get(bot, "pathfinder") != null;
+  const deadline = performance.now() + PATHFINDER_LOAD_REAL_MS;
+  // real wait: the tool plugin's own 0 ms real timer (the comment of PATHFINDER_LOAD_REAL_MS)
+  while (!loaded() && performance.now() < deadline) await sleepMs(1);
+  assert.ok(loaded(),`the tool plugin did not load the pathfinder within ${PATHFINDER_LOAD_REAL_MS} ms of real time`);
+}
 
 test("a bot's watchers include the placed-light list: a torch placed after the chunk was sent is listed", () => {
   const harness = createFakeBot({ groundY: -61, position: new Vec3(0.5, -60, 0.5) });
@@ -54,7 +69,7 @@ test("a bot's watchers put its listeners under sync sections: a listener reads i
 const TOOL_PLUGIN_PHYSICS_LISTENERS = await (async () => {
   const { bot } = createFakeBot();
   bot.loadPlugin(toolPlugin);
-  await sleepMs(0);
+  await pathfinderLoaded(bot);
   return bot.listenerCount("physicsTick");
 })();
 
@@ -123,9 +138,19 @@ test("a plugin startup failure still quits the newly created bot", async (t) => 
   assert.equal(bot._client.listenerCount("registry_data"), 0);
 });
 
+/** A 0 ms timer set while the host starts runs this late: how a loaded event loop runs the tool plugin's pathfinder timer after the host's whole failed start. Measured 2026-11-17 (worker hf2-w7, probe not kept): with 0 ms timers held 400 ms the assert below read 0 listeners 6 of 6 times, the text of the loaded reds; held 100 ms it still passed 1 run in 3, as the test itself lasts about 150 ms. */
+const LATE_ZERO_MS_TIMER_MS = 400;
+
 test("failed HTTP binding releases the runtime and bot and retains combined cleanup failures", async (t) => {
   const options = await configuration(t);
   const { bot } = connectedBot(t);
+  // The tool plugin loads its pathfinder in a 0 ms timer: holding it back makes the start fail before the pathfinder
+  // (and its physicsTick listener) exists, the order a loaded event loop produces.
+  const realSetTimeout = globalThis.setTimeout;
+  // Assigned, not `t.mock.method` (measured in the same probe: the mocked global timer did not delay the plugin's call).
+  globalThis.setTimeout = ((callback: () => void, ms?: number, ...rest: unknown[]) =>
+    realSetTimeout(callback, ms === 0 ? LATE_ZERO_MS_TIMER_MS : ms, ...rest)) as typeof setTimeout;
+  t.after(() => void (globalThis.setTimeout = realSetTimeout));
   await using occupied = createServer();
   await once(occupied.listen(0, "127.0.0.1"), "listening");
   const address = occupied.address();
@@ -157,6 +182,7 @@ test("failed HTTP binding releases the runtime and bot and retains combined clea
     return true;
   });
   assert.deepEqual(releases, ["database", "bot"]);
+  await pathfinderLoaded(bot);
   assert.equal(bot.listenerCount("physicsTick"), TOOL_PLUGIN_PHYSICS_LISTENERS, "only the tool plugin's own listener is left");
   assert.equal(bot.listenerCount("error"), 0);
 });
@@ -169,6 +195,7 @@ test(
     const { bot } = connectedBot(t);
     const signals = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
     await using host = await startRuntimeHost(source, options);
+    await pathfinderLoaded(bot);
     assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], signals);
     const address = host.server.address();
     assert.ok(address && typeof address === "object");
@@ -229,6 +256,26 @@ test("the host listens for the server's tags packet on the bot it creates", asyn
   assert.notEqual(serverTagsOf(bot), null);
 });
 
+test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide area around a sign by a lone door", async (t) => {
+  const options = { ...(await configuration(t)), signs: parseHostOptions(["--claim-radius", "2"]).signs };
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  const { bot, world, clock } = createFakeBot({ position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign" } });
+  const sign = bot.blockAt(new Vec3(1, 1, -1))!;
+  sign.setSignText("Tom\n\n\n", "\n\n\n");
+  world.setCell(new Vec3(1, 1, -1), { name: "oak_sign", properties: {}, entity: sign.entity! });
+  t.mock.method(mineflayer, "createBot", () => {
+    queueMicrotask(() => {
+      bot._client.emit("login", { worldState: { hashedSeed: 1n } });
+      bot.emit("spawn");
+    });
+    return bot;
+  });
+  await using _host = await startRuntimeHost(source, options);
+  await clock.advance(50);
+  const claim = readSignClaims(bot)?.others("overworld")[0];
+  assert.deepEqual([claim?.min, claim?.max], [{ x: -1, y: -1, z: -3 }, { x: 3, y: 3, z: 1 }]);
+});
+
 test("health publishes the bot's own slots and the calls an observer cannot otherwise see", async (t) => {
   const options = await configuration(t);
   connectedBot(t, { 36: { name: "cobblestone", count: 12 }, 5: { name: "iron_helmet", count: 1 } });
@@ -247,6 +294,25 @@ test("health publishes the bot's own slots and the calls an observer cannot othe
     { slot: 36, location: "hotbar", name: "cobblestone", count: 12, held: true, durability: null, families: [] },
   ]);
   assert.deepEqual(health.minecraft.recentCalls, []);
+});
+
+test("a host hands out a fresh MCP server per link session that answers a tool call, and keeps its link counters", async (t) => {
+  const options = await configuration(t);
+  connectedBot(t);
+  await using host = await startRuntimeHost(source, options);
+  assert.deepEqual(host.links, { open: 0, pushed: 0 });
+  const first = host.createMcpSession();
+  const second = host.createMcpSession();
+  assert.notEqual(first, second);
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await first.connect(serverSide);
+  const client = new Client({ name: "link-session-test", version: "1.0.0" });
+  await client.connect(clientSide);
+  // Not `listTools`: the 43 tools' 3.5 MB list takes 7.4 s of this thread (measured 2026-11-19, WSL, load 3 on 8 CPUs).
+  const status = await client.callTool({ name: "view_status", arguments: { rationale: "A link session answers a call" } });
+  assert.notEqual(status.isError, true);
+  assert.match(JSON.stringify(status.content), /TestBot|position/iu);
+  await client.close();
 });
 
 test("a host with --chat-command-prefix serves the command lines it heard and whispers through send_message; one without has no such routes", async (t) => {

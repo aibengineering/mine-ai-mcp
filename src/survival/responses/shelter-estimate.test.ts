@@ -108,7 +108,7 @@ test("the terrain's dig and place switches: no dig means no shaft, no place mean
 test("a foreign protected region over the second shaft cell stops the shaft after one cell", () => {
   const bot = botWith({ carried: { cobblestone: 5 } });
   const region: ProtectedRegion = {
-    regionId: 4, dimension: "overworld", owner: "Tom", label: "Tom's cellar",
+    regionId: 4, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
     min: { x: -1, y: 58, z: -1 }, max: { x: 1, y: 62, z: 1 },
   };
   setProtectedRegionsProvider(bot, () => [region]);
@@ -121,7 +121,7 @@ test("a foreign region over the third shaft cell fails the hide, even with a sol
   // The construction fails the whole hide at the region (shelter-construction.ts foreignRegionShaftFailure): no cap, no ring.
   const bot = botWith({ cells: { "1,64,0": "stone" }, carried: { cobblestone: 5 } });
   setProtectedRegionsProvider(bot, () => [{
-    regionId: 4, dimension: "overworld", owner: "Tom", label: "Tom's cellar",
+    regionId: 4, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
     min: { x: -1, y: 58, z: -1 }, max: { x: 1, y: 61, z: 1 },
   }]);
   assert.deepEqual(summary(estimateShelter(bot, ON)), {
@@ -135,7 +135,7 @@ test("a foreign region over the first shaft cell fails the hide, even when the r
   const cells = Object.fromEntries(shell.map((cell) => [`${cell.x},${cell.y},${cell.z}`, "stone" as FakeCell]));
   const bot = botWith({ cells, carried: { cobblestone: 5 } });
   setProtectedRegionsProvider(bot, () => [{
-    regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's cellar",
+    regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
     min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 63, z: 1 },
   }]);
   assert.deepEqual(summary(estimateShelter(bot, ON)), {

@@ -340,7 +340,7 @@ for (const recovery of [false, true]) test(`a real failed sign-read envelope sto
     callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: {
       status: "failed", error: "[READ_SIGNS_UNLOADED] The cell is not loaded; move closer and read again.", signs: [],
     } } } } }), close: async () => {},
-  });
+  }, "Ayla");
   const { runtime, context } = setup();
   if (recovery) unconfirmed(runtime, () => { runtime.readSigns = client.readSigns.bind(client); });
   else { readyRecipe(runtime); runtime.readSigns = client.readSigns.bind(client); }

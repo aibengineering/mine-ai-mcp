@@ -1,5 +1,6 @@
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
+import { NO_FOES } from "../../../src/survival/state/foe-marks.ts";
 import { DEFAULT_NAVIGATION_POLICY } from "../../../src/survival/policy/contract.ts";
 /**
  * Corridor fixtures for the hostile avoidance field.
@@ -39,6 +40,7 @@ const paramsSchema = z.strictObject({
 const NO_ENCOUNTER = {
   resolvedIds: new Set<number>(),
   attackerIds: new Set<number>(),
+  foes: NO_FOES,
 };
 
 export async function run(context: MineAiScenarioContext): Promise<ClientCompletion> {

@@ -27,11 +27,13 @@ import { guardRetreatProjectiles } from "../../weapons/projectile-guard.js";
 
 import { SupportedPositionHold } from "../../../navigation/index.js";
 import { CombatPerception, positionThreat } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { incomingShieldProjectiles } from "../../perception/combat/shield-projectiles.js";
 import { FootingRecovery } from "../../responses/footing.js";
 import { type FakeClock, type FakeHarness, type FakeInventory, type FakeWorld, createFakeBot, createFakeClock, createFakeWorld, listenersAddedSince } from "../../../test-support/fake-bot/index.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import { foreignRegionAt, setProtectedRegionsProvider } from "../../../world/protected-regions.js";
+import { protectedRegion } from "../../../test-support/protected-region.js";
 import { PerchObservation } from "../../perception/combat/perch.js";
 import { FightMovement } from "../../responses/fight/movement.js";
 import { projectileShieldFacing, shieldFacing } from "../../weapons/shield-facing.js";
@@ -188,7 +190,7 @@ type Entity = Parameters<Bot["attack"]>[0];
 /** These defense fixtures use target #7; a real bot-directed hit authorizes
  * their guard. Anger metadata alone also covers Endermen fighting the dragon. */
 function controllerAfterObservedHit(fixture: { readonly bot: Bot; readonly combat: FakeHarness["combat"] }, navigation: NavigationRuntime) {
-  const perception = new CombatPerception(fixture.bot);
+  const perception = new CombatPerception(fixture.bot, new FoeMarks());
   const controller = createCombatController(fixture.bot, navigation, perception);
   fixture.combat.hurtBot(1, 7);
   return {
@@ -275,7 +277,7 @@ test("blaze admission prices no cover for a blaze whose protected wait ended wit
   const { bot, target, navigation } = fixture;
   bot.inventory.items().find((item) => item.name === "cobblestone")!.count = 0;
   const survival = survivalResources();
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const price = () => priceBlazeAdmission(bot, navigation, target, DEFAULT_COMBAT_POLICY, perception, survival.answered);
   assert.match(price() ?? "", /COMBAT_BUILD_MATERIALS_MISSING/, "with no answer the missing blocks refuse admission");
   // The admission price reads the runtime's answers (`controller.ts` passes `survival.answered`): with cover spent for
@@ -294,7 +296,7 @@ test("combat cover never plans a placement inside another owner's protected regi
   const first = free.plan.placements[0]!;
   // A build of Tom's around the first cell the free plan would fill.
   setProtectedRegionsProvider(bot, () => [
-    { regionId: 2, dimension: "overworld", min: { x: first.x, y: first.y, z: first.z }, max: { x: first.x, y: first.y, z: first.z }, owner: "Tom", label: "Tom's place" },
+    protectedRegion({ regionId: 2, dimension: "overworld", min: { x: first.x, y: first.y, z: first.z }, max: { x: first.x, y: first.y, z: first.z }, owner: "Tom", label: "Tom's place" }),
   ]);
   const planned = new CombatPosition(bot, navigation, target, new Set()).planCover();
   assert.equal(planned.kind, "ready", "open ground offers another cover");
@@ -511,7 +513,7 @@ for (const ticksPerSecond of [20, 10]) {
       const fixture = protectedEndermanFixture(undefined, { ticksPerSecond });
       const { bot, combat, script } = fixture;
       const survival = survivalResources();
-      using perception = new CombatPerception(bot);
+      using perception = new CombatPerception(bot, new FoeMarks());
       perception.attackerIds.add(7);
       using footing = new FootingRecovery(bot, fixture.navigation.world);
       const controller = createCombatController(bot, fixture.navigation, perception, footing, survival);
@@ -662,7 +664,7 @@ test("an explicitly requested angry Enderman can commit its roof without head-ga
   const fixture = protectedEndermanFixture();
   // The elevated quarry's angry flag is observed, but its quantized head look
   // does not intersect this bot. That cannot authorize an automatic attack.
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   assert.equal(perception.attackerIds.has(7), false);
   fixture.script.onWait = () => {
     if (fixture.clock.tick > 20) fixture.target.position.set(2, 64, 0.5);
@@ -683,7 +685,7 @@ test("an explicitly pursued angry Enderman in reach is guarded and hit before se
   fixture.target.position.set(2, 64, 0.5);
   const world = fixture.navigation.world as MemoryWorld;
   world.load({ x: -1, y: 63, z: 0 }, { stateId: 0 });
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   assert.equal(perception.attackerIds.has(7), false, "the quarry's angry flag is not automatic attack attribution");
   fixture.script.onAttack = () => fixture.combat.kill(fixture.target.id);
   const outcome = await createCombatController(fixture.bot, fixture.navigation, perception).engage(
@@ -1398,7 +1400,7 @@ test("a carried bow cannot satisfy a route that is finding a safe melee stance",
 
 test("a shielded defender retains facing instead of routing away from contact on a ledge", async () => {
   const fixture = combatFixture(["iron_sword", "shield"]);
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   fixture.combat.hurtBot(1, 7);
   fixture.bot.entity.position.set(6.5, 64, 0.5);
   fixture.target.position.set(5.5, 64, 0.5);
@@ -1663,7 +1665,7 @@ test("a blaze fireball still in flight keeps the bow shielded after the charge f
 
 // The caller's goal (`satisfied`) ends a pursuit at its next decision, between fights and inside one (plan 2026-11-18-scenario-reds-part3-a3 T18g).
 for (const ticksPerSecond of [20, 10]) {
-  test(`a pursuit whose caller goal is met as its health falls ends target_lost, not a recovery, recorded once (${ticksPerSecond} tps)`, async () => {
+  test(`a pursuit whose caller goal is met as its health falls ends goal_met, not a recovery, recorded once (${ticksPerSecond} tps)`, async () => {
     const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
     fixture.target.kind = "Hostile mobs";
     let satisfied = false;
@@ -1682,7 +1684,7 @@ for (const ticksPerSecond of [20, 10]) {
     const decisions: CombatDecision[] = [];
     controller.onDecision((event) => decisions.push(event));
     const outcome = await controller.engage(7, new AbortController().signal, "pursue", { satisfied: () => satisfied });
-    assert.equal(outcome.kind, "target_lost", `the old code answered ${outcome.kind}`);
+    assert.equal(outcome.kind, "goal_met", `the old code answered ${outcome.kind}`);
     assert.equal(satisfied, true, "the goal turned true while the target lived");
     const stoppedAge = fixture.bot.time.age;
     assert.ok(stoppedAge - metAtAge <= 60, `stopped ${stoppedAge - metAtAge} world ticks after the goal was met (${ticksPerSecond} tps)`);
@@ -1719,7 +1721,7 @@ for (const ticksPerSecond of [20, 10]) {
     const decisions: CombatDecision[] = [];
     controller.onDecision((event) => decisions.push(event));
     const outcome = await controller.engage(7, new AbortController().signal, "hold", { satisfied: () => satisfied });
-    assert.equal(outcome.kind, "target_lost", `the old code answered ${outcome.kind} after ${fixture.shotTicks.length} shot(s)`);
+    assert.equal(outcome.kind, "goal_met", `the old code answered ${outcome.kind} after ${fixture.shotTicks.length} shot(s)`);
     assert.equal(fixture.shotTicks.length, 0, "no volley is fired once the goal is met");
     assert.ok(fixture.clock.tick >= 30, `the running guard (fireball in flight to tick 30) was not cut: stopped at tick ${fixture.clock.tick}, met at ${metTick}`);
     // World age (the fake moves it in jumps of 20): the goal met at 24000, the guard ended at 24020 (20 tps) or 24000 (10 tps),
@@ -3247,7 +3249,7 @@ test("an answered pursuit of a target returns unreachable without walking, and t
       return { status: "stopped", reason: "no path; closest node was 9,64,0", elapsedMs: 1 };
     },
   } as unknown as NavigationRuntime;
-  using perception = new CombatPerception(fixture.bot);
+  using perception = new CombatPerception(fixture.bot, new FoeMarks());
   using footing = new FootingRecovery(fixture.bot, navigation.world);
   const controller = createCombatController(fixture.bot, navigation, perception, footing, survival);
 
@@ -4934,3 +4936,226 @@ test("a known late skeleton draw leaves time to release and restore protection",
   assert.equal(fixture.shotTicks.length, 1);
   assert.equal(fixture.timeline.includes("slot:1"), false, "the safe shot is not cancelled");
 });
+
+// A call-off (plan 2026-12-05-pvp-by-relationship-w1 T3): the caller's own signal ends the engagement as `called_off`, wherever the
+// fight is, and hands the body back. The request's `signal` alone stays `cancelled`; the next `engage` finds the controller free.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a call-off fired in the swing ends called_off, hands the body back and the next engage starts (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    const callOff = new AbortController();
+    fixture.script.onAttack = () => callOff.abort("called off");
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(7, new AbortController().signal, "hold", { callOff: callOff.signal });
+    assert.equal(outcome.kind, "called_off", `the old code answered ${outcome.kind}`);
+    assert.equal(outcome.attacks, 1, "the swing already made stays counted");
+    await assertBodyHandedBack(fixture, controller, watch);
+    await assertNextEngagementStarts(fixture, controller);
+  });
+
+  // The route ends with the abort reason, or with a plain error of its own (a pathfinder torn down): both are the call-off, never a rejection.
+  for (const routeFailure of ["the abort reason", "a plain error"] as const)
+  test(`a call-off fired in the chase ends called_off while the route is handed back, the route failing with ${routeFailure} (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { targetDistance: 7, ticksPerSecond });
+    const callOff = new AbortController();
+    let routes = 0;
+    const navigation = {
+      ...navigationFixture(),
+      navigate: async ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          routes++;
+          signal!.addEventListener("abort", () => reject(routeFailure === "a plain error" ? new Error("route torn down: the pathfinder stopped") : signal!.reason), { once: true });
+          callOff.abort("called off");
+        }),
+    } as unknown as NavigationRuntime;
+    const controller = createCombatController(fixture.bot, navigation);
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(7, new AbortController().signal, "pursue", { callOff: callOff.signal });
+    assert.equal(routes, 1, "the call-off came while the route ran");
+    assert.equal(outcome.kind, "called_off", `the old code answered ${outcome.kind}`);
+    assert.equal(outcome.attacks, 0);
+    await assertBodyHandedBack(fixture, controller, watch);
+    fixture.target.position.x = 2;
+    await assertNextEngagementStarts(fixture, controller);
+  });
+
+  test(`a call-off fired in the recovery whose work then fails with a plain error ends called_off, never a rejection (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    fixture.combat.setHealth(9);
+    const callOff = new AbortController();
+    let routes = 0;
+    // The recovery's own work fails with something that is not the abort reason: a route torn down by the call-off.
+    const navigation = {
+      ...navigationFixture(),
+      navigate: async () => {
+        routes++;
+        callOff.abort("called off");
+        throw new Error("route torn down: the pathfinder stopped");
+      },
+    } as unknown as NavigationRuntime;
+    const controller = createCombatController(fixture.bot, navigation);
+    const outcome = await controller.engage(7, new AbortController().signal, "pursue", { callOff: callOff.signal }).then(
+      (value) => value,
+      (cause) => ({ kind: "rejected", cause }) as const,
+    );
+    assert.ok(routes > 0, "the recovery routed, so the plain error came inside it");
+    assert.equal(outcome.kind, "called_off", `answered ${outcome.kind}: ${"cause" in outcome ? String(outcome.cause) : ""}`);
+  });
+
+  for (const quarry of ["hostile mob", "player"] as const)
+  test(`a call-off fired in the recovery of a pursuit of a ${quarry} ends called_off and records the recovery, no swing (${ticksPerSecond} tps)`, async () => {
+    // A pursuit below the engage bar recovers first (the player floor is a subject of this task); the call-off comes while the recovery holds.
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    if (quarry === "hostile mob") fixture.target.kind = "Hostile mobs";
+    const targetId = quarry === "player" ? fixture.entities.spawn({ id: 9, name: "player", username: "Rival", position: new Vec3(2, 64, 0) }).id : 7;
+    fixture.combat.setHealth(9);
+    const callOff = new AbortController();
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    const decisions: CombatDecision[] = [];
+    controller.onDecision((event) => {
+      decisions.push(event);
+      if (event.kind === "recovery" && event.state === "started") callOff.abort("called off");
+    });
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(targetId, new AbortController().signal, "pursue", { callOff: callOff.signal });
+    assert.ok(decisions.some((event) => event.kind === "recovery" && event.state === "started"), "the call-off came inside the recovery");
+    assert.equal(outcome.kind, "called_off", `the old code answered ${outcome.kind}`);
+    assert.equal(outcome.attacks, 0);
+    assert.equal(fixture.attackTicks.length, 0, "no swing before the floor is met");
+    await assertBodyHandedBack(fixture, controller, watch);
+    // The recovery's end is the state furthest from a neutral body: the next engagement must still start.
+    fixture.combat.setHealth(20);
+    await assertNextEngagementStarts(fixture, controller);
+  });
+
+  test(`a call-off fired in a guard volley waits for no guard to end: called_off, shield lowered (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["bow", "arrow", "shield"], { targetDistance: 26, ticksPerSecond });
+    fixture.target.name = "blaze";
+    fixture.target.metadata = [];
+    fixture.entities.spawn({ id: 8, name: "small_fireball", width: 0.3125, position: new Vec3(20, 65, 0), velocity: new Vec3(-0.5, 0, 0) });
+    const callOff = new AbortController();
+    fixture.script.onWait = () => {
+      if (fixture.clock.tick === 12) callOff.abort("called off");
+    };
+    fixture.script.onShot = () => fixture.combat.kill(fixture.target.id);
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(7, new AbortController().signal, "hold", { callOff: callOff.signal });
+    assert.equal(outcome.kind, "called_off", `the old code answered ${outcome.kind}`);
+    assert.equal(fixture.shotTicks.length, 0, "no volley after the call-off");
+    // The fireball stays in flight to tick 30 (the sibling goal_met test waits for it): a call-off does not wait for the guard.
+    assert.ok(fixture.clock.tick < 30, `the engagement ended at tick ${fixture.clock.tick}, after the guard it was called off in`);
+    await assertBodyHandedBack(fixture, controller, watch);
+    fixture.entities.remove(8);
+    await assertNextEngagementStarts(fixture, controller);
+  });
+
+  test(`a call-off already fired before the engage ends it called_off with no swing (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    fixture.script.onAttack = () => assert.fail("a called-off engagement must not swing");
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(7, new AbortController().signal, "hold", { callOff: AbortSignal.abort("called off") });
+    assert.equal(outcome.kind, "called_off");
+    assert.equal(outcome.attacks, 0);
+    await assertBodyHandedBack(fixture, controller, watch);
+  });
+
+  test(`the request's own signal alone stays cancelled and both signals answer called_off (${ticksPerSecond} tps)`, async () => {
+    for (const fired of ["signal", "both"] as const) {
+      const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+      const request = new AbortController();
+      const callOff = new AbortController();
+      fixture.script.onAttack = () => {
+        request.abort("request cancelled");
+        if (fired === "both") callOff.abort("called off");
+      };
+      const controller = createCombatController(fixture.bot, navigationFixture());
+      const watch = watchFightListeners(fixture.bot);
+      const outcome = await controller.engage(7, request.signal, "hold", { callOff: callOff.signal });
+      assert.equal(outcome.kind, fired === "signal" ? "cancelled" : "called_off", fired);
+      await assertBodyHandedBack(fixture, controller, watch);
+    }
+  });
+
+  test(`a call-off never fired changes nothing: the fight runs to the target's death (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    fixture.script.onAttack = () => fixture.combat.kill(fixture.target.id);
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    const watch = watchFightListeners(fixture.bot);
+    const outcome = await controller.engage(7, new AbortController().signal, "hold", { callOff: new AbortController().signal });
+    assert.equal(outcome.kind, "died");
+    await assertBodyHandedBack(fixture, controller, watch);
+  });
+}
+
+/** The listeners a fight adds to the bot and to its packet client, taken before `engage`. */
+function watchFightListeners(bot: Bot) {
+  return { added: listenersAddedSince(bot), packetsAdded: listenersAddedSince(bot._client) };
+}
+
+/**
+ * The state an ended engagement leaves (`test-writing` T6): no engagement, the body neutral (shield down, controls
+ * released once), none of the events the fight listens to still listened to, and nothing firing after the old quarry
+ * deadline has passed on the clock.
+ */
+async function assertBodyHandedBack(
+  fixture: ReturnType<typeof combatFixture>, controller: ReturnType<typeof createCombatController>, watch: ReturnType<typeof watchFightListeners>,
+): Promise<void> {
+  const assertReleased = () => {
+    assert.equal(controller.activeEngagement(), null);
+    assert.equal(fixture.bot.usingHeldItem, false, "shield lowered");
+    assert.equal(fixture.activeControls.size, 0, "controls released");
+    assert.ok(fixture.controlsCleared.count <= 1, "at most one cleanup for the ended fight (none when no fight began)");
+    for (const event of ["physicsTick", "entityHurt", "entityDead", "entityGone", "entitySwingArm", "death", "health"] as const) assert.equal(watch.added(event), 0, event);
+    for (const event of ["damage_event", "entity_status", "explosion"]) assert.equal(watch.packetsAdded(event), 0, event);
+  };
+  assertReleased();
+  const [attacks, cleanups] = [fixture.attackTicks.length, fixture.controlsCleared.count];
+  await fightClock.advance(serverPacedWallMs(DEFAULT_COMBAT_POLICY.quarry_wait_ticks) + 50);
+  assertReleased();
+  assert.deepEqual([fixture.attackTicks.length, fixture.controlsCleared.count], [attacks, cleanups], "nothing swings or cleans up again after the old deadline");
+}
+
+/** After a call-off the next engagement starts: the target dies at its first swing. */
+async function assertNextEngagementStarts(fixture: ReturnType<typeof combatFixture>, controller: ReturnType<typeof createCombatController>): Promise<void> {
+  fixture.script.onAttack = () => fixture.combat.kill(fixture.target.id);
+  const next = await controller.engage(7, new AbortController().signal, "hold");
+  assert.equal(next.kind, "died", "the engagement after a call-off is not refused as already engaged");
+}
+
+// The health floor reaches a player target (plan 2026-12-05-pvp-by-relationship-w1 T3): a pursuit of a player under `engage_min_health`
+// recovers first, as one of a hostile mob does; a passive animal never had the floor.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a player pursuit below engage_min_health recovers first and swings no hit (${ticksPerSecond} tps)`, async () => {
+    const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+    const rival = fixture.entities.spawn({ id: 9, name: "player", username: "Rival", position: new Vec3(2, 64, 0) });
+    fixture.combat.setHealth(10);
+    fixture.script.onAttack = () => fixture.combat.kill(rival.id);
+    const controller = createCombatController(fixture.bot, navigationFixture());
+    await forbidRecovery(controller);
+    const outcome = await controller.engage(rival.id, new AbortController().signal, "pursue");
+    assert.equal(outcome.kind, "capability_blocked", `the old code answered ${outcome.kind}`);
+    assert.equal(outcome.attacks, 0, "no swing under the floor");
+    assert.equal(fixture.attackTicks.length, 0);
+  });
+
+  // Each row fights at once under a policy that refuses to recover: only the floor can stop it. Rows sit on both sides of
+  // the floor (10 and 12 of 12) and on the two species and two movements the floor tells apart.
+  for (const row of [
+    { name: "a player pursuit at the floor", quarry: "player", movement: "pursue", health: DEFAULT_COMBAT_POLICY.engage_min_health },
+    { name: "a passive pursuit under it", quarry: "sheep", movement: "pursue", health: 10 },
+    { name: "a player held in contact defence under it", quarry: "player", movement: "hold", health: 10 },
+  ] as const)
+    test(`${row.name}: the health floor does not stop the fight (${ticksPerSecond} tps)`, async () => {
+      const fixture = combatFixture(["iron_sword", "shield"], { ticksPerSecond });
+      const quarry = fixture.entities.spawn({ id: 9, name: row.quarry, ...(row.quarry === "player" && { username: "Rival" }), position: new Vec3(2, 64, 0) });
+      fixture.combat.setHealth(row.health);
+      fixture.script.onAttack = () => fixture.combat.kill(quarry.id);
+      const controller = createCombatController(fixture.bot, navigationFixture());
+      await forbidRecovery(controller);
+      const outcome = await controller.engage(quarry.id, new AbortController().signal, row.movement);
+      assert.equal(outcome.kind, "died");
+      assert.equal(outcome.attacks, 1);
+    });
+}

@@ -2,9 +2,11 @@
 import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
 import { shortfall } from "../building/blueprint.ts";
+import { ownSmallHouse, rolesOf, temporaryHouseLack } from "../building/house-facts.ts";
+import { cheapHouseBlocks } from "../building/materials.ts";
+import { styleOrDefault } from "../building/plan.ts";
 import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
-import { cheapHouseBlocks, improvement, roleCells, temporaryRoles } from "../building/materials.ts";
-import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
@@ -52,7 +54,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   try {
     if (!ownHome && unfinished === null) {
       houseShortfallFacts = await houseShortfall(source, snapshot);
-      smallHouse = roleCells(styleOrDefault(source.style), "small");
+      smallHouse = rolesOf(ownSmallHouse(source.style, snapshot.position));
       carriedBlockFacts = await carriedBlocks(source, snapshot);
       cheapHouse = await cheapHouseFacts(source, snapshot);
       // Read only while the home hint can fire (a house of her own or an unfinished one has none).
@@ -99,20 +101,26 @@ async function bedFor(source: OpportunitySource, snapshot: BotSnapshot): Promise
 
 type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "cheapHouse" | "temporaryHouse">;
 
-/** Reuse the house and caring facts gathered before the activity draw. */
-export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
+/**
+ * Reuse the house and caring facts gathered before the activity draw, with what a trade could do (`trading`: items she
+ * could not get and partners to ask, what partners said they need).
+ */
+export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }, trading: Pick<OpportunityFacts, "tradeNeeds" | "heardNeeds"> = {}): Opportunity[] {
   const { memory } = source;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), ...caring.houseFacts }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), ...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**
  * The cheap house the carried blocks can build: every full block carried that does not fall (the game's `fullCube` and
  * `falls`), most first, and the shortest prefix of them (the step lists at most {@link MAX_LISTED_BLOCKS}) that
  * `rolesFromBlocks` covers. When none covers: the biggest structural part, its cells and the most carried full block.
+ * None when her style ships no small house (nothing to build from a list).
  */
-async function cheapHouseFacts(source: OpportunitySource, snapshot: BotSnapshot): Promise<NonNullable<OpportunityFacts["cheapHouse"]>> {
+async function cheapHouseFacts(source: OpportunitySource, snapshot: BotSnapshot): Promise<OpportunityFacts["cheapHouse"]> {
+  const template = classicTemplate(source.style, "small");
+  if (template === undefined) return undefined;
   const kinds = await source.facts.kindsOf(snapshot.inventory.map((stack) => stack.name));
-  return cheapHouseBlocks(styleOrDefault(source.style), snapshot.inventory, (name) => kinds.get(name), MAX_LISTED_BLOCKS);
+  return cheapHouseBlocks(template, snapshot.inventory, (name) => kinds.get(name), MAX_LISTED_BLOCKS);
 }
 
 /** The most carried blocks that fill a whole cell (what `build` may use for a wall, floor or roof), at most five. */
@@ -128,21 +136,12 @@ async function temporaryHouseFacts(source: OpportunitySource): Promise<Opportuni
   const place = source.memory.houseToImprove();
   const house = place?.house;
   if (house === undefined) return null;
-  const style = styleOrDefault(house.style);
-  const roles = temporaryRoles(house.materials, style, house.plainRoles);
-  const missing = shortfall(improvement(style, house, roles).bill, (await source.runtime.status()).inventory);
-  return {
-    door: house.door,
-    // A plain part with the style's own block (a house from a list of blocks) is the style's stairs or slabs later.
-    roles: roles.map((role) => house.materials[role] === undefined
-      ? { role, block: style.palette[role], style: style.variants?.[role]?.stairs ?? style.palette[role] }
-      : { role, block: house.materials[role]!, style: style.palette[role] }),
-    shortfall: await source.facts.withActivities(missing),
-  };
+  const lack = temporaryHouseLack(house, (await source.runtime.status()).inventory);
+  return lack === null ? null : { door: lack.door, roles: lack.roles, shortfall: await source.facts.withActivities(lack.missing) };
 }
 
-/** What a small house in its own style needs beyond what it carries, each with the work that gets it. */
+/** What her small house needs beyond what she carries, each with the work that gets it. */
 async function houseShortfall(source: OpportunitySource, snapshot: BotSnapshot): Promise<Shortfall[]> {
-  const bill = planHouse(styleOrDefault(source.style), "small", chooseSite(snapshot.position, null)).bill;
+  const bill = ownSmallHouse(source.style, snapshot.position)?.bill ?? [];
   return source.facts.withActivities(shortfall(bill, snapshot.inventory));
 }

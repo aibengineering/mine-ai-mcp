@@ -5,12 +5,15 @@ import {
   type FakeBotOptions,
   type FakeClock,
   type FakeServer,
+  blockUpdateEventOf,
   createFakeBot,
   createFakeClock,
 } from "../test-support/fake-bot/index.js";
+import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
 import { isBedBlock } from "../actions/sleep/bed-placement.js";
 import { placementAt } from "../test-support/placement-request.js";
 import { placeBlock, type InventoryItem, type WorldBlock } from "./placement.js";
+import { SERVER_CLOCK_STOPPED_MS } from "./world-age.js";
 import { watch } from "../test-support/pending.js";
 
 /** Off every target cell: Mineflayer lists the bot's own entity in `bot.entities` (`entities.js:105`), which a placement checks. */
@@ -59,6 +62,62 @@ test("placement settles the last item before another caller can select the empti
   const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target)), 100);
   assert.equal(result.kind, "placed");
   assert.equal(bot.inventory.count(item.type, null), 0);
+});
+
+/** A survival bot with a spruce slab, a bottom slab standing in the target cell; the merge request from the floor's top face. */
+function slabMerge(ticksPerSecond: number) {
+  const target = new Vec3(1, 64, 0);
+  const setup = placer("spruce_slab", {
+    gameMode: "survival",
+    server: { ticksPerSecond },
+    cells: { "1,64,0": { name: "spruce_slab", properties: { type: "bottom", waterlogged: false } } },
+  });
+  const request = placementAt(setup.bot, setup.item, target, { merges: true, matches: (block: WorldBlock) => block.getProperties().type === "double" });
+  return { ...setup, target, request };
+}
+
+test("a slab merge ends as the server answers it, without Mineflayer's 5 s wait, at 20 and 10 tps", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const { bot, clock, server, world, target, request } = slabMerge(ticksPerSecond);
+    let answeredAt: number | undefined;
+    bot.on(blockUpdateEventOf(target) as "blockUpdate:(x, y, z)", () => void (answeredAt ??= server.gameTime));
+    using _timers = clock.install();
+    const startMs = clock.now();
+    const result = await clock.settle(placeBlock(bot, request), 10_000);
+    assert.equal(result.kind, "placed", `${ticksPerSecond} tps: ${JSON.stringify(result)}`);
+    assert.equal(world.blockAt(target)!.getProperties().type, "double");
+    assert.ok(server.gameTime - answeredAt! <= 2, `${ticksPerSecond} tps: ended ${server.gameTime - answeredAt!} ticks after the answer`);
+    assert.ok(clock.now() - startMs < 1_000, `${ticksPerSecond} tps: ${clock.now() - startMs} ms`);
+    assert.deepEqual(shiftPackets(server), [0, 1]);
+  }
+});
+
+test("a slab merge on a stopped server fails at the stall bound and leaves no listener or timer", async () => {
+  const { bot, clock, server, world, target, request } = slabMerge(20);
+  server.stop();
+  const added = listenersAddedSince(bot);
+  using _timers = clock.install();
+  const startMs = clock.now();
+  const result = await clock.settle(placeBlock(bot, request), 30_000);
+  assert.ok(result.kind === "failed" && /clock stood still/.test(result.error) && !result.error.includes("within timeout"), JSON.stringify(result));
+  assert.ok(clock.now() - startMs >= SERVER_CLOCK_STOPPED_MS);
+  assert.equal(world.blockAt(target)!.getProperties().type, "bottom");
+  assert.deepEqual([added(blockUpdateEventOf(target)), clock.pendingGlobalTimers()], [0, 0]);
+});
+
+test("a placement that is no merge goes through Mineflayer's own placement, also into a cell already holding the block", async () => {
+  const target = new Vec3(1, 64, 0);
+  const { bot, clock, item } = placer("cobblestone", { gameMode: "survival", cells: { "1,64,0": "cobblestone" } });
+  const placing = bot as unknown as { _placeBlockWithOptions: (...args: unknown[]) => Promise<void> };
+  const original = placing._placeBlockWithOptions;
+  let calls = 0;
+  placing._placeBlockWithOptions = (...args) => {
+    calls += 1;
+    return original(...args);
+  };
+  using _timers = clock.install();
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target)), 10_000);
+  assert.deepEqual([calls, result.kind], [1, "failed"]);
 });
 
 test("places an oriented block while sneaking and always releases sneak", async () => {
@@ -185,6 +244,59 @@ test("waits for every cell of a multi-block placement", async () => {
     }), QUARTER_TURN_MS);
 
   assert.equal(result.kind, "placed");
+});
+
+test("a placement whose reach no longer holds once the turn is done sends nothing and never presses the shift key", async () => {
+  // A bot hanging on a ladder without sneaking slides while the turn takes its ticks (prismarine-physics `ladderMaxSpeed`):
+  // the caller judged the reach before the awaits, so it is asked again at the instant of the send (live 2026-11-16, saltbox roof).
+  let clicks = 0;
+  const { bot, clock, server, item } = placer("red_bed", {
+    overrides: {
+      _placeBlockWithOptions: async () => {
+        clicks += 1;
+      },
+    },
+  });
+  using _timers = clock.install();
+  const yawsWhenAsked: number[] = [];
+  const direction = new Vec3(1, 0, 0);
+
+  const result = await clock.settle(
+    placeBlock(bot, {
+      ...placementAt(bot, item, new Vec3(0, 64, 0)),
+      lookDirection: direction,
+      stillInReach: () => {
+        yawsWhenAsked.push(bot.entity.yaw);
+        return false;
+      },
+    }),
+    QUARTER_TURN_MS,
+  );
+
+  assert.equal(result.kind, "failed");
+  assert.equal(result.kind === "failed" ? result.cause : null, "moved");
+  assert.equal(clicks, 0, "no packet is sent");
+  assert.ok(!shiftPackets(server).includes(0), "the shift key is not pressed for a placement that is not made");
+  assert.deepEqual(yawsWhenAsked, [Math.atan2(-direction.x, -direction.z)], "asked once, after the turn");
+});
+
+test("a placement whose reach still holds at the send is made as before", async () => {
+  const { bot, clock, item } = placer("red_bed", { overrides: { _placeBlockWithOptions: async () => undefined } });
+  using _timers = clock.install();
+  let asked = 0;
+
+  const outcome = placeBlock(bot, {
+    ...placementAt(bot, item, new Vec3(0, 64, 0)),
+    matches: () => true,
+    stillInReach: () => {
+      asked += 1;
+      return true;
+    },
+  });
+  const result = await clock.settle(outcome, SERVER_ANSWER_MS);
+
+  assert.equal(result.kind, "placed");
+  assert.equal(asked, 1);
 });
 
 test("releases sneak when Mineflayer rejects placement", async () => {

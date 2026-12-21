@@ -1,13 +1,16 @@
 import { MemoryWorld as GoalTestWorld } from "../../world/memory-world.js";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { Vec3 } from "vec3";
 import { packKey } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
-import { createFakeClock } from "../../../test-support/fake-bot/index.js";
+import { createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
-import { observation } from "../../../test-support/navigation.js";
+import { flatWorld, observation } from "../../../test-support/navigation.js";
+import { described, digsClear } from "./build-cell.js";
+import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 const goalTestWorld = new GoalTestWorld();
 
@@ -71,6 +74,129 @@ test("reach, not distance, decides which cells are walked to", async () => {
   }
 });
 
+test("a cell 6 above the feet, straight up, is placed from where the bot stands: the reach is the eye's, not the feet's", async () => {
+  const { bot, physics, routes, placements, put } = structureWorld();
+  put(new Vec3(0, 69, 0), "stone");
+  const result = await build(bot, { ...physics, cells: cells([[0, 70, 0]]), removeWrongBlocks: false });
+  assert.equal(result.status, "complete");
+  assert.deepEqual(routes, [], "4.38 from the eye, 4.5 allowed");
+  assert.deepEqual(placements, ["0,70,0"]);
+});
+
+/** What the build asks its route for, with the goal's answers for the given feet cells; the route then stops. */
+async function goalOfTheFirstRoute(world: ReturnType<typeof structureWorld>, request: Pick<BuildRequest, "cells">, feet: [number, number, number][]) {
+  let revision = "";
+  const satisfied: boolean[] = [];
+  await build(world.bot, {
+    ...world.physics,
+    ...request,
+    removeWrongBlocks: false,
+    route: async ({ goal }) => {
+      const resolved = goal.resolve(observation(0, 64, 0));
+      if (resolved.kind === "active") {
+        revision = resolved.revision;
+        for (const [x, y, z] of feet) satisfied.push(resolved.isSatisfied({ feet: { x, y, z }, remainingScaffolds: 0, overlayId: "" }, goalTestWorld));
+      }
+      return { status: "stopped", reason: "the test only reads the goal", elapsedMs: 0 };
+    },
+  });
+  return { revision, satisfied };
+}
+
+test("a cell 7 above the feet is out of reach from the ground: the route's goal is the top of a column one block high, not the cell", async () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 70, 0), "stone");
+  const { revision, satisfied } = await goalOfTheFirstRoute(world, { cells: cells([[0, 71, 0]]) }, [[0, 65, 0], [0, 64, 0], [1, 65, 0], [0, 66, 0]]);
+  assert.equal(revision, "any(block:0,65,0)", "the nearest column of those that serve it from the lowest feet");
+  assert.deepEqual(satisfied, [true, false, false, false], "on the column's top; nothing else (the pillar goes up exactly that far)");
+});
+
+test("a stand column never stands in a cell the request puts a block in", async () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 70, 0), "stone");
+  // The structure's own block lies in the nearest column's head room, (0,66,0): that column is not one.
+  const { revision } = await goalOfTheFirstRoute(world, { cells: cells([[0, 71, 0], [0, 66, 0]]) }, []);
+  assert.doesNotMatch(revision, /block:0,65,0/);
+  assert.match(revision, /block:-?\d+,65,-?\d+/, "another column, still one high");
+});
+
+test("a cell within reach from the ground keeps its own goal, reached from the eye", async () => {
+  const world = structureWorld();
+  world.put(new Vec3(8, 69, 0), "stone");
+  const { revision, satisfied } = await goalOfTheFirstRoute(world, { cells: cells([[8, 70, 0]]) }, [[8, 64, 0], [0, 64, 0]]);
+  assert.equal(revision, "any(reach:8,70,0:4.5)");
+  assert.deepEqual(satisfied, [true, false]);
+});
+
+test("a column under a ceiling is not one: the world's solid blocks stop it, and a cell no column serves keeps its own goal", async () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 70, 0), "stone");
+  // A solid slab over every column the window offers, 2 above the feet: no pillar has head room.
+  for (let x = -12; x <= 12; x += 1) for (let z = -12; z <= 12; z += 1) world.put(new Vec3(x, 66, z), "stone");
+  const { revision } = await goalOfTheFirstRoute(world, { cells: cells([[0, 71, 0]]) }, []);
+  assert.equal(revision, "any(reach:0,71,0:4.5)");
+});
+
+/** The route goal's revision a fresh look at the world gives with the bot's feet over the given x (z 0); the run's own search reads it so. */
+function revisionWithBotAt(world: ReturnType<typeof structureWorld>, targeting: BuildTargeting, x: number): string {
+  world.bot.entity.position.set(x + 0.5, 64, 0.5);
+  targeting.refresh();
+  const resolved = targeting.goal().resolve(observation(0, 64, 0));
+  assert.equal(resolved.kind, "active");
+  return resolved.kind === "active" ? resolved.revision : "";
+}
+
+// Mine Labs 2026-11-17, template-roof-counted-scaffold-saltbox, 2 of 72 runs: the same search (same world revision) from the
+// same feet came twice, each route having ended as "goal revised" after a few steps toward columns the other feet did not
+// choose, and the run refused the ridge stair as repeated_search.
+test("the stand columns do not change while the world does not, wherever the bot stands on the way to them", () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 70, 0), "stone");
+  const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells([[0, 71, 0]]), removeWrongBlocks: false });
+  const first = revisionWithBotAt(world, targeting, -3);
+  assert.equal(revisionWithBotAt(world, targeting, 3), first, "walking toward the column does not pick another one");
+  assert.equal(revisionWithBotAt(world, targeting, -3), first);
+});
+
+test("the target's way out is no cell the build's owed blocks close: a pocket they close is none, and the same pocket with that block not in the build is one", () => {
+  const world = structureWorld({ feet: new Vec3(3, 64, 1) });
+  for (const [x, y, z] of [[4, 64, 1], [3, 65, 1], [3, 64, 0], [3, 64, 2]] as const) world.put(new Vec3(x, y, z), "stone");
+  const pocket = { feet: { x: 3, y: 64, z: 1 }, remainingScaffolds: 0, overlayId: "" };
+  const footprint: [number, number, number][] = [[0, 64, 0], [1, 64, 0], [2, 64, 0], [0, 64, 1], [1, 64, 1], [2, 64, 1], [0, 64, 2], [1, 64, 2], [2, 64, 2]];
+  const wayOutFrom = (list: [number, number, number][]) => {
+    const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells(list), removeWrongBlocks: false });
+    targeting.refresh();
+    const resolved = targeting.outsideGoal().resolve(observation(3, 64, 1));
+    assert.equal(resolved.kind, "active");
+    return resolved.kind === "active" && resolved.isSatisfied(pocket, flatWorld());
+  };
+  assert.equal(wayOutFrom(footprint), false, "the owed cell at (2, 64, 1) closes the pocket");
+  assert.equal(wayOutFrom(footprint.filter(([x, y, z]) => !(x === 2 && y === 64 && z === 1))), true, "without that cell in the build, the pocket is a way out");
+});
+
+test("a wrong block the build digs and replaces closes a pocket as a block would: a torch walks through, the placed block does not", () => {
+  const world = structureWorld({ feet: new Vec3(3, 64, 1) });
+  for (const [x, y, z] of [[4, 64, 1], [3, 65, 1], [3, 64, 0], [3, 64, 2]] as const) world.put(new Vec3(x, y, z), "stone");
+  world.put(new Vec3(2, 64, 1), "torch");
+  const pocket = { feet: { x: 3, y: 64, z: 1 }, remainingScaffolds: 0, overlayId: "" };
+  const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells([[2, 64, 1]]), removeWrongBlocks: true });
+  targeting.refresh();
+  assert.equal(targeting.stateOf(cells([[2, 64, 1]])[0]!).kind, "diggable");
+  const resolved = targeting.outsideGoal().resolve(observation(3, 64, 1));
+  assert.equal(resolved.kind === "active" && resolved.isSatisfied(pocket, flatWorld()), false, "the torch cell is owed: the block placed there closes the pocket");
+});
+
+test("a stand column the world has since filled is chosen again, from where the bot stands", () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 70, 0), "stone");
+  const targeting = new BuildTargeting(world.bot, { ...({} as BuildRequest), cells: cells([[0, 71, 0]]), removeWrongBlocks: false });
+  const first = revisionWithBotAt(world, targeting, -3);
+  const column = /block:(-?\d+),(-?\d+),(-?\d+)/.exec(first)!;
+  world.put(new Vec3(Number(column[1]), Number(column[2]) + 1, Number(column[3])), "stone");
+  const second = revisionWithBotAt(world, targeting, -3);
+  assert.notEqual(second, first, "the column's head room is solid now");
+});
+
 test("walks to cells out of reach under one goal that moves on as cells are placed, protecting the cells already right", async () => {
   const { bot, physics, routes, protectedSets, placements } = structureWorld();
   const result = await build(bot, {
@@ -85,7 +211,7 @@ test("walks to cells out of reach under one goal that moves on as cells are plac
   assert.deepEqual(placements, ["10,64,0", "20,64,0"]);
   assert.equal(routes.length, 2, "one route, two legs: the goal revised itself after the first placement");
   assert.match(routes[0]!, /10,64,0/);
-  assert.match(routes[1]!, /^any\(near:20,64,0:4\)$/, "the second leg names only the cell still wrong");
+  assert.match(routes[1]!, /^any\(reach:20,64,0:4\.5\)$/, "the second leg names only the cell still wrong");
   assert.equal(protectedSets.length, 1, "one policy for the run, over a live set");
   assert.ok(protectedSets[0]!.has(packKey(10, 64, 0)) && protectedSets[0]!.has(packKey(20, 64, 0)));
 });
@@ -397,7 +523,7 @@ test("a stamped refusal is tried again after its observation changes and the cel
   });
   assert.deepEqual(calculationFailures, [routes[0]]);
   assert.match(calculationFailures[0]!, /8,64,0/);
-  assert.equal(routes[1], "any(near:8,65,0:4)", "the next search omits the refused cell until the bot moves");
+  assert.equal(routes[1], "any(reach:8,65,0:4.5)", "the next search omits the refused cell until the bot moves");
   assert.equal(result.status, "complete");
   assert.equal(result.placed, 2);
   assert.deepEqual(kinds(result), ["correct", "correct"]);
@@ -433,8 +559,8 @@ test("a search that finishes after the observation changed does not refuse a reo
     routeObservation: () => stamp,
   });
   assert.deepEqual(calculationFailures, [
-    "any(near:8,64,0:4|near:8,64,2:4)",
-    "any(near:8,64,2:4)",
+    "any(reach:8,64,0:4.5|reach:8,64,2:4.5)",
+    "any(reach:8,64,2:4.5)",
   ]);
   assert.deepEqual(placements, ["8,64,0", "8,64,2"], "the revised goal reconsidered the cell absent from the failed search");
   assert.equal(result.status, "complete");
@@ -603,10 +729,131 @@ test("a step out of the structure that does not move the bot ends the run instea
   assert.ok(exits <= 3, `asked to step out ${exits} times`);
 });
 
+test("a bot in the box whose navigator finds no path to a way out stops the build at the step out, and the same build completes once a route leaves", async () => {
+  const world = structureWorld({ feet: new Vec3(1, 64, 1) });
+  const shell = hollowBox();
+  let refuse = true;
+  // The navigator's answer for an exit it cannot route: a stopped leg, as the real route gives it.
+  const walled = {
+    ...world.physics,
+    route: async (request: Parameters<typeof world.physics.route>[0]) => {
+      if (refuse && request.onArrival === undefined) return { status: "stopped" as const, reason: "no path to a way out", elapsedMs: 0 };
+      return world.physics.route(request);
+    },
+  };
+  const stopped = await build(world.bot, { ...walled, cells: cells(shell), removeWrongBlocks: false });
+  assert.equal(stopped.status, "stopped");
+  assert.match(stopped.reason ?? "", /could not step out of the structure: no path to a way out/u);
+  assert.ok(stopped.placed < shell.length, "the block that would seal the bot in is the one left");
+  refuse = false;
+  const done = await build(world.bot, { ...walled, cells: cells(shell), removeWrongBlocks: false });
+  assert.equal(done.status, "complete");
+  const finalFeet = world.bot.entity.position.floored();
+  assert.ok(finalFeet.x < 0 || finalFeet.x > 2 || finalFeet.z < 0 || finalFeet.z > 2, `ended outside, at ${finalFeet}`);
+});
+
+/** A correct far cell of the structure: it widens the bounds, so the bot's cells at x <= 3 lie well inside them and the way out (`outsideGoal`) is beyond x 10. */
+const FAR_CELL: [number, number, number] = [10, 64, 0];
+
+/**
+ * Routes of review B1's cycle, answering as the navigator does: an exit (no `onArrival`) completes inside its
+ * `outsideGoal` (a way out of the widened bounds), at (12, 64, 2); a route with `onArrival` puts the bot at its next `stands` cell and completes only
+ * through `onArrival` (navigation-run.ts 1052-1062); past the listed stands, `after` routes (the last stand repeats when
+ * it is absent). `guard` aborts the run past 20 routes, so a spinning loop fails the test instead of hanging it.
+ */
+function cyclingRoutes(world: ReturnType<typeof structureWorld>, stands: Vec3[], guard: AbortController, after?: typeof world.physics.route) {
+  const counts = { exits: 0, routesIn: 0 };
+  const route: typeof world.physics.route = async (request) => {
+    if (counts.exits + counts.routesIn >= 20) guard.abort(new Error("the build loop is spinning"));
+    if (request.onArrival === undefined) {
+      counts.exits += 1;
+      world.bot.entity.position = new Vec3(12.5, 64, 2.5);
+      return { status: "completed", elapsedMs: 0 };
+    }
+    const stand = stands[counts.routesIn];
+    counts.routesIn += 1;
+    if (stand === undefined && after !== undefined) return after(request);
+    world.bot.entity.position = (stand ?? stands.at(-1)!).offset(0.5, 0, 0.5);
+    const decision = await request.onArrival({ signal: undefined } as never);
+    assert.equal(decision.kind, "completed", "an arrival that works nothing ends the route");
+    return { status: "completed", elapsedMs: 0 };
+  };
+  return { counts, route };
+}
+
+/** Test 1's world: the bot stands in an owed cell and a far cell widens the bounds, so the way out ends beyond reach. */
+function cycleWorld() {
+  const world = structureWorld({ feet: new Vec3(2, 64, 0) });
+  world.put(new Vec3(...FAR_CELL), "cobblestone");
+  return { world, structure: cells([[2, 64, 0], FAR_CELL]), guard: new AbortController() };
+}
+
+const CYCLE_STOP = /stepped out of the structure and the walk back to the work placed and dug nothing; last route completed/u;
+
+test("stepping out and walking back in without work ends the run by idle passes, not by spinning", async () => {
+  const { world, structure, guard } = cycleWorld();
+  const { counts, route } = cyclingRoutes(world, [new Vec3(2, 64, 0)], guard);
+  const result = await build(world.bot, { ...world.physics, route, cells: structure, removeWrongBlocks: false, signal: guard.signal });
+  assert.equal(result.status, "stopped");
+  assert.match(result.reason ?? "", CYCLE_STOP);
+  assert.equal(result.routeStop, undefined);
+  assert.equal(result.placed, 0);
+  assert.deepEqual(counts, { exits: 2, routesIn: 2 });
+});
+
+test("a step-out cycle through a cell that would seal the bot in ends the same way", async () => {
+  const world = structureWorld({ feet: new Vec3(1, 64, 1) });
+  const structure = [...cells(hollowBox()), ...cells([FAR_CELL])];
+  for (const cell of structure) if (!(cell.position.x === 1 && cell.position.y === 64 && cell.position.z === 0)) world.put(new Vec3(cell.position.x, cell.position.y, cell.position.z), "cobblestone");
+  const guard = new AbortController();
+  const request = { ...world.physics, cells: structure, removeWrongBlocks: false };
+  const targeting = new BuildTargeting(world.bot, request);
+  targeting.refresh();
+  assert.equal(targeting.stateOf(cells([[1, 64, 0]])[0]!).kind, "would_enclose");
+  assert.equal(targeting.onlyEnclosing(), true);
+  const { counts, route } = cyclingRoutes(world, [new Vec3(1, 64, 1)], guard);
+  const result = await build(world.bot, { ...request, route, signal: guard.signal });
+  assert.equal(result.status, "stopped");
+  assert.match(result.reason ?? "", CYCLE_STOP);
+  assert.equal(result.routeStop, undefined);
+  assert.equal(result.placed, 0);
+  assert.deepEqual(counts, { exits: 2, routesIn: 2 });
+});
+
+test("one idle route after a step out does not end the build: the next route that works completes it", async () => {
+  const { world, structure, guard } = cycleWorld();
+  const { counts, route } = cyclingRoutes(world, [new Vec3(8, 64, 0)], guard, world.physics.route);
+  const result = await build(world.bot, { ...world.physics, route, cells: structure, removeWrongBlocks: false, signal: guard.signal });
+  assert.equal(result.status, "complete");
+  assert.equal(result.placed, 1);
+  assert.deepEqual(counts, { exits: 1, routesIn: 2 });
+});
+
+test("after a step-out cycle stopped the run, the next build with working routes completes", async () => {
+  const { world, structure, guard } = cycleWorld();
+  const progress = new BuildProgress();
+  const { route } = cyclingRoutes(world, [new Vec3(2, 64, 0)], guard);
+  const first = await build(world.bot, { ...world.physics, route, cells: structure, removeWrongBlocks: false, signal: guard.signal }, false, progress);
+  assert.equal(first.status, "stopped");
+  const second = await build(world.bot, { ...world.physics, cells: structure, removeWrongBlocks: false }, false, progress);
+  assert.equal(second.status, "complete");
+  assert.equal(second.placed, 1);
+});
+
+test("a step out before two idle routes keeps the idle-route stop and its route-stop flag", async () => {
+  const { world, structure, guard } = cycleWorld();
+  const { counts, route } = cyclingRoutes(world, [new Vec3(8, 64, 0)], guard);
+  const result = await build(world.bot, { ...world.physics, route, cells: structure, removeWrongBlocks: false, signal: guard.signal });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.reason, "2 passes changed nothing; last route completed");
+  assert.equal(result.routeStop, true);
+  assert.deepEqual(counts, { exits: 1, routesIn: 2 });
+});
+
 // Live 2026-10-11 (Theo): the routes of a house build pillared up in a ring round it with dirt and never took it down;
 // the ring shut him in. The routes now report what they place, and a complete build takes those blocks down.
-function scaffoldedWorld(scaffold: [number, number, number][], breakFails: string[] = [], reportOnly: [number, number, number][] = []) {
-  const world = structureWorld();
+function scaffoldedWorld(scaffold: [number, number, number][], breakFails: string[] = [], reportOnly: [number, number, number][] = [], options: Parameters<typeof structureWorld>[0] = {}) {
+  const world = structureWorld(options);
   const broken: string[] = [];
   const route = world.physics.route;
   let placedScaffold = false;
@@ -657,6 +904,194 @@ test("scaffold that cannot be reached is reported and the build is still complet
   assert.deepEqual(result.scaffold, { placed: 2, removed: 1, left: [{ x: 9, y: 67, z: 2 }] });
 });
 
+/**
+ * Mine Labs 2026-11-12 (template-roof-counted-scaffold-medieval-small): the takedown's last dig was made from three
+ * blocks away and its dirt lay where it fell when the call ended, so the next call started one block short. A scaffold
+ * block dug out drops its item (`drops`: one dirt entity at the block, as the server spawns it, out of the bot's reach
+ * from where the fake route stands); a pickup walk (the goal reads `Entity <id> is not currently observed` on the
+ * route fake's empty observation) either stands on the item and takes it (`pickup: "reaches"`) or stops.
+ */
+function droppingScaffold(scaffold: [number, number, number][], pickup: "reaches" | "stops" = "reaches", onWalk?: (walk: { readonly id: number; readonly options: Parameters<ScaffoldedRoute>[0]; readonly collect: (id: number) => void }) => Promise<void>) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const world = scaffoldedWorld(scaffold, [], [], { clock });
+  const { harness, bot } = world;
+  const drops: number[] = [];
+  const walkedTo: number[] = [];
+  const breakInPlace = world.physics.breakInPlace;
+  const route = world.physics.route;
+  const physics = {
+    ...world.physics,
+    breakInPlace: async (options: Parameters<typeof breakInPlace>[0]) => {
+      const result = await breakInPlace(options);
+      const { x, y, z } = options.position;
+      if (scaffold.some(([sx, sy, sz]) => sx === x && sy === y && sz === z)) drops.push(harness.entities.spawn({ name: "item", position: new Vec3(x + 0.5, y + 0.3, z + 0.5), item: { name: "dirt", count: 1 } }).id);
+      return result;
+    },
+    route: async (options: Parameters<typeof route>[0]) => {
+      const goal = options.goal.resolve(observation());
+      const item = goal.kind === "invalid" ? /Entity (\d+) is not currently observed/u.exec(goal.observation) : null;
+      if (item === null) return route(options);
+      walkedTo.push(Number(item[1]));
+      if (pickup === "stops") return { status: "stopped" as const, reason: "no path to the item", elapsedMs: 0 };
+      await onWalk?.({ id: Number(item[1]), options, collect });
+      // What the server does when the walk arrives (`fake-bot-entities.ts` `pickUp`): `playerCollect`, the stack in the bag, the entity gone.
+      if (options.stopSignal?.aborted === true) return { status: "stopped" as const, reason: "the pickup was observed", elapsedMs: 0 };
+      if (bot.entities[Number(item[1])] !== undefined) collect(Number(item[1]));
+      return { status: "completed" as const, elapsedMs: 0 };
+    },
+  };
+  const collect = (id: number) => {
+    bot.emit("playerCollect", bot.entity, bot.entities[id]!);
+    harness.entities.remove(id);
+    harness.inventory.updateSlot(harness.inventory.firstEmptySlotRange(9, 45)!, itemOf(bot.registry, "dirt", 1));
+  };
+  return { ...world, physics, clock, drops, walkedTo };
+}
+
+type ScaffoldedRoute = ReturnType<typeof structureWorld>["physics"]["route"];
+
+const COMPLETE_BUILD = { cells: cells([[10, 64, 0]]), removeWrongBlocks: false } as const;
+
+test("the scaffold taken down leaves no dropped block behind: each drop of the takedown is walked to once and picked up, one that lay there before is not chased", async () => {
+  const { bot, physics, clock, harness, drops, walkedTo } = droppingScaffold([[9, 65, 2], [9, 66, 2]]);
+  using _timers = clock.install();
+  const earlier = harness.entities.spawn({ name: "item", position: new Vec3(9.5, 64.3, 2.5), item: { name: "dirt", count: 1 } }).id;
+  const result = await clock.settle(build(bot, { ...physics, ...COMPLETE_BUILD }), 60_000);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(result.scaffold, { placed: 2, removed: 2, left: [] });
+  assert.equal(drops.length, 2);
+  assert.deepEqual([...walkedTo].sort(), [...drops].sort(), "every drop of the takedown, and not the earlier one");
+  assert.notEqual(bot.entities[earlier], undefined, "the earlier drop is still there");
+});
+
+test("a walk that passes over another drop does not stop at it: the drop it was sent to is picked up too", async () => {
+  const dropped = droppingScaffold([[9, 65, 2], [9, 66, 2]], "reaches", async ({ id, collect }) => {
+    // The first walk crosses the other drop: its pickup is seen while the route still goes on to the one it was sent to.
+    const other = dropped.drops.find((drop) => drop !== id)!;
+    if (dropped.walkedTo.length === 1) { collect(other); await setImmediate(); }
+  });
+  using _timers = dropped.clock.install();
+  await dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD }), 60_000);
+  assert.deepEqual(Object.values(dropped.bot.entities).filter((entity) => entity.name === "item"), [], "no item is left lying");
+  assert.equal(dropped.walkedTo.length, 1, "the other drop, picked up on the way, needed no walk of its own");
+});
+
+/**
+ * Mine Labs 2026-11-17 (template-roof-counted-scaffold-saltbox, probe on every sweep walk, 13 of 60 runs): the sweep began
+ * 1 ms after the last dig, the item of the highest dug block was still falling 2.3 above the bot's feet, and the walk set
+ * a step block one cell ahead to get under it; the build ended with that dirt standing at (5,-59,z) and the scenario's
+ * "scaffold stands after the build" check failed.
+ */
+test("what a pickup walk places is scaffold too: the next takedown round digs it, so the build ends with none standing", async () => {
+  const dropped = droppingScaffold([[9, 65, 2]], "reaches", async ({ options }) => {
+    if (dropped.walkedTo.length > 1) return;
+    dropped.harness.world.setCell(new Vec3(20, 64, 0), 10);
+    options.onPlacement?.({ position: { x: 20, y: 64, z: 0 }, stateId: 10 });
+  });
+  using _timers = dropped.clock.install();
+  const result = await dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD }), 60_000);
+  assert.deepEqual(result.scaffold, { placed: 2, removed: 2, left: [] });
+});
+
+/**
+ * A placement the route was cut after its click (Mine Labs 2026-11-17, `navigation-run-cancelled-placement.test.ts`) is told
+ * to `onPlacement` whether or not its block stands. These three pin what the takedown does with such a report.
+ */
+test("a placement reported after a cut click that the server dropped is counted removed: nothing stands, nothing is dug", async () => {
+  const dropped = droppingScaffold([[9, 65, 2]], "reaches", async ({ options }) => {
+    if (dropped.walkedTo.length === 1) options.onPlacement?.({ position: { x: 20, y: 64, z: 0 }, stateId: 10 }); // the click went out, the block never came
+  });
+  using _timers = dropped.clock.install();
+  const result = await dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD }), 60_000);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(result.scaffold, { placed: 2, removed: 2, left: [] });
+});
+
+test("a build cut right after a sweep's placement is resumed into digging it: the cut attempt's progress holds the block", async () => {
+  const abort = new AbortController();
+  const dropped = droppingScaffold([[9, 65, 2]], "reaches", async ({ options }) => {
+    dropped.harness.world.setCell(new Vec3(20, 64, 0), 10);
+    options.onPlacement?.({ position: { x: 20, y: 64, z: 0 }, stateId: 10 });
+    abort.abort(new Error("a reflex cut the build"));
+  });
+  using _timers = dropped.clock.install();
+  const progress = new BuildProgress();
+  await assert.rejects(dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD, signal: abort.signal }, false, progress), 60_000), /a reflex cut the build/u);
+  assert.notEqual(dropped.harness.world.getBlockStateId(new Vec3(20, 64, 0)), 0, "the cut left the block standing");
+  const resumed = await dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD }, false, progress), 60_000);
+  assert.equal(resumed.status, "complete");
+  assert.equal(resumed.scaffold?.left.length, 0);
+  assert.equal(dropped.harness.world.getBlockStateId(new Vec3(20, 64, 0)), 0, "the resumed takedown dug the reported block");
+});
+
+test("a sweep of the last takedown round that places a block leaves it, recorded and reported as left", async () => {
+  // Each sweep places a new block and each dug block drops an item, so every round (the takedown makes at most four) ends with a block standing.
+  const dropped = droppingScaffold([[9, 65, 2]], "reaches", async ({ options }) => {
+    const at = { x: 19 + dropped.walkedTo.length, y: 64, z: 0 };
+    dropped.harness.world.setCell(new Vec3(at.x, at.y, at.z), 10);
+    options.onPlacement?.({ position: at, stateId: 10 });
+  });
+  const breakInPlace = dropped.physics.breakInPlace;
+  const dropping = {
+    ...dropped.physics,
+    breakInPlace: async (options: Parameters<typeof breakInPlace>[0]) => {
+      const result = await breakInPlace(options);
+      if (options.position.x >= 20) dropped.harness.entities.spawn({ name: "item", position: new Vec3(options.position.x + 0.5, options.position.y + 0.3, options.position.z + 0.5), item: { name: "dirt", count: 1 } });
+      return result;
+    },
+  };
+  using _timers = dropped.clock.install();
+  const result = await dropped.clock.settle(build(dropped.bot, { ...dropping, ...COMPLETE_BUILD }), 60_000);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(result.scaffold, { placed: 5, removed: 4, left: [{ x: 23, y: 64, z: 0 }] });
+});
+
+test("a build cut during the sweep is resumed into it: the drops the first attempt left are picked up by the next", async () => {
+  const abort = new AbortController();
+  const dropped = droppingScaffold([[9, 65, 2], [9, 66, 2]], "reaches", async () => abort.abort(new Error("a reflex cut the build")));
+  using _timers = dropped.clock.install();
+  const progress = new BuildProgress();
+  await assert.rejects(dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD, signal: abort.signal }, false, progress), 60_000), /a reflex cut the build/u);
+  assert.equal(dropped.drops.length, 2, "both blocks were dug before the cut");
+  const resumed = await dropped.clock.settle(build(dropped.bot, { ...dropped.physics, ...COMPLETE_BUILD }, false, progress), 60_000);
+  assert.equal(resumed.status, "complete");
+  assert.deepEqual(Object.values(dropped.bot.entities).filter((entity) => entity.name === "item"), [], "the resumed attempt picked up what the cut one left");
+});
+
+test("a build the policy stopped does not walk for drops", async () => {
+  const stop = new AbortController();
+  const dropped = droppingScaffold([[9, 65, 2], [9, 66, 2]]);
+  using _timers = dropped.clock.install();
+  const breakInPlace = dropped.physics.breakInPlace;
+  const stopping = { ...dropped.physics, breakInPlace: async (options: Parameters<typeof breakInPlace>[0]) => { const result = await breakInPlace(options); stop.abort("tool lost"); return result; } };
+  const result = await dropped.clock.settle(build(dropped.bot, { ...stopping, ...COMPLETE_BUILD, stopSignal: stop.signal }), 60_000);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(dropped.walkedTo, [], "the stop reached the sweep: no walk");
+});
+
+test("a drop that cannot be reached is left and the build is still complete, the walk tried once", async () => {
+  const { bot, physics, clock, drops, walkedTo } = droppingScaffold([[9, 65, 2], [9, 66, 2]], "stops");
+  using _timers = clock.install();
+  const result = await clock.settle(build(bot, { ...physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }), 60_000);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(result.scaffold, { placed: 2, removed: 2, left: [] });
+  assert.deepEqual([...walkedTo].sort(), [...drops].sort(), "each drop tried once, none again");
+});
+
+test("an abort during the drop pickup ends the build with the abort", async () => {
+  const { bot, physics, clock } = droppingScaffold([[9, 65, 2]]);
+  using _timers = clock.install();
+  const abort = new AbortController();
+  const aborting = {
+    ...physics,
+    route: async (options: Parameters<typeof physics.route>[0]) => {
+      if (options.goal.resolve(observation()).kind === "invalid") abort.abort(new Error("the call was cancelled"));
+      return physics.route(options);
+    },
+  };
+  await assert.rejects(clock.settle(build(bot, { ...aborting, cells: cells([[10, 64, 0]]), removeWrongBlocks: false, signal: abort.signal }), 60_000), /the call was cancelled/u);
+});
+
 test("a refused cell carries the cause: placement, entity, policy or route", async () => {
   const one = cells([[2, 64, 0]]);
   for (const row of [
@@ -705,6 +1140,58 @@ test("a refused cell carries the cause: placement, entity, policy or route", asy
   assert.deepEqual(route.cells[0]?.state, {
     kind: "refused", cause: "route", reason: "no path; closest node was 5,64,0",
   });
+});
+
+test("a placement the body moved out of reach of before the click is no refusal: the cell is walked to again and placed", async () => {
+  // Live 2026-11-16 (saltbox roof): hanging on a ladder, the bot slid 2 blocks while a stair's turn took its ticks, and the
+  // click went out 6.1 from the cell: the server dropped it in silence and the build refused a cell it could place.
+  // The bot starts 2 above the ground (on a ladder), the cell 2.4 from its eye; it ends 6.4 below the cell, the fake's route
+  // arrives at the ground 3.7 from it.
+  const world = structureWorld({ feet: new Vec3(0, 66, 0) });
+  world.put(new Vec3(0, 68, 0), "stone");
+  const asked: boolean[] = [];
+  let slid = false;
+  const result = await build(world.bot, {
+    ...world.physics,
+    place: async (placement) => {
+      if (!slid) {
+        slid = true;
+        world.bot.entity.position = new Vec3(0.5, 62, 0.5);
+        const stillInReach = placement.stillInReach?.() ?? true;
+        asked.push(stillInReach);
+        if (!stillInReach) return { kind: "failed", error: "moved out of reach", cause: "moved" };
+      }
+      return world.physics.place(placement);
+    },
+    cells: cells([[0, 69, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.deepEqual(asked, [false], "the build hands the placement its own reach test, which fails from 2 blocks lower");
+  assert.equal(result.status, "complete");
+  assert.deepEqual(world.placements, ["0,69,0"], "placed once, after the walk back");
+  assert.ok(world.routes.length >= 1, "the cell was out of reach where the bot stood, so the route took it back");
+  assert.equal(result.placed, 1);
+});
+
+test("a body that moves out of reach before every click ends the run by idle passes, not by spinning", async () => {
+  const world = structureWorld();
+  world.put(new Vec3(0, 69, 0), "stone");
+  let clicks = 0;
+  const result = await build(world.bot, {
+    ...world.physics,
+    place: async () => {
+      clicks += 1;
+      return { kind: "failed", error: "moved out of reach", cause: "moved" };
+    },
+    cells: cells([[0, 70, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.equal(result.placed, 0);
+  assert.ok(clicks > 0 && clicks <= 8, `tried ${clicks} times`);
+  assert.equal(kinds(result)[0], "placeable", "not refused for good");
 });
 
 test("a dig that came out just before the abort threw is counted in the progress the next attempt reports", async () => {
@@ -949,4 +1436,36 @@ test("the cell-state cache is refreshed 1 s later though the wall clock stepped 
   await clock.advance(100);
   clock.stepWallClock(1_200);
   assert.equal(kindOfCell(), "correct", "100 ms of clock: the cache still holds");
+});
+
+test("a cell asking a hinge or an open state holds only a block in it, and a double slab holds only its type double", () => {
+  const { bot, put } = structureWorld();
+  const block = (name: string, properties: Record<string, unknown>) => {
+    put(new Vec3(0, 64, 0), name, properties);
+    return bot.blockAt(new Vec3(0, 64, 0))!;
+  };
+  const at = { x: 0, y: 64, z: 0 };
+  const door: BuildCell = { position: at, blockName: "oak_door", facing: "south", hinge: "right" };
+  const lower = { facing: "south", half: "lower", open: false };
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right" }), door), true);
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "left" }), door), false);
+  const open: BuildCell = { position: at, blockName: "oak_door", open: true };
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right", open: true }), open), true);
+  assert.equal(holdsCell(block("oak_door", { ...lower, hinge: "right", open: false }), open), false);
+  const double: BuildCell = { position: at, blockName: "spruce_slab", half: "double" };
+  assert.equal(holdsCell(block("spruce_slab", { type: "double" }), double), true);
+  assert.equal(holdsCell(block("spruce_slab", { type: "top" }), double), false);
+  assert.equal(holdsCell(block("stone", {}), { position: at, blockName: "stone", hinge: "right" }), true, "a state the block lacks is free");
+});
+
+test("a cell asking facing, hinge and open reads its block as the audit names it: facing, hinge, then open or closed", () => {
+  const { bot, put } = structureWorld();
+  put(new Vec3(0, 64, 0), "oak_door", { facing: "south", half: "lower", hinge: "left", open: false });
+  const cell: BuildCell = { position: { x: 0, y: 64, z: 0 }, blockName: "oak_door", facing: "south", hinge: "left", open: false };
+  assert.equal(described(bot.blockAt(new Vec3(0, 64, 0))!, cell), "oak_door facing south hinge left closed");
+});
+
+test("digsClear: a dig-clear cell is dug, an end_stone cell is placed", () => {
+  assert.equal(digsClear({ blockName: DIG_CLEAR_BLOCK }), true);
+  assert.equal(digsClear({ blockName: "end_stone" }), false);
 });

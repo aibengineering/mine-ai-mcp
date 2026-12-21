@@ -1,12 +1,14 @@
 // Picks the character's own objective from its goal when no order or work is on the stack.
 import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { GoalInput } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
 import type { SituationDecisions } from "./situation-host.ts";
 import type { StepGuards } from "./step-guards.ts";
+import type { GoalDraw } from "./trade-work.ts";
 import { newWork, type Work } from "./work.ts";
 
 /** Chances of the likeliest activities kept in the brain log with each own objective. */
@@ -26,6 +28,10 @@ export interface OwnObjectiveHost {
   resetModelFailures(): void;
   journalState(step: string | null): void;
   keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot>;
+  /** The goal draw with trading drawn only when a partner can be asked (`trade-work.ts`), told how many caring needs there are. */
+  draw(snapshot: BotSnapshot, caringNeeds: number): GoalDraw;
+  /** What the goal tier is told of its relations; nothing when the character holds none. */
+  relationsInput(): Pick<GoalInput, "relations">;
 }
 
 /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
@@ -40,11 +46,12 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   host.situations.observe(observed);
   const snapshot = await host.keepSettings(observed);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random);
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
+  const claims = await host.memory.refreshClaims(snapshot);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
-    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
+    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...await host.memory.areasToShow(snapshot)], claims, lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared, ...host.relationsInput() }, host.runSignal());
   } catch (error) {
     await host.situations.settled();
     if (host.runSignal().aborted || host.stack.length > 0) return true;

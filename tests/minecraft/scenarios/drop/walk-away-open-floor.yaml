@@ -1,0 +1,40 @@
+template: ../../templates/spectator.yaml
+
+name: walk-away-open-floor
+tags: [regression]
+description: >-
+  Measures the plain walk off a ground toss on open floor against the 12-block bound of walk-away-bounded: the Actor
+  tosses three logs, walks off the 4 blocks of clearance, and the driver fails the scenario if the path it walked
+  during drop_item passes 14 blocks. The path is logged in the result detail (WALK_AWAY).
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: oak_log, count: 3 }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/walk-away-bounded.ts]
+params:
+  item_name: oak_log
+  count: 3
+  max_path_blocks: 14
+  # the plain walk off the toss took 55-60 server ticks at 20 tps and 20-31 at 10 tps (6 of 6 runs each, 2026-11-22), the same
+  # bound as walk-away-bounded (worst of that scenario 100 x 1.5, rounded up to 20), so both scenarios share one limit.
+  max_step_ticks: 160
+  # wall: the backstop of the tick bound above; 3.0 s measured at both rates.
+  max_step_ms: 8000
+  back: { x: 0, y: -60, z: 0 }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

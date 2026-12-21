@@ -20,6 +20,7 @@ import { IncidentRecorder } from "./incident-recorder.js";
 import { observeCombatPackets } from "./combat-packets.js";
 import { projectileSnapshot } from "./projectile-snapshot.js";
 import { currentVehicle } from "../actions/navigate/vehicle-sync.js";
+import { damageSourceEntity } from "../runtime/damage-source.js";
 
 const vectorSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const velocityComponent = z.number().int().min(-32768).max(32767);
@@ -106,11 +107,16 @@ function nearbyEntities(bot: Bot) {
     }));
 }
 
+/** The artifact writer the observer saves through: `writeIncidentArtifact` in production, an in-memory one in a test. */
+export type IncidentWriter = typeof writeIncidentArtifact;
+
 export interface IncidentObserverOptions {
   readonly survival?: () => SurvivalStatus;
   readonly directory: string;
   readonly perception?: Pick<CombatPerception, "read">;
   readonly retention?: IncidentRetention;
+  /** The artifact writer; absent: `writeIncidentArtifact` (a test passes one that touches no disk). */
+  readonly write?: IncidentWriter;
   readonly identity: object;
   readonly owner: () => {
     requestId: number | null;
@@ -230,7 +236,7 @@ export function observeIncidents(
   const recorder = new NavigationIncidentRecorder(
     { ...options.identity, runtimeId: randomUUID(), hostPid: process.pid, minecraftVersion: bot.version },
     ({ trigger, requestId, contents, precedingRequestId }) =>
-      writeIncidentArtifact(options.directory, trigger, requestId, contents, precedingRequestId, options.retention),
+      (options.write ?? writeIncidentArtifact)(options.directory, trigger, requestId, contents, precedingRequestId, options.retention),
     options.published,
     undefined,
     () => (options.survival ? { survival: options.survival() } : {}),
@@ -275,9 +281,9 @@ export function observeIncidents(
     return typeof flags === "number" ? flags : null;
   };
   const attacker = (encodedId: number) => {
-    if (encodedId === 0) return null;
-    const id = encodedId - 1;
-    const entity = bot.entities[id];
+    const source = damageSourceEntity(bot, encodedId);
+    if (source === null) return null;
+    const { id, entity } = source;
     if (!entity) return { id, name: null, position: null, bearingRadians: null };
     const offset = entity.position.minus(bot.entity.position);
     const bearing = Math.atan2(-offset.x, -offset.z) - bot.entity.yaw;

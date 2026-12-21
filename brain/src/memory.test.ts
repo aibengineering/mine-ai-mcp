@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm } from "./memory.ts";
 import type { HomeRecord } from "./mind.ts";
+import { newRelation } from "./relations/record.ts";
+import type { Relation } from "./relations/types.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
 const LIMITS = { places: 8, lately: 5, farms: 4, times: 3 };
@@ -123,6 +125,22 @@ test("a house place keeps its materials; an older note without them recalls unch
   assert.deepEqual(recall([memoryNote({ kind: "place", place: older }).context], LIMITS).places, [older]);
 });
 
+// T9 (plan 2026-11-29-build-engine-stages-order-registry-a1): the note of a wall left unfinished names its start, a house its door.
+test("the note of an unfinished wall names its start, and a house's still its door", () => {
+  const wall = { kind: "stone wall", site: { door: { x: 10, y: 64, z: 3 }, facing: "east" as const }, part: 1, structure: "wall" as const };
+  assert.equal(memoryNote({ kind: "unfinished_house", house: wall }).note, "I left a stone wall unfinished at part 2, start 10 64 3 facing east.");
+  const house = { kind: "small medieval house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" as const }, part: 0 };
+  assert.equal(memoryNote({ kind: "unfinished_house", house }).note, "I left a small medieval house unfinished at part 1, door 4 64 2 facing north.");
+});
+
+// T19: a gone wall's recall names it a wall (memory.ts `recall`, the structure's noun), a gone house stays a house.
+test("a wall whose template is gone is recalled as no longer a wall you know how to build", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const lost = recall([memoryNote({ kind: "unfinished_house", house: { kind: "gone wall", site, part: 2, structure: "wall", template: "no-such-wall" } }).context], LIMITS);
+  assert.equal(lost.unfinished, null);
+  assert.deepEqual(lost.gone, ["your unfinished gone wall is no longer a wall you know how to build; its protected area stays until you release_area it"]);
+});
+
 test("an unfinished house keeps its materials; an older note has none", () => {
   const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
   const withMaterials = { kind: "small medieval house", site, part: 2, prepared: true, materials: { roof: "dirt" } };
@@ -131,6 +149,77 @@ test("an unfinished house keeps its materials; an older note has none", () => {
   assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house: refused }).context], LIMITS).unfinished, refused, "the refused cells survive a restart");
   const older = { kind: "small medieval house", site, part: 2 };
   assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house: older }).context], LIMITS).unfinished, older);
+});
+
+test("an unfinished house keeps its template, family and stage; a note whose template is gone is dropped at recall, saying so", () => {
+  const site = { door: { x: 1, y: 64, z: 2 }, facing: "north" as const };
+  const known = { kind: "small japanese house", site, part: 4, prepared: true, template: "japanese-small", family: "east-asia", stage: 1, stages: 4, stageName: "walls" };
+  const recalled = recall([memoryNote({ kind: "unfinished_house", house: known }).context], LIMITS);
+  assert.deepEqual(recalled.unfinished, known, "template, family, stage, stages and stage name survive a restart");
+  assert.deepEqual(recalled.gone, []);
+  const lost = recall([memoryNote({ kind: "unfinished_house", house: { ...known, kind: "rondavel", template: "no-such-house" } }).context], LIMITS);
+  assert.equal(lost.unfinished, null);
+  assert.deepEqual(lost.gone, ["your unfinished rondavel is no longer a house you know how to build; its protected area stays until you release_area it"]);
+  const oldGone = recall([memoryNote({ kind: "unfinished_house", house: { kind: "gone house", site, part: 2 } }).context], LIMITS);
+  assert.deepEqual([oldGone.unfinished, oldGone.gone.length], [null, 1], "an old note names no template: its kind must be one we know");
+  const oldKnown = recall([memoryNote({ kind: "unfinished_house", house: { kind: "small medieval house", site, part: 2 } }).context], LIMITS);
+  assert.equal(oldKnown.unfinished?.kind, "small medieval house");
+});
+
+test("a house place keeps its template and family; an old place with a size and style still parses; a place with no size parses", () => {
+  const door = { x: -2, y: 64, z: 0 };
+  const modern = { name: "the japanese house you built", detail: "door -2 64 0 facing east", house: { template: "japanese-small", family: "east-asia", door, facing: "east" as const, materials: {} } };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place: modern }).context], LIMITS).places, [modern]);
+  const classic = { name: "the small medieval house you built", detail: "d", house: { size: "small" as const, style: "medieval", template: "medieval-small", family: "europe", door, facing: "east" as const, materials: {} } };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place: classic }).context], LIMITS).places, [classic]);
+  const old = 'brain memory: place {"kind":"place","place":{"name":"the small medieval house you built","detail":"d","house":{"size":"small","style":"medieval","door":{"x":1,"y":64,"z":2},"facing":"north","materials":{}}}}';
+  assert.equal(recall([old], LIMITS).places[0]?.house?.size, "small");
+  const bad = 'brain memory: place {"kind":"place","place":{"name":"x","detail":"d","house":{"size":"huge","style":"medieval","door":{"x":1,"y":64,"z":2},"facing":"north","materials":{}}}}';
+  assert.deepEqual(recall([bad], LIMITS).places, [], "a size that is not a classic size is no house");
+});
+
+test("a conversation is remembered as a sentence without the character, and the newest 5 are read back newest first", () => {
+  const talk = (index: number) => ({ id: `Theo-${index}`, members: ["Theo", "Bruno"], topic: "the mine", gist: `gist ${index}`, endedAt: `2026-10-18T12:0${index}:00.000Z`, reason: "goodbye" as const });
+  assert.equal(memoryNote({ kind: "conversation", talk: { ...talk(1), members: ["Theo"] } }).note, "I talked with Theo about the mine: gist 1 (2026-10-18T12:01:00.000Z).");
+  assert.equal(memoryNote({ kind: "conversation", talk: { ...talk(1), topic: "" } }).note, "I talked with Theo, Bruno: gist 1 (2026-10-18T12:01:00.000Z).", "no topic: no about");
+  const contexts = [7, 6, 5, 4, 3, 2, 1].map((index) => memoryNote({ kind: "conversation", talk: talk(index) }).context);
+  assert.deepEqual(recall(contexts, LIMITS).conversations.map((known) => known.gist), ["gist 7", "gist 6", "gist 5", "gist 4", "gist 3"]);
+  assert.deepEqual(recall(contexts, LIMITS).conversations[0], { members: ["Theo", "Bruno"], topic: "the mine", gist: "gist 7", endedAt: "2026-10-18T12:07:00.000Z" });
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: conversation .*LIMIT 5/u);
+});
+
+const relationOf = (partner: string, lastDealt: number, score = 30): Relation => ({
+  ...newRelation(partner, lastDealt, 0), score, lastDealt,
+  facts: { tradesDone: 1, promisesKept: 1, keptLate: 0, promisesBroken: 0, iFailedToPay: 0, giftsGiven: 0, giftsReceived: 0 },
+});
+
+test("a relation note round trip", () => {
+  const relation = relationOf("Theo", 5);
+  const { note, context } = memoryNote({ kind: "relation", relation });
+  assert.match(note, /Theo/u);
+  assert.match(context, /^brain memory: relation:Theo \{/u);
+  const recalled = recall([context], LIMITS);
+  assert.deepEqual(recalled.relations, [relation]);
+  assert.equal(recalled.skipped, 0);
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: relation:/u);
+});
+
+test("relations recall caps at 30, newest dealt first, one per partner, skips a bad note and counts it", () => {
+  const contexts = Array.from({ length: 35 }, (_, i) => memoryNote({ kind: "relation", relation: relationOf(`Bot${i}`, i) }).context);
+  const stale = memoryNote({ kind: "relation", relation: relationOf("Bot34", 1, -5) }).context;
+  const recalled = recall([...contexts.toReversed(), "brain memory: relation:Zed {bad", stale], LIMITS);
+  assert.equal(recalled.relations.length, 30);
+  assert.deepEqual(recalled.relations.slice(0, 2).map((r) => r.partner), ["Bot34", "Bot33"]);
+  assert.equal(recalled.relations[0]?.score, 30, "the newest note of a partner wins");
+  assert.equal(recalled.skipped, 1);
+});
+
+test("recall reads an old relation note", () => {
+  const { score: _score, scoredAt: _scoredAt, ledger: _ledger, requests: _requests, lastHurt: _lastHurt, ...old } = { ...relationOf("Theo", 5), feeling: -2, word: "wary", why: "he cheated" };
+  const recalled = recall([`brain memory: relation:Theo ${JSON.stringify({ kind: "relation", relation: old })}`], LIMITS);
+  assert.equal(recalled.skipped, 0);
+  assert.equal(recalled.relations[0]?.score, -60);
+  assert.equal(recalled.relations[0]?.ledger[0]?.kind, "earlier");
 });
 
 test("the plain roles of a house from a list of blocks survive a restart in both envelopes", () => {

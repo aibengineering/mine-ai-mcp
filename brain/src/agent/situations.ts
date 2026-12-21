@@ -29,7 +29,17 @@ export const TICKS_PER_MINUTE = 1200;
 export const BEDTIME_START_TICK = 12_542;
 export const BEDTIME_END_TICK = 23_458;
 
-export type SituationKind = "night" | "bedtime" | "respawn" | "low_health";
+export type SituationKind = "night" | "bedtime" | "respawn" | "low_health" | "hit";
+/** One hit taken from a player (spec D7): who, how, the hostiles beside the bot, the attacker's relation line. */
+export interface HitFact {
+  readonly attacker: string;
+  readonly direct: string | null;
+  /** The damage type; null on an older runtime's row, shown as "unknown". */
+  readonly kind: string | null;
+  readonly near: readonly string[];
+  /** The attacker's relation line as the relations write it; null without relations. */
+  readonly relation: string | null;
+}
 export interface SituationInfo {
   readonly kind: SituationKind;
   readonly cause: string;
@@ -38,6 +48,8 @@ export interface SituationInfo {
   /** A respawn's arrival as it was at the raise: where and how the bot came back (kept when the cause is read again). */
   readonly arrival?: RespawnArrival;
   readonly health?: number;
+  /** Set for a `hit` only. */
+  readonly hit?: HitFact;
 }
 export interface RespawnArrival {
   readonly respawn: BotSnapshot["respawn"];

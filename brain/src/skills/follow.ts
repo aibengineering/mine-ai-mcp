@@ -4,6 +4,7 @@ import { sleepMs } from "../wall-timers.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { openedWords } from "../walks.ts";
 import { distanceBetween, findPlayer, navigateInput, unseenPlayer } from "./positions.ts";
 
 /** Pause between follow checks while already close enough. */
@@ -58,7 +59,7 @@ export async function follow(context: SkillContext, player: string, distance: nu
     const step = planFollowStep(snapshot, player, distance);
     if (step.kind === "lost") {
       unseen += 1;
-      if (unseen >= FOLLOW_LOST_CHECKS) return { status: "failed", detail: `lost sight of ${player}: ${unseenPlayer(snapshot, player)}` };
+      if (unseen >= FOLLOW_LOST_CHECKS) return { status: "failed", detail: `lost sight of ${player}: ${unseenPlayer(snapshot, player, context.requester)}` };
       await sleepMs(FOLLOW_POLL_MS, signal);
       continue;
     }
@@ -91,9 +92,10 @@ export async function follow(context: SkillContext, player: string, distance: nu
 export async function come(context: SkillContext, player: string): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
   const target = findPlayer(snapshot, player)?.position ?? null;
-  if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player)}` };
+  if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player, context.requester)}` };
   const outcome = await context.body.act("navigate", navigateInput(target, COME_RANGE), `Go to ${player} who called me.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status === "succeeded") return { status: "done", detail: `reached ${player}` };
-  return { status: "failed", detail: outcome.error ?? `navigation ${outcome.status}` };
+  const words = openedWords(outcome);
+  if (outcome.status === "succeeded") return { status: "done", detail: `reached ${player}${words}` };
+  return { status: "failed", detail: `${outcome.error ?? `navigation ${outcome.status}`}${words}` };
 }

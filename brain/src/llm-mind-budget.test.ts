@@ -6,7 +6,7 @@ import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, workSystemPromp
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -100,6 +100,21 @@ test("every model call logs its budget", async () => {
   }
   assert.ok((calls[0]?.budget?.shrunk.length ?? 0) > 0, "the worst work prompt names what shrank");
   assert.deepEqual(calls[1]?.budget?.shrunk, []);
+});
+
+test("a hit event at its worst is sent within the work budget, its facts, carry-on and fight-back options in the message", async () => {
+  // The measured floor (prompt-parts.test.ts) fits the budget, so the call's estimate stays within the table value.
+  const { action, calls, mind } = mindOver();
+  action.reply(done);
+  const input = workHitWorst();
+  await mind.next(input, signal);
+  assert.ok((calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY) <= PROMPT_BUDGET.work, `${calls[0]?.budget?.estimated} tokens`);
+  const sent = action.requests[0]?.[1]?.content ?? "";
+  assert.ok(sent.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is sent");
+  // The relation line is the last kept fact; the facts the model weighs go with it even in a prompt cut to the floor.
+  assert.ok(sent.includes(input.situation!.view.kept.at(-1)!), "the attacker's relation line is sent");
+  assert.ok(sent.includes("carry on with"), "the carry-on option is sent");
+  assert.ok(sent.includes(`fight back: {"skill":"fight_player","player":"Attackerxxxxxxxx"}`), "the fight-back option is sent");
 });
 
 test("repair rounds resend the fitted text", async () => {

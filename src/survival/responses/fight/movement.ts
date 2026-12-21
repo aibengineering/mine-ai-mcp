@@ -311,6 +311,7 @@ export class FightMovement {
     const scene = this.scene;
     using defence = defendWhileRetreating(scene.bot, {
       attackerIds: scene.perception.attackerIds,
+      foes: scene.perception.foes,
       resolvedIds: scene.dead,
       get policy() { return scene.policy.combat; },
     }, scene.signal);

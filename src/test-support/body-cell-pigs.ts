@@ -83,9 +83,13 @@ export function passingPig(world: BodyCells, cell: Vec3): void {
  * Takes what is idle now; the returned check runs the clock past the stopped-clock bound and finds the same timers, no
  * listener more and no further placement.
  */
-export function idleNow(world: BodyCells & Pick<ReturnType<typeof createFakeBot>, "bot"> & { clock: ReturnType<typeof createFakeClock> }): () => Promise<void> {
+export function idleNow(world: BodyCells & Pick<ReturnType<typeof createFakeBot>, "bot" | "windows"> & { clock: ReturnType<typeof createFakeClock> }): () => Promise<void> {
   // The movement policy's break plans listen once per bot, from the first policy on.
   createMovements(world.bot);
+  // The fake's window plugins are installed at the first slot the server sets (a placement takes one block): once per
+  // bot, thirty listeners, so a first placement inside the run would read as listeners left behind.
+  const held = world.bot.heldItem;
+  if (held !== null) world.windows.setPlayerSlot(held.slot, held);
   const added = listenersAddedSince(world.bot);
   const timers = world.clock.pendingGlobalTimers();
   return async () => {

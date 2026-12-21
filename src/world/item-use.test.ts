@@ -4,6 +4,7 @@ import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { watch } from "../test-support/pending.js";
+import { protectedRegion } from "../test-support/protected-region.js";
 import { useItemAt } from "./item-use.js";
 import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
 
@@ -303,7 +304,7 @@ test("a server wait on a frozen world age ends on the wall clock and says it tim
 });
 
 /** Protected regions at item uses (plan 2026-11-07-p4-06a-threat T5b, ADR-012): the cells a use changes are checked before the packet. */
-const regionAtWater = (owner: string): ProtectedRegion => ({
+const regionAtWater = (owner: string): ProtectedRegion => protectedRegion({
   regionId: 5, dimension: "overworld", owner, label: "Tom's pond", min: { x: 2, y: 62, z: -1 }, max: { x: 4, y: 64, z: 1 },
 });
 const bucketUse = (world: ReturnType<typeof usingBot>, extra: Partial<Parameters<typeof useItemAt>[1]> = {}): Parameters<typeof useItemAt>[1] => ({

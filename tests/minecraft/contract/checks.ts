@@ -18,6 +18,7 @@ import { projectileHitBot } from "./checks/projectile-hit-bot.ts";
 import { deflectFireball } from "./checks/deflect-fireball.ts";
 import { bowDrawAndRelease } from "./checks/bow-draw-and-release.ts";
 import { consumeFood } from "./checks/consume-food.ts";
+import { damageEventAttacker } from "./checks/damage-event-attacker.ts";
 import { damageEventToBot } from "./checks/damage-event-to-bot.ts";
 import { explosionKnockback } from "./checks/explosion-knockback.ts";
 import { shieldRaised } from "./checks/shield-raised.ts";
@@ -61,7 +62,9 @@ import { digTimeAndUpdate } from "./checks/dig-time-and-update.ts";
 import { nativeDigClock } from "./checks/native-dig-clock.ts";
 import { occupiedFireDig } from "./checks/occupied-fire-dig.ts";
 import { equipHandAndOffHand } from "./checks/equip-hand-and-off-hand.ts";
+import { farPlayerPosition } from "./checks/far-player-position.ts";
 import { findBlocksMatching } from "./checks/find-blocks-matching.ts";
+import { playerHitsSeen, playerHitsSeenPvpOff } from "./checks/player-hits-seen.ts";
 import { lavaBesideHead } from "./checks/lava-beside-head.ts";
 import { lavaOverHole } from "./checks/lava-over-hole.ts";
 import { lavaOverPassable } from "./checks/lava-over-passable.ts";
@@ -71,6 +74,8 @@ import { tossedItemKeptBeforeDelay } from "./checks/tossed-item-kept-before-dela
 import { itemsMatchSlots } from "./checks/items-match-slots.ts";
 import { itemVariantComponents } from "./checks/item-variant-components.ts";
 import { placeBlockWithOptions } from "./checks/place-block-with-options.ts";
+import { doorHingeAndUse } from "./checks/door-hinge-and-use.ts";
+import { slabMerge } from "./checks/slab-merge.ts";
 import { signEdit } from "./checks/sign-edit.ts";
 import { placementBlockUpdate } from "./checks/placement-block-update.ts";
 import { refusedShaftCapA3 } from "./checks/refused-shaft-cap-a3.ts";
@@ -126,11 +131,15 @@ export interface ContractFixture {
   readonly weather?: Weather;
   /** The server's ticks a second set before the check (`tick rate`); the fake server runs at it too, as a server behind its schedule (`FakeServerOptions.ticksPerSecond`: no catch-up after a stop, which a game at a set rate may do, unmeasured). 20 when omitted. */
   readonly tickRate?: number;
+  /** Whether players regenerate health (`gamerule naturalRegeneration`) set before the check; the server's default is true. A check that reads a player's health sets it false. */
+  readonly naturalRegeneration?: boolean;
   /**
    * `nbt` is the raw SNBT the server summons the entity with (Mine Labs `entities[].nbt`); the fake does not read it.
    * `passengers` are entities (by name) that ride it from the start, on both sides: the server gets them as `Passengers` nbt.
    */
   readonly entities?: readonly { readonly name: string; readonly position: Cell; readonly nbt?: string; readonly passengers?: readonly string[] }[];
+  /** Whether a block with an `open` state is opened by a click in hand, by name (the fake's `opensByHand`; all open when omitted). A check names only the blocks its measurement shows shut. */
+  readonly opensByHand?: (name: string) => boolean;
 }
 
 export interface ContractCheck {
@@ -164,6 +173,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   ...BLOCK_OFFSET_ASSAY_CHECKS,
   dragonZeroHealth,
   heightmapInChunkPacket,
+  playerHitsSeen,
+  playerHitsSeenPvpOff,
   serverTags,
   combatDataMobs,
   ...COMBAT_DATA_ITEM_CHECKS,
@@ -225,6 +236,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   attackOutOfReach,
   bowDrawAndRelease,
   consumeFood,
+  damageEventAttacker,
   damageEventToBot,
   explosionKnockback,
   shieldRaised,
@@ -240,10 +252,13 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   attackMobKnockbackSprint,
   bucketPourAndFill,
   placeBlockWithOptions,
+  doorHingeAndUse,
+  slabMerge,
   signEdit,
   lavaBesideHead,
   lavaOverHole,
   lavaOverPassable,
+  farPlayerPosition,
   whisperEcho,
   heldShooter,
   respawnAfterDeath,

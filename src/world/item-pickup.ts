@@ -38,6 +38,8 @@ export interface ObservedItemPickupOptions {
   readonly collectors?: ItemCollectorWatch;
   /** Optional caller-owned patience for a route with a concrete local bound. */
   readonly timeoutMs?: number;
+  /** Told of each block the route places to get to the item (scaffold the caller may owe a takedown). */
+  readonly onPlacement?: Parameters<Navigate>[0]["onPlacement"];
   /** Server ticks for inventory settlement once the item is gone, and after reaching a pickup stance. */
   readonly settleTicks?: { readonly itemGone?: number; readonly pickup?: number };
 }
@@ -240,6 +242,7 @@ async function walkToObservedItem(
     goal: itemPickupGoal({ id: options.entityId }),
     onArrival: ({ signal }) => settleItemArrival(bot, options, pickup, collectors, signal),
     timeoutMs: options.timeoutMs,
+    onPlacement: options.onPlacement,
     signal: options.signal,
     stopSignal: routeAbort.signal,
     // A moving or disappearing drop must not hold route planning up.

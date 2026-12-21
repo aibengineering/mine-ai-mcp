@@ -1,14 +1,17 @@
 import { sleepMs } from "./wall-timers.ts";
+import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import type { KnowledgeRead } from "./runtime-client.ts";
-import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
+import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
+import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
+import { peerRegionsInput } from "./runtime-regions.ts";
 
 export { vanillaItemFamilies };
-export { testPersona, ScriptedModel, scriptedMind, until, steppedClocks, type ReplyCounts } from "./testing-model.ts";
+export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, testScoring, type ReplyCounts } from "./testing-model.ts";
 
 /** A one-level recipe for the fake crafting planner: `makes` items per application. */
 export interface FakeRecipe {
@@ -31,6 +34,12 @@ const FAKE_FALLING = new Set(["sand", "gravel"]);
 /** Drops of blocks that do not drop themselves, for the fake `collect_block`. */
 const FAKE_DROPS: Readonly<Record<string, string>> = { stone: "cobblestone", short_grass: "wheat_seeds", fern: "wheat_seeds", iron_ore: "raw_iron" };
 
+/** The runtime's default scaffold blocks (`DEFAULT_SCAFFOLD_BLOCKS`, `src/survival/policy/contract.ts:3-10`; the brain's tests keep their own copy of the list, so a change there is made in both). */
+export const DEFAULT_SCAFFOLD_BLOCKS: readonly string[] = ["dirt", "cobblestone", "cobbled_deepslate", "netherrack", "basalt", "end_stone"];
+
+/** The survival policy the runtime reports with its default scaffold blocks, for a test of the stages' scaffold check. */
+export const DEFAULT_POLICY: NonNullable<BotSnapshot["policy"]> = { revision: "r1", digStraightDown: false, scaffoldBlocks: DEFAULT_SCAFFOLD_BLOCKS };
+
 /** Exactly the blocks of a small medieval house: carrying them, the build skill gathers nothing. */
 export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
   { name: "spruce_stairs", count: 42 },
@@ -41,6 +50,24 @@ export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
   { name: "glass_pane", count: 3 },
   { name: "oak_door", count: 1 },
 ];
+
+/**
+ * The small medieval house with its roof layers 3 higher, the gap left empty (a fixture: nothing is built from it, so the roof
+ * may float): the same stages and bill as {@link SMALL_MEDIEVAL_HOUSE}, but its roof is out of the eye's reach from the door's
+ * level, so the stand columns ask 5 blocks (8 above the ground) where the real roof, 5 above, asks none (plan
+ * 2026-11-14-house-build-fixes-2 Task 2c). Under the id and the classic tag of the real one: a registry holding it in place of
+ * the real house builds it for `build` by template and by size.
+ */
+export const MEDIEVAL_SMALL_HIGH_ROOF: Template = (() => {
+  const real = templateFor("medieval-small")!;
+  const roofFloor = Math.min(...real.blueprint.cells.filter((cell) => cell.role === "roof").map((cell) => cell.y));
+  const raise = 3;
+  const cells = real.blueprint.cells.map((cell) => (cell.y >= roofFloor ? { ...cell, y: cell.y + raise } : cell));
+  return { ...real, blueprint: { ...real.blueprint, size: { ...real.blueprint.size, y: real.blueprint.size.y + raise }, cells } };
+})();
+
+/** The shipped templates with the small medieval house replaced by {@link MEDIEVAL_SMALL_HIGH_ROOF}: a `templates` registry for a test whose roof needs blocks to stand on. */
+export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([...TEMPLATES, [MEDIEVAL_SMALL_HIGH_ROOF.id, MEDIEVAL_SMALL_HIGH_ROOF]]);
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
@@ -111,6 +138,8 @@ export class FakeRuntime implements BotRuntime {
     policy: null,
   };
   inbox: PlayerMessage[] = [];
+  /** `hurt_by` events the next `readEvents` hands over. */
+  hurtEvents: HurtBy[] = [];
   /** Wait slices each tool stays pending before it succeeds. */
   durations: Partial<Record<ForegroundTool, number>> = {};
   /** Tools that settle as failed with this error. */
@@ -120,7 +149,7 @@ export class FakeRuntime implements BotRuntime {
   /** The action result a failing tool settles with (e.g. a `build_structure` audit). */
   failureResults: Partial<Record<ForegroundTool, Readonly<Record<string, unknown>>>> = {};
   /** What each next `drop_item` settles with (the runtime's `drop.dropped` counts); none queued: a bare success. */
-  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly effect?: () => void }[] = [];
+  dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it. */
   refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
   /** The next call settles once with this error/status after `effect` (what it got done before stopping). */
@@ -150,6 +179,8 @@ export class FakeRuntime implements BotRuntime {
   fuels: Readonly<Record<string, number>> = { coal: 8, charcoal: 8, oak_planks: 1.5, spruce_planks: 1.5, oak_log: 1.5, spruce_log: 1.5, stick: 0.5 };
   /** Successful `collect_block`, `craft_item` and `smelt_item` calls change the snapshot's inventory. */
   simulateInventory = false;
+  /** Dropped items on the ground a successful `pick_up_items` takes (with `simulateInventory`), by item. */
+  groundItems: { item: string; count: number }[] = [];
   /** Every foreground call, plus chat lines as `send_message` (they do not take the body). */
   readonly submitted: { readonly tool: ForegroundTool | "send_message" | "protect_region" | "unprotect_region"; readonly input: Readonly<Record<string, unknown>> }[] = [];
   readonly cancelled: string[] = [];
@@ -197,8 +228,8 @@ export class FakeRuntime implements BotRuntime {
     if (cancelRunning) for (const action of this.actions.values()) action.cancelled = true;
   }
 
-  async say(message: string, to?: string): Promise<{ readonly status: "succeeded"; readonly error: null }> {
-    this.submitted.push({ tool: "send_message", input: { message, ...(to !== undefined && { to }) } });
+  async say(message: string, to?: string, shout?: boolean): Promise<{ readonly status: "succeeded"; readonly error: null }> {
+    this.submitted.push({ tool: "send_message", input: { message, ...(to !== undefined && { to }), ...(shout === true && to === undefined && { shout: true }) } });
     return { status: "succeeded", error: null };
   }
 
@@ -222,6 +253,25 @@ export class FakeRuntime implements BotRuntime {
     this.scaffoldSettings.push(blocks);
     return this.editPolicy(revision, { scaffoldBlocks: blocks });
   }
+
+  /** Every `callOffFight` call (the player), in order. */
+  readonly callOffs: string[] = [];
+  /** What the next `callOffFight` calls answer, in order; none queued: nothing was marked and no fight ended. */
+  readonly callOffAnswers: { readonly wasMarked: boolean; readonly fightEnded: boolean }[] = [];
+  /** Every `callOffFight` throws this, as the client does when the runtime is down. */
+  callOffFails: string | null = null;
+  /** Every `callOffFight` never answers (until the test ends). */
+  callOffHangs = false;
+
+  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
+    this.callOffs.push(player);
+    if (this.callOffHangs) await new Promise<never>(() => undefined);
+    if (this.callOffFails !== null) throw new Error(this.callOffFails);
+    return this.callOffAnswers.shift() ?? { wasMarked: false, fightEnded: false };
+  }
+
+  /** The `fight` evidence a successful `fight_player` settles with (`src/actions/fight-player/contract.ts` `fightEvidenceSchema`); none: a bare success. */
+  fightEvidence: Readonly<Record<string, unknown>> | null = null;
 
   /** A stale revision changes nothing; the other policy fields stay, as the runtime's merge keeps them. */
   private editPolicy(revision: string, change: Partial<NonNullable<BotSnapshot["policy"]>>): boolean {
@@ -248,15 +298,42 @@ export class FakeRuntime implements BotRuntime {
     if (unknown.length > 0) return { status: "unknown", missing: [], error: `[UNKNOWN_CRAFT_ITEMS] Minecraft has no registry items named: ${unknown.join(", ")}.` };
     if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [] };
     if (items.some(({ item }) => this.recipes[item] === undefined)) return { status: "uncraftable", missing: [] };
-    const leaves = new Map<string, number>();
+    const { missing, carried } = this.plan(items);
     const recipes: NonNullable<CraftingNeeds["recipes"]>[number][] = [];
-    for (const { item, count } of items) this.leaves(item, count, leaves, recipes);
-    const missing = [...leaves]
-      .map(([item, count]) => ({ item, count: count - this.carried(item) }))
-      .filter((entry) => entry.count > 0);
+    for (const { item, count } of items) this.leaves(item, count, new Map(), recipes);
     const inputs = new Set<string>();
     for (const { item } of items) this.inputsOf(item, inputs);
-    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], recipes };
+    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], carried, recipes };
+  }
+
+  /**
+   * What crafting `items` takes from the bag and lacks, as the runtime's planner does (`src/utils/craft-plan.ts`
+   * `planNeededItem`, `:182-197`): what is carried comes first for every ingredient, intermediates included, target
+   * after target; a requested target is always crafted from its recipe, never taken from the bag (`:367`,
+   * `useInventory` false); only what is short is crafted from its recipe, down to leaves.
+   */
+  private plan(items: readonly ItemCount[]): { readonly missing: ItemCount[]; readonly carried: ItemCount[] } {
+    const available = new Map(this.snapshot.inventory.map((stack) => [stack.name, stack.count]));
+    const carried = new Map<string, number>();
+    const missing = new Map<string, number>();
+    const take = (item: string, count: number, target = false): void => {
+      const used = target ? 0 : Math.min(available.get(item) ?? 0, count);
+      if (used > 0) {
+        available.set(item, (available.get(item) ?? 0) - used);
+        carried.set(item, (carried.get(item) ?? 0) + used);
+      }
+      const short = count - used;
+      if (short === 0) return;
+      const recipe = this.recipes[item];
+      if (recipe === undefined) {
+        missing.set(item, (missing.get(item) ?? 0) + short);
+        return;
+      }
+      const applications = Math.ceil(short / recipe.makes);
+      for (const need of recipe.needs) take(need.item, need.count * applications);
+    };
+    for (const { item, count } of items) take(item, count, true);
+    return { missing: [...missing].map(([item, count]) => ({ item, count })), carried: [...carried].map(([item, count]) => ({ item, count })) };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
@@ -490,14 +567,34 @@ export class FakeRuntime implements BotRuntime {
     return [...this.areas];
   }
 
+  /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
+  peers: ProtectedArea[] = [];
+  /** Where each `peerRegions` read was asked around: the site, never the bot (plan sign-claims-a3 review focus). */
+  readonly peerReads: { readonly center: Position; readonly radius: number }[] = [];
+
+  async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {
+    this.peerReads.push({ center, radius });
+    parseViewProtectedRegionsRequest(peerRegionsInput(center, radius));
+    return [...this.peers];
+  }
+
+  /** Others' sign claims `signClaims` answers, as set by a test: the SQL's own and dimension filters and order are not simulated (proved in `runtime-client.test.ts`). */
+  claims: SignClaimFact[] = [];
+
+  async signClaims(_self: string, _at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
+    return [...this.claims];
+  }
+
   async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
     return { values: await this.protectedRegions(), complete: true };
   }
 
-  async readMessages(): Promise<readonly PlayerMessage[]> {
+  async readEvents(): Promise<RuntimeEvents> {
     const messages = this.inbox;
+    const hurts = this.hurtEvents;
     this.inbox = [];
-    return messages;
+    this.hurtEvents = [];
+    return { messages, hurts };
   }
 
   /** Notes saved with `note_save`, oldest first; a test may seed them to stand for an earlier run. */
@@ -624,6 +721,10 @@ export class FakeRuntime implements BotRuntime {
       if (input.x !== undefined) this.world.set(`${String(input.x)},${String(input.y)},${String(input.z)}`, "air");
       this.addItem(FAKE_DROPS[block] ?? block, Number(input.count ?? 1));
     }
+    if (tool === "pick_up_items") {
+      for (const dropped of this.groundItems.filter((g) => input.item === undefined || g.item === input.item)) this.addItem(dropped.item, dropped.count);
+      this.groundItems = this.groundItems.filter((g) => input.item !== undefined && g.item !== input.item);
+    }
     if (tool === "collect_mob_drop") this.addItem(String(input.drop_name), Number(input.count ?? 1));
     if (tool === "use_bucket") {
       const full = `${String(input.liquid ?? "water")}_bucket`;
@@ -648,9 +749,8 @@ export class FakeRuntime implements BotRuntime {
     }
     if (tool === "craft_item") {
       for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) {
-        const leaves = new Map<string, number>();
-        this.leaves(item, count, leaves);
-        for (const [leaf, used] of leaves) this.addItem(leaf, -used);
+        // What the plan takes from the bag, carried intermediates first (as the planner does): packed_mud before mud.
+        for (const used of this.plan([{ item, count }]).carried) this.addItem(used.item, -used.count);
         this.addItem(item, count);
       }
     }
@@ -667,7 +767,7 @@ export class FakeRuntime implements BotRuntime {
     if (action.tool === "drop_item" && this.dropOutcomes.length > 0) {
       const outcome = this.dropOutcomes.shift()!;
       outcome.effect?.();
-      return { state: "settled", actionId, status: outcome.status, error: outcome.error, result: { status: outcome.status, drop: { dropped: outcome.dropped } } };
+      return { state: "settled", actionId, status: outcome.status, error: outcome.error, result: { status: outcome.status, drop: { dropped: outcome.dropped, recipient: outcome.recipient ?? null, ...(outcome.droppedAt !== null && { droppedAt: outcome.droppedAt ?? { x: 0, y: 64, z: 0 } }) } } };
     }
     const once = this.failNext[action.tool];
     if (once !== undefined) {
@@ -692,7 +792,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

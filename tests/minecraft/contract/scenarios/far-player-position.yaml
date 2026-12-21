@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-far-player-position
+tags:
+  - contract
+  - exclusive
+description: "Whether the bot has a position for a second player 40 to 170 blocks off (8 distances, the cut-off at 128), in survival and in spectator: the
+  second client joins from the check. Contract check tests/minecraft/contract/checks/far-player-position.ts, also run on the fake bot
+  (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts)."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: far-player-position
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+tick: []
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  # The check waits 16 x 40 server ticks (8 distances x 2 modes, serverQuiet) with the goal still, a deliberate long wait
+  # (S1): 34 runs at 20 and 10 tps, longest still span 645 ticks (2026-11-22); twice, rounded up to 20.
+  stillTicks: 1300
+  goals:
+    - kind: completion
+      who: Actor

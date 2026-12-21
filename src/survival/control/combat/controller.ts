@@ -14,7 +14,7 @@ import { EndCombat, type EndCombatResult } from "../../responses/end/execute.js"
 import { FootingRecovery } from "../../responses/footing.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { type SurvivalResources } from "../../state/resources.js";
-import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome, CombatPursuitControl } from "./contract.js";
+import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome, EngageOptions } from "./contract.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { secureCombatHandoff, type CombatHandoff } from "./handoff.js";
 import { emptyCombatEvidence, runMobEngagement } from "./mob.js";
@@ -22,6 +22,14 @@ import { combatResourceRefusal } from "./preparation.js";
 
 function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * The call-off joins the request's signal and the controller's own stop in `engage`, so all three end the fight through
+ * the same teardown; only the outcome tells which one did: a cancel while the call-off is fired is `called_off`.
+ */
+function markCalledOff(outcome: CombatOutcome, callOff: AbortSignal | undefined): CombatOutcome {
+  return outcome.kind === "cancelled" && callOff?.aborted ? { ...outcome, kind: "called_off" } : outcome;
 }
 
 /** Keep the policy reconciliation callback within the controller's runtime lifetime. */
@@ -97,6 +105,7 @@ export function createCombatController(
       perception,
       resolvedIds: perception.resolvedIds,
       attackerIds: perception.attackerIds,
+      foes: perception.foes,
       policy: policy.combat,
       food: policy.food,
       survival,
@@ -164,7 +173,7 @@ export function createCombatController(
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
+    options?: EngageOptions,
   ): Promise<CombatOutcome> {
     if (active)
       return { ...emptyCombatEvidence(targetId, "failed"), observation: "Combat controller is already engaged." };
@@ -176,7 +185,7 @@ export function createCombatController(
         observation: "[COMBAT_CONSTRAINED] Combat policy is settling.",
       };
     const controller = new AbortController();
-    const joined = AbortSignal.any([signal, controller.signal]);
+    const joined = AbortSignal.any([signal, controller.signal, ...(options?.callOff ? [options.callOff] : [])]);
     const outcome = runMobEngagement(
       {
         bot,
@@ -202,7 +211,7 @@ export function createCombatController(
         },
       },
       options?.satisfied, options?.pursuit,
-    );
+    ).then((result) => markCalledOff(result, options?.callOff));
     const engagement = { kind: "mob" as const, targetId, controller, outcome };
     active = engagement;
     try {
@@ -243,6 +252,7 @@ export function createCombatController(
         {
           resolvedIds: perception.resolvedIds,
           attackerIds: perception.attackerIds,
+          foes: perception.foes,
           perception,
           policy: policy.combat,
           food: policy.food,

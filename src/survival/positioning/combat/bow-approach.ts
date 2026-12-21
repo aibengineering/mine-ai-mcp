@@ -28,7 +28,7 @@ export function bowApproachGoal(bot: Bot, targetId: number, aim: () => Vec3, sho
           if (!standingCell(world, cell)) return false;
           if (bot.entity.position.floored().equals(cell)) return shotFromHere();
           const trajectory = bowTrajectory(cell.offset(0.5, STANDING_EYE_HEIGHT - 0.1, 0.5), target);
-          const rays = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z)));
+          const rays = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z), x, z));
           return (
             trajectory !== null &&
             clearBowTrajectory(trajectory, (from, direction, distance) => rays.raycast(from, direction, distance))
