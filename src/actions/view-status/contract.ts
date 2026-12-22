@@ -17,7 +17,7 @@ export const VIEW_STATUS_DESCRIPTION =
   "the armour points, the armour worn per slot and carried unworn, the light at the feet with the open sky above, the fight reflex's gear, and the respawn point; " +
   "remaining item durability, best carried tool and armour (item, rank in its family, durability), bucket kinds, observed air supply in ticks, burning and lava contact, and current physical ownership/action; " +
   "which movements the inventory unlocks: no carried water bucket caps every route at a three-block fall and disarms the emergency fall save, and pillaring and bridging need a carried scaffold block; " +
-  "the players and hostile mobs nearby; every loaded dropped item, nearest first; and every loaded mob species and observed age group with its count, whether it is hostile, and the " +
+  "the players and hostile mobs nearby (spectators are left out); every loaded dropped item, nearest first; and every loaded mob species and observed age group with its count, whether it is hostile, and the " +
   "nearest one's position, at any distance, so a cow sixty blocks off is listed. " +
   "The End fight section lists loaded crystal IDs and observed cage status, dragon phase name and health, the estimated perched head or tentative landing head position, and dragon breath clouds. " +
   "Use it to check state before and after actions, to wait for night, to pick a species to hunt, " +

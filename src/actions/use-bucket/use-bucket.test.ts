@@ -338,6 +338,16 @@ for (const { name, target, player, hole } of [
   });
 }
 
+test("a lava pour whose first spread reaches a spectator is cast: the watcher has no body", async () => {
+  // Unmeasured: a spectator whose entity stays loaded (Task 1 measured it unset). Waits for Task 6's measure on Paper.
+  const { bot, dependencies, uses, drive } = poolWorld("lava_bucket", poolCells(), { Alex: { sleeping: false, gamemode: 3 } });
+  bot.entity.position.set(0.5, 64, 0.5);
+  bot.players.Alex!.entity!.position = new Vec3(3.5, 64, 0.5);
+  const result = await drive(useBucket(bot, { action: "pour", liquid: "lava", cell: new Vec3(2, 64, 0) }, {}, dependencies));
+  assert.equal(result.status, "succeeded", JSON.stringify(result));
+  assert.equal(uses.length, 1);
+});
+
 for (const liquid of ["water", "lava"] as const) {
   for (const regionX of [2, 3]) {
     test(`a ${liquid} pour with its ${regionX === 2 ? "target" : "spread"} in a foreign region is refused${regionX === 3 ? ", but its own region allows it" : ""}`, async () => {

@@ -159,6 +159,19 @@ for (const tps of RATES) {
     assertStayed(h, "another sleeper");
   });
 
+  test(`an own bed a spectator sleeps in at the morning is taken back, at ${tps} tps`, async () => {
+    // Camera watches in spectator mode: it is no sleeper of the bed, so the bed is taken.
+    // Unmeasured: the entity stays loaded with `sleeping: true` (Task 1 measured it unset). `sleeping: true` only lets the
+    // fake's night skip wait for every listed player (fake-bot-sleep.ts:326-327); the spectator's sleeping pose is unverified.
+    const h = ownBedNight(tps, { players: { Camera: { sleeping: true, gamemode: 3 } } });
+    const keys = h.bot.registry.entitiesByName.player!.metadataKeys!;
+    // Hand-set and unmeasured, as in the test above: the spectator's `sleeping_pos` names the bed's head.
+    h.bot.once("entityWake", () => {
+      Reflect.set(h.bot.players.Camera!.entity.metadata, keys.indexOf("sleeping_pos"), { ...AT_HEAD });
+    });
+    assertTaken(h, await oneSleep(h), "a spectator sleeper");
+  });
+
   test(`a bed of another name standing in a recorded cell is never broken, at ${tps} tps`, async () => {
     const before = ownBedNight(tps);
     setBed(before, "blue_bed", FOOT);

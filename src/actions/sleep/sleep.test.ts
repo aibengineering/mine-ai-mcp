@@ -127,7 +127,8 @@ test("sleeps through the night and wakes up in the morning", async () => {
   const h = sleeper({
     server: { timeOfDay: 15_000 },
     // Bob is awake, so the server keeps the night: the morning comes by an operator's time set at the test's tick.
-    players: { Alice: { sleeping: true }, Bob: { sleeping: false }, Carol: {} },
+    // Camera watches in spectator mode: it sleeps nowhere, so it is in neither the answer nor the report.
+    players: { Alice: { sleeping: true }, Bob: { sleeping: false }, Carol: {}, Camera: { gamemode: 3 } },
     cells: bedCells("red_bed", new Vec3(2, 64, 0)),
   });
   using _installed = h.clock.install();
@@ -152,6 +153,7 @@ test("sleeps through the night and wakes up in the morning", async () => {
   assert.match(markdown, /Alice: sleeping/);
   assert.match(markdown, /Bob: awake/);
   assert.match(markdown, /Carol: sleep state unknown/);
+  assert.doesNotMatch(markdown, /Camera/);
 });
 
 test("reports an observed nearby hostile instead of Mineflayer's generic sleep timeout", async () => {

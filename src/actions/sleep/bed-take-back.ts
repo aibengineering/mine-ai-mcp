@@ -6,6 +6,7 @@ import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { findNewItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
 import { describeSafeZone, safeZoneAt, type SafeZone } from "../../world/safe-zone.js";
+import { isSpectator } from "../../world/spectators.js";
 import { MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import type { WorldBlock } from "../../world/index.js";
 import type { ActionContext } from "../action.js";
@@ -88,7 +89,7 @@ export function bedSleptIn(bot: Bot): WorldBlock | null {
 /** Another player whose `sleeping_pos` names this head. The block's `occupied` flag is not read: ours may linger. */
 function otherSleeperAt(bot: Bot, head: Vec3): string | null {
   for (const [username, player] of Object.entries(bot.players)) {
-    if (username === bot.username) continue;
+    if (username === bot.username || isSpectator(bot, username)) continue;
     const at = sleepingPositionOf(bot, player.entity);
     if (at && at.x === head.x && at.y === head.y && at.z === head.z) return username;
   }

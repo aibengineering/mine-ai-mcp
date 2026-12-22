@@ -4,6 +4,7 @@ import { Vec3 } from "vec3";
 import { liveBlockReader, type WorldView } from "../../navigation/index.js";
 import { cellIntersectsPlayerBody } from "../../utils/index.js";
 import { restsOnFloor } from "../../world/lava-flow.js";
+import { isSpectator } from "../../world/spectators.js";
 import { HORIZONTAL } from "../../world/liquid.js";
 import { describeProtectedRegion, foreignRegionAt } from "../../world/protected-regions.js";
 import { useBucketOutcomes, type BucketLiquid } from "./contract.js";
@@ -29,7 +30,7 @@ export function pourReachCells(world: Pick<WorldView, "blockAt">, target: Vec3):
 export function pourRefusal(bot: Bot, target: Vec3, liquid: BucketLiquid): string | null {
   const cells = pourReachCells({ blockAt: liveBlockReader(bot) }, target);
   if (liquid === "lava") {
-    const players = [{ username: bot.username, entity: bot.entity }, ...Object.values(bot.players)];
+    const players = [{ username: bot.username, entity: bot.entity }, ...Object.values(bot.players).filter((player) => !isSpectator(bot, player.username))];
     for (const cell of cells) {
       const player = players.find((player) => player.entity && cellIntersectsPlayerBody(cell, player.entity.position));
       if (player) return useBucketOutcomes.pourReachesBody(player.username, cell);

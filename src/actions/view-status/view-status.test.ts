@@ -646,3 +646,25 @@ test("a death's place and hostilesNow parse when present and bad values are refu
   const badCount = { ...parsed.situation.lastDeath!, place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 0, nearest: 3 }] } };
   assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: { ...parsed.situation, lastDeath: badCount } }).success, false);
 });
+
+test("a player in spectator mode is left out of the nearby players, and listed again in survival", async (t) => {
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  // Camera stands two blocks from the bot. Only its game mode says it watches and is no body.
+  const bot = liveBot({ entities: { 13: loaded("player", new Vec3(-7.5, 99, 18.68)) } });
+  bot.players.Camera = { ...bot.players.Scout!, username: "Camera", gamemode: 3, entity: bot.entities[13]! };
+
+  // Measured (plan 2026-12-22-spectators-ignored Task 1): a spectator's entity is unset at once, its mode stays 3.
+  Object.assign(bot.players.Camera, { entity: null });
+  const unseen = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(unseen.nearby.players.map((player) => player.username), ["Faraway", "Scout"]);
+
+  // Unmeasured: a spectator whose entity stays loaded. Waits for Task 6's measure on Paper (same plan).
+  bot.players.Camera.entity = bot.entities[13]!;
+  const spectating = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(spectating.nearby.players.map((player) => player.username), ["Faraway", "Scout"]);
+
+  bot.players.Camera.gamemode = 0;
+  const surviving = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(surviving.nearby.players[0], { username: "Camera", distance: 2, position: { x: -7.5, y: 99, z: 18.68 } });
+  assert.deepEqual(surviving.nearby.players.map((player) => player.username), ["Camera", "Faraway", "Scout"]);
+});

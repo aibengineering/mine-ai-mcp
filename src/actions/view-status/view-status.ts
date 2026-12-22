@@ -44,6 +44,7 @@ import {
 import { dayPhase, ticksToMinutes, ticksUntilDay, ticksUntilNight } from "../../world/index.js";
 import { isItemEntity } from "../../world/item-pickup.js";
 import { observeMobAge } from "../../world/mob-age.js";
+import { isSpectator } from "../../world/spectators.js";
 import { observeVehicle } from "./vehicle.js";
 import { conditionFactsLine, observeConditionFacts } from "./condition-facts.js";
 import { defineAction } from "../action.js";
@@ -264,7 +265,7 @@ function observeNearby(bot: Bot, fightMargin: number, context: HostileContext): 
 
 function observePlayers(bot: Bot, origin: Position3): LiveNearby["players"] {
   return Object.values(bot.players ?? {})
-    .filter((player) => player.username && player.username !== bot.username)
+    .filter((player) => player.username && player.username !== bot.username && !isSpectator(bot, player.username))
     .sort((left, right) => left.username.localeCompare(right.username))
     .map((player) => {
       const entity = player.entity as typeof player.entity | null | undefined;

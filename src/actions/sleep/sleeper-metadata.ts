@@ -1,6 +1,7 @@
 /** Who sleeps where, read from the player metadata the server sends (`sleeping_pos` and `pose`; contract check `bed-sleep-and-wake`). */
 import type { Bot } from "mineflayer";
 import type { Position3 } from "../../utils/index.js";
+import { isSpectator } from "../../world/spectators.js";
 import type { SleepEvidence } from "./contract.js";
 
 /** The index of a player metadata field in this version's registry, -1 when the registry has no such field. */
@@ -20,7 +21,7 @@ export function otherPlayerSleepStates(bot: Bot): NonNullable<SleepEvidence["oth
   const sleepingPositionIndex = playerMetadataIndex(bot, "sleeping_pos");
 
   return Object.entries(bot.players)
-    .filter(([username]) => username && username !== bot.username)
+    .filter(([username]) => username && username !== bot.username && !isSpectator(bot, username))
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([username, player]) => {
       const entity = player.entity as typeof player.entity | null | undefined;
