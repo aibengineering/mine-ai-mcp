@@ -60,7 +60,7 @@ test("a wait ends once the player has moved 1 block, sideways, up or down, sayin
 
 test("a player who is not seen fails the wait at once", async () => {
   const cases = [
-    { players: [], detail: "cannot see Tester: Tester is not online now" },
+    { players: [], detail: "cannot see Tester: Tester is not in the world now: offline, or only watching in spectator mode" },
     { players: [tester(null)], detail: "cannot see Tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so" },
   ];
   for (const { players, detail } of cases) {

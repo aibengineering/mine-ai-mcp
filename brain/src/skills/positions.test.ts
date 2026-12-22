@@ -10,8 +10,8 @@ function snapshotWith(players: Array<{ username: string; position: null | { x: n
   return runtime.snapshot;
 }
 
-test("unseenPlayer says a player who is not online is not online now", () => {
-  assert.equal(unseenPlayer(snapshotWith([]), "Tom"), "Tom is not online now");
+test("unseenPlayer says a player who is not in the snapshot is not in the world, offline or watching in spectator mode", () => {
+  assert.equal(unseenPlayer(snapshotWith([]), "Tom"), "Tom is not in the world now: offline, or only watching in spectator mode");
 });
 
 test("unseenPlayer outside an order says so when the player is online but too far away", () => {

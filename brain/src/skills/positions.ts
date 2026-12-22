@@ -13,7 +13,7 @@ export function findPlayer(snapshot: BotSnapshot, username: string): NearbyPlaye
 /** Explain why a player cannot be located from this snapshot; inside an order, the give-up words name the asker. */
 export function unseenPlayer(snapshot: BotSnapshot, player: string, requester?: string | null): string {
   const found = findPlayer(snapshot, player);
-  if (found === undefined) return `${player} is not online now`;
+  if (found === undefined) return `${player} is not in the world now: offline, or only watching in spectator mode`;
   const giveUp = requester ? askerWay(requester) : "say so";
   return `${found.username} is online but too far away for you to know where they are: go_to a place you know, or ${giveUp}`;
 }

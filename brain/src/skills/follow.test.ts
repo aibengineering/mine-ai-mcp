@@ -10,7 +10,7 @@ import { contextFor } from "./skill-fixtures.test.ts";
 test("go_to_player explains an unseen online or offline player without navigating", async () => {
   for (const { players, player, detail } of [
     { players: [{ username: "Tester", position: null }], player: "tester", detail: "cannot see tester: Tester is online but too far away for you to know where they are: go_to a place you know, or say so" },
-    { players: [], player: "Tom", detail: "cannot see Tom: Tom is not online now" },
+    { players: [], player: "Tom", detail: "cannot see Tom: Tom is not in the world now: offline, or only watching in spectator mode" },
   ]) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, players };

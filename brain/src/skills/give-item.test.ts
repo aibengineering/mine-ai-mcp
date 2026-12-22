@@ -54,7 +54,7 @@ test("a give to a recipient out of sight still stops at 'cannot see' without a d
   const step = stepSchema.parse({ skill: "give_item", player: "Steve", item: "oak_log", count: 3 });
   const unseen = new FakeRuntime();
   const result = await runStep(step, contextFor(unseen));
-  assert.deepEqual(result, { status: "failed", detail: "cannot see Steve: Steve is not online now" });
+  assert.deepEqual(result, { status: "failed", detail: "cannot see Steve: Steve is not in the world now: offline, or only watching in spectator mode" });
   assert.equal(unseen.submitted.filter((call) => call.tool === "drop_item").length, 0);
 });
 

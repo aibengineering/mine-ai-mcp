@@ -48,7 +48,7 @@ test("protect_area inside an order names the asker as the one who hears the give
 test("protect_area needs a player in sight or coordinates", async () => {
   const runtime = new FakeRuntime();
   const context = contextFor(runtime);
-  assert.deepEqual(await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), context), { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is not online now" });
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), context), { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is not in the world now: offline, or only watching in spectator mode" });
   assert.equal((await runStep(stepSchema.parse({ skill: "protect_area", x: 1, y: 64, z: 1, radius: 2, label: "spot" }), context)).status, "done");
   assert.equal(runtime.areas[0]?.owner, "self", "coordinates alone protect the character's own area");
   assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Tom", radius: 32, label: "x" }).success, false);
@@ -357,7 +357,7 @@ test("her own name in a step is where she stands: protecting the area around her
   assert.equal(result.status, "done");
   assert.deepEqual(runtime.areas[0]?.min, { x: 6, y: 60, z: -8 });
   const other = await runStep({ skill: "protect_area", player: "Bob", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
-  assert.deepEqual(other, { status: "failed", detail: "cannot see Bob to protect the area around them: Bob is not online now" });
+  assert.deepEqual(other, { status: "failed", detail: "cannot see Bob to protect the area around them: Bob is not in the world now: offline, or only watching in spectator mode" });
 });
 
 test("protect_area with no player and no coordinates protects around herself, owned as her own (live 2026-10-11: 'around you' came as the speaker's name)", async () => {
