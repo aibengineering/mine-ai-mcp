@@ -176,6 +176,7 @@ export const dropItemOutcomes = {
     `[DROP_PICKED_UP] ${item} came back into the inventory after the toss: it was picked up again, so nothing was dropped.`,
   playerNotFound: (name: string) =>
     `[DROP_PLAYER_NOT_FOUND] No player named ${name} is loaded nearby; move closer or check the name.`,
+  playerSpectator: (name: string) => `[DROP_PLAYER_SPECTATOR] ${name} is in spectator mode and cannot pick items up.`,
   playerUnreachable: (name: string, reason: string) =>
     `[DROP_PLAYER_UNREACHABLE] Pathfinder could not reach ${name}: ${reason}.`,
   playerLeft: (name: string) => `[DROP_PLAYER_LEFT] ${name} stopped being observed before the items were tossed.`,

@@ -1,6 +1,6 @@
 /**
- * Spectators watch and are not there. The reader of a player's game mode for the status list, the sleep and bed checks
- * and the pour body check. `placement.ts` still reads the mode inline (plan 2026-12-22-spectators-ignored Task 4).
+ * Spectators watch and are not there. The reader of a player's game mode for the status list, the sleep and bed checks,
+ * the pour body check and the item hand-over. `placement.ts` still reads the mode inline (plan 2026-12-22-spectators-ignored Task 4).
  */
 import type { Bot } from "mineflayer";
 

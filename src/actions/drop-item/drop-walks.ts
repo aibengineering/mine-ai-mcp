@@ -7,6 +7,7 @@ import type { ActionContext } from "../action.js";
 import { describeNavigation } from "../navigation-result.js";
 import { waitForSignal } from "../../utils/signals.js";
 import { isInWater } from "../../survival/perception/body.js";
+import { isSpectator } from "../../world/spectators.js";
 import { dropItemOutcomes, type DropRecipient, type HoleClosure } from "./contract.js";
 import { pluggedCellCount, sealDisposalHole } from "./disposal-hole.js";
 import type { DropItemDependencies } from "./drop-item.js";
@@ -25,6 +26,11 @@ import { awaitStillRecipient, RECIPIENT_STILL_EPSILON, RECIPIENT_STILL_TICKS, RE
 const HOLE_CLEARANCE = 3;
 
 export class DropItemActionError extends Error {}
+
+/** A spectator watches and cannot take items: refuse a hand-over to one, whenever the mode is read. */
+function refuseSpectator(bot: Bot, name: string): void {
+  if (isSpectator(bot, name)) throw new DropItemActionError(dropItemOutcomes.playerSpectator(name));
+}
 
 /**
  * Where a cell counts as being: its centre. The route's goals measure a node by it, and so does the arrival check: the
@@ -77,12 +83,14 @@ async function walkUpToPlayer(
       signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline,
     })
     .catch((cause: unknown) => {
+      refuseSpectator(bot, name);
       // A chase the deadline cut is a recipient who kept moving, or one on a floor no route reaches; a cancel stays what the caller aborted with.
       if (deadline.aborted && !context.signal?.aborted) throw new DropItemActionError(walkCutOutcome(bot, name, recipientMoves.moved, dependencies));
       const reason = cause instanceof Error ? cause.message : String(cause);
       throw new DropItemActionError(dropItemOutcomes.playerUnreachable(name, reason), { cause });
     });
 
+  refuseSpectator(bot, name);
   // The goal tracks a live entity, so a player who walks off invalidates it.
   const arrived = bot.players[name]?.entity;
   if (!arrived) throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
@@ -127,6 +135,7 @@ async function reachStillRecipient(
         maxWallMs: timeLeft(),
         signal: context.signal,
       });
+      refuseSpectator(bot, name);
       if (outcome === "still") return;
       if (outcome === "left") throw new DropItemActionError(dropItemOutcomes.playerLeft(name));
       if (outcome === "timeout") throw new DropItemActionError(recipientMovingOutcome(name, dependencies));
@@ -146,6 +155,8 @@ export async function approachPlayer(
   dependencies: DropItemDependencies,
   context: ActionContext,
 ): Promise<DropRecipient> {
+  // A spectator watches and cannot take items. The mode can switch during any wait, so it is checked again after each one.
+  refuseSpectator(bot, name);
   if (!bot.players[name]?.entity) throw new DropItemActionError(dropItemOutcomes.playerNotFound(name));
   await reachStillRecipient(bot, name, dependencies, context);
 
@@ -155,6 +166,7 @@ export async function approachPlayer(
   // giver (B2, 2026-10-19).
   const reach = Math.hypot(target.position.x - bot.entity.position.x, target.position.z - bot.entity.position.z);
   await faceTossTarget(bot, target.position.offset(0, tossAimHeight(reach), 0));
+  refuseSpectator(bot, name);
   return {
     name,
     distance: Number(bot.entity.position.distanceTo(target.position).toFixed(2)),

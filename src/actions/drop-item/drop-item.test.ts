@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
+import { type FakeBot, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { createDiscardedItems, type DiscardedItems } from "../../world/discarded-items.js";
 import { parseDropItemRequest } from "./contract.js";
 import { formatDropItemResult, dropItem } from "./drop-item.js";
@@ -225,6 +226,88 @@ dropTest("reports a player the route could not reach", async ({ clock, run }) =>
   assert.equal(result.status, "failed");
   assert.match(result.error ?? "", /\[DROP_PLAYER_UNREACHABLE\] Pathfinder could not reach Dev/);
 });
+
+/** The measured switch (spec "What the server sends", 2026-12-22): the mode arrives and the entity unloads. */
+function turnSpectator(bot: FakeBot): void {
+  bot.players.Dev!.gamemode = 3;
+  bot.players.Dev!.entity = null as never;
+}
+
+for (const [when, at, position] of [
+  ["before the request", "start", { x: 40, y: 64, z: 40 }],
+  ["during a walk that returns", "walk", { x: 40, y: 64, z: 40 }],
+  ["during a walk that fails", "failed walk", { x: 40, y: 64, z: 40 }],
+  ["while the bot waits for them to stand still", "still", { x: 1, y: 64, z: 1 }],
+  ["while the bot faces them", "look", { x: 1, y: 64, z: 1 }],
+] as const) {
+  dropTest(`a player who turns spectator ${when} is refused, dropping nothing`, async ({ clock, run }) => {
+    const { bot, items } = dropBot({ carried: [{ name: "bread", count: 8 }], players: { Dev: { id: 42, position } } }, clock);
+    if (at === "start") turnSpectator(bot);
+    if (at === "look") {
+      const lookAt = bot.lookAt.bind(bot);
+      bot.lookAt = async (point, force) => {
+        await lookAt(point, force);
+        turnSpectator(bot);
+      };
+    }
+    const navigate = (async () => {
+      turnSpectator(bot);
+      if (at === "failed walk") throw new Error("no route");
+      return { status: "completed", elapsedMs: 900 };
+    }) as never;
+
+    const request = parseDropItemRequest({ items: [{ item_name: "bread" }], to_player: "Dev" });
+    // The real wait answers `left` for an entity that is gone (recipient-still.ts); the mode check must come before that answer is read.
+    const awaitStillRecipient = async () => {
+      if (at === "still") turnSpectator(bot);
+      return "left" as const;
+    };
+    const dependencies = deps(at === "still" ? { navigate, awaitStillRecipient } : { navigate });
+    const addedPhysicsTick = listenersAddedSince(bot);
+    const timersBefore = clock.pendingGlobalTimers();
+    const result = await run(dropItem(bot, request, {}, dependencies, createDiscardedItems()));
+
+    assert.equal(result.status, "failed");
+    assert.match(result.error ?? "", /\[DROP_PLAYER_SPECTATOR\] Dev is in spectator mode/);
+    assert.deepEqual(result.drop.dropped, []);
+    assert.equal(items().length, 1, "nothing was tossed");
+    assert.equal(addedPhysicsTick("physicsTick"), 0, "the recipient-move tracker's listener is gone after the refusal");
+    assert.equal(clock.pendingGlobalTimers(), timersBefore, "the walk deadline timer is cleared after the refusal");
+
+    const next = await run(dropItem(bot, parseDropItemRequest({ items: [{ item_name: "bread" }] }), {}, deps(), createDiscardedItems()));
+    assert.equal(next.status, "succeeded", "a ground drop on the same bot still works");
+    assert.equal(next.drop.dropped[0]?.dropped, 8);
+  });
+}
+
+// Only game mode 3 is refused: survival (0), creative (1) and adventure (2) are handed items after a walk.
+for (const [modeName, gamemode] of [["survival", 0], ["creative", 1], ["adventure", 2]] as const) {
+  dropTest(`a player in ${modeName} mode reached by a walk is handed the items, facing them`, async ({ clock, run }) => {
+    const { bot, lookedAt } = dropBot(
+      { carried: [{ name: "bread", count: 8 }], players: { Dev: { id: 42, position: { x: 10, y: 64, z: 0 } } }, position: { x: 0, y: 64, z: 0 } },
+      clock,
+    );
+    bot.players.Dev!.gamemode = gamemode;
+    let walkedUp = false;
+    const navigate = (async () => {
+      // The first route walks up to the recipient; the next one is the walk off the toss, which moves the giver away.
+      if (!walkedUp) {
+        walkedUp = true;
+        bot.entity.position.set(9, 64, 0);
+      } else bot.entity.position.x -= 6;
+      return { status: "completed", elapsedMs: 5 };
+    }) as never;
+
+    const result = await run(
+      dropItem(bot, parseDropItemRequest({ items: [{ item_name: "bread" }], to_player: "Dev" }), {}, deps({ navigate }), createDiscardedItems()),
+    );
+
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.equal(result.drop.recipient?.name, "Dev");
+    assert.equal(result.drop.dropped[0]?.dropped, 8);
+    assert.equal(lookedAt.length, 1, "faced the player before tossing");
+  });
+}
 
 dropTest("registers only what it actually tossed, so a later sweep leaves that alone and nothing else", async ({ clock, run }) => {
   const cobblestone = parseDropItemRequest({ items: [{ item_name: "cobblestone" }] });
