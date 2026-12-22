@@ -1,0 +1,25 @@
+template: ../../templates/flat-single-action.yaml
+name: spectator-unlisted
+tags: [regression, exclusive]
+description: >-
+  A player in spectator mode is still listed in view_status nearby players, so
+  the bot is told about a player that is not there. A second client, Camera,
+  goes spectator, then survival, then leaves and rejoins while spectating.
+  Camera must be listed only while it is not a spectator. The second client's
+  name and @a reach every lane, so this scenario runs on a server of its own.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/spectator-unlisted.ts]
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+# The tick list replaces the template's: it must not put the second client into spectator.
+tick:
+  - "gamemode spectator @a[name=!Actor,name=!Camera,gamemode=!spectator]"
+goal:
+  kind: all
+  timeout: 90 # wall: the driver waits server ticks; this bounds the whole run, joins included.
+  goals:
+    - { kind: completion, who: Actor }

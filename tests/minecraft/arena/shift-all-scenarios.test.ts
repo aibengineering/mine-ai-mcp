@@ -21,6 +21,8 @@ const TICK: CommandContext = { where: "tick", cell: LANE.cell, renames: RENAMES 
 /** Files the shift refuses today, each with the reason the scenario gets a server of its own. */
 const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/combat/dragon-perch-reentry.yaml", /world\.type/u],
+  // The second client's name and @a reach every lane: a server of its own.
+  ["scenarios/players/spectator-unlisted.yaml", /exclusive/u],
   // A dropped-item statistic and @a reach every lane: a server of its own.
   ["scenarios/pathfinder/dig-full-bag-keeps-tool.yaml", /exclusive/u],
   ["scenarios/pathfinder/dig-full-bag-keeps-tool-slow-server.yaml", /exclusive/u],

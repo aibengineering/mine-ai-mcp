@@ -121,6 +121,7 @@ const OWN_TEST = new Set([
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.
   "player-hit.ts", "fight-player.ts", // both need a second player's entity; player-hit.test.ts and the pvp/ scenarios run them.
+  "spectator-unlisted.ts", // a physical-only driver: its second client joins the Actor's own server (the stand-in has no socket); its commands name fixed cells of an exclusive scene, never shifted to a lane.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
