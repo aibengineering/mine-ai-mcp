@@ -75,7 +75,7 @@ export class SqlWorldData implements Disposable {
       // so contention is answered at once ("busy") from here on.
       database.exec("PRAGMA busy_timeout = 0");
     } catch (error) {
-      closeSqlDatabase(database);
+      closeSqlDatabase(database, kind);
       removeTemporaryDirectory(temporaryDirectory);
       throw error;
     }
@@ -135,7 +135,7 @@ export class SqlWorldData implements Disposable {
     this.closed = true;
     this.walCheckpointer?.[Symbol.dispose]();
     this.walCheckpointer = null;
-    closeSqlDatabase(this.database);
+    closeSqlDatabase(this.database, this.temporaryDirectory === null ? "persistent" : "temporary");
     removeTemporaryDirectory(this.temporaryDirectory);
   }
 

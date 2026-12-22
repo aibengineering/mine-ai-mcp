@@ -5,8 +5,7 @@ import { enchantmentsOf } from "../../world/enchantments.js";
 import { similarNames } from "../../world/similar-names.js";
 import { recipesFor } from "../../world/smelting.js";
 import type { Bot } from "mineflayer";
-import prismarineBlock from "prismarine-block";
-import { selectHarvestTool } from "../../navigation/index.js";
+import { blockClass, selectHarvestTool } from "../../navigation/index.js";
 import { outcomes } from "./contract.js";
 
 /** What a selector reads: the block names and the version's shipped tags. */
@@ -101,7 +100,7 @@ export function expectedDropName(bot: Bot, blockName: string, tool = bot.heldIte
 /** Refuse an ordinary drop when every policy-selected carried tool instead gives its source block through silk touch. */
 export function silkTouchDropStop(bot: Bot, selector: string, names: readonly string[], drop: string): string | null {
   if (names.length === 0 || names.includes(drop)) return null;
-  const Block = prismarineBlock(bot.registry);
+  const Block = blockClass(bot);
   const silkOnly = names.every((name) => {
     const block = Block.fromStateId(bot.registry.blocksByName[name]!.defaultState, 0);
     const tool = selectHarvestTool(bot, block);

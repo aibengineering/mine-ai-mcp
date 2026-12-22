@@ -23,18 +23,30 @@ export interface FakeSigns {
   sendText(cell: Vec3): void;
 }
 
-/** Install Mineflayer's sign handlers on a scratch bot with the same client and world. */
+/**
+ * Install Mineflayer's sign handlers on a scratch bot with the same client and world. The scratch bot is built at the
+ * first use: a call of `bot.updateSign`, or the first `open_sign_entity` or `tile_entity_data` packet, which the scratch
+ * bot then receives, so that first packet is not lost. Most fakes never edit a sign and never pay for the build.
+ */
 function installSignPlugin(bot: FakeBot): void {
-  const client = Object.assign(new EventEmitter(), { write: (name: string, data: unknown) => bot._client.write(name, data) });
-  const scratch = Object.assign(new EventEmitter(), { registry: bot.registry, _client: client, world: bot.world, game: bot.game, entity: bot.entity, supportFeature: bot.supportFeature });
-  (require("mineflayer/lib/plugins/blocks.js") as (bot: object, options: object) => void)(scratch, { version: bot.version, hideErrors: true });
-  const signs = scratch as typeof scratch & Pick<Bot, "blockAt" | "updateSign">;
-  signs.blockAt = (cell) => bot.blockAt(cell);
-  scratch.on("signOpen", (block) => bot.emit("signOpen", block));
-  scratch.on("blockEntityData", (block) => bot.emit("blockEntityData", block));
-  scratch.on("error", (error) => bot.emit("error", error));
-  for (const name of ["open_sign_entity", "tile_entity_data"]) (bot._client as EventEmitter).on(name, (packet) => client.emit(name, packet));
-  bot.updateSign = signs.updateSign;
+  let built: { signs: EventEmitter & Pick<Bot, "blockAt" | "updateSign">; client: EventEmitter } | null = null;
+  const scratchBot = () => {
+    if (built !== null) return built;
+    const client = Object.assign(new EventEmitter(), { write: (name: string, data: unknown) => bot._client.write(name, data) });
+    const scratch = Object.assign(new EventEmitter(), { registry: bot.registry, _client: client, world: bot.world, game: bot.game, entity: bot.entity, supportFeature: bot.supportFeature });
+    (require("mineflayer/lib/plugins/blocks.js") as (bot: object, options: object) => void)(scratch, { version: bot.version, hideErrors: true });
+    const signs = scratch as typeof scratch & Pick<Bot, "blockAt" | "updateSign">;
+    signs.blockAt = (cell) => bot.blockAt(cell);
+    scratch.on("signOpen", (block) => bot.emit("signOpen", block));
+    scratch.on("blockEntityData", (block) => bot.emit("blockEntityData", block));
+    scratch.on("error", (error) => bot.emit("error", error));
+    built = { signs, client };
+    return built;
+  };
+  for (const name of ["open_sign_entity", "tile_entity_data"]) {
+    (bot._client as EventEmitter).on(name, (packet) => scratchBot().client.emit(name, packet));
+  }
+  bot.updateSign = (...args) => scratchBot().signs.updateSign(...args);
 }
 
 /** Attach the editor state and accept the one edit authorized by its open packet. */

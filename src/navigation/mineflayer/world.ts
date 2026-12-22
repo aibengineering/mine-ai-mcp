@@ -212,10 +212,13 @@ export function stateObservation(bot: Pick<Bot, "registry">, stateId: number): L
   return observation;
 }
 
-/** Building the class walks the whole registry, so each registry builds it once. */
+/**
+ * Building the class walks the whole registry, so each block table builds it once. Registries of one version share
+ * their block tables; a replaced table (NeoForge) gets its own class.
+ */
 const blockClasses = new WeakMap<object, ReturnType<typeof prismarineBlock>>();
 
-/** Prismarine's `Block` class bound to this bot's registry, for describing a state without a world position. */
+/** Prismarine's `Block` class bound to this bot's block table, for describing a state without a world position. */
 export function blockClass(bot: Pick<Bot, "registry">): {
   fromStateId(stateId: number, biomeId: number): MineflayerBlock;
   fromProperties(
@@ -224,10 +227,11 @@ export function blockClass(bot: Pick<Bot, "registry">): {
     biomeId: number,
   ): MineflayerBlock;
 } {
-  const cached = blockClasses.get(bot.registry);
+  const table = bot.registry.blocksByStateId;
+  const cached = blockClasses.get(table);
   if (cached) return cached;
   const built = prismarineBlock(bot.registry);
-  blockClasses.set(bot.registry, built);
+  blockClasses.set(table, built);
   return built;
 }
 

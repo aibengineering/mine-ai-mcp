@@ -139,8 +139,9 @@ function scenarioYamlFiles(): string[] {
 
 test("no compiled scenario places a stem before the block above it, and the census does see stems", async () => {
   const scenarios = await loadScenarios();
-  const named = scenarios.filter(({ scenario }) => compileScenario(scenario).setup.some((command) => command.includes(STEM)));
+  const compiled = scenarios.map(({ file, scenario }) => ({ file, setup: compileScenario(scenario).setup }));
+  const named = compiled.filter(({ setup }) => setup.some((command) => command.includes(STEM)));
   assert.ok(named.length >= 2, `the census saw ${named.length} scenarios that place a ${STEM}, expected at least 2`);
-  const violations = scenarios.flatMap(({ file, scenario }) => stemOrderViolations(compileScenario(scenario).setup).map((line) => `${file}: ${line}`));
+  const violations = compiled.flatMap(({ file, setup }) => stemOrderViolations(setup).map((line) => `${file}: ${line}`));
   assert.deepEqual(violations.sort(), [], "stems placed before the block above them, by repository path");
 });

@@ -93,7 +93,7 @@ export class SqlBotData {
         database.exec("PRAGMA query_only = ON");
       });
     } catch (error) {
-      closeSqlDatabase(database);
+      closeSqlDatabase(database, location.kind);
       throw error;
     }
     if (location.kind === "persistent") {
@@ -185,7 +185,7 @@ export class SqlBotData {
     this.closed = true;
     this.walCheckpointer?.[Symbol.dispose]();
     this.walCheckpointer = null;
-    closeSqlDatabase(this.database);
+    closeSqlDatabase(this.database, this.location.kind);
     // After the bot connection: it has the world file attached.
     this.world.close();
     if (this.location.kind === "persistent")

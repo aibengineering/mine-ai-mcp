@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
@@ -182,10 +182,18 @@ test("bounded and rejected public SQL reads release their cursors before a later
 });
 
 test("waits for a transient database lock while configuring persistent storage", async (t) => {
+  // The locked and reopened file is a copy of a closed store's: under Bun the closed store's own connection can stay
+  // open, with its shared lock, until a later garbage collection (seen in a test process of 56 files before this one,
+  // reports/2026-12-21-lock-test-analysis.md), and the locker then fails at once with "database is locked".
+  const seeds = persistentBotData(t);
+  const seed = seeds.open("locked-startup");
+  seed.close();
   const storage = persistentBotData(t);
-  const initial = storage.open("locked-startup");
-  const file = persistentFile(initial);
-  initial.close();
+  const file = path.join(storage.root, path.relative(seeds.root, persistentFile(seed)));
+  mkdirSync(path.dirname(file), { recursive: true });
+  const copier = new DatabaseSync(persistentFile(seed));
+  copier.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
+  closeSqlDatabase(copier);
   // Release on another thread: opening SqlBotData blocks this thread in SQLite.
   const locker = new Worker(
     `
@@ -205,6 +213,7 @@ test("waits for a transient database lock while configuring persistent storage",
   await once(locker, "message");
 
   const reopened = storage.open("locked-startup");
+  assert.equal(persistentFile(reopened), file, "the store opens the file the locker held");
   assert.deepEqual(reopened.read("PRAGMA journal_mode"), [{ journal_mode: "wal" }]);
 });
 

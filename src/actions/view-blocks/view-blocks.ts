@@ -10,9 +10,8 @@
  * a glance where a list of eighty-one does not.
  */
 import type { Bot } from "mineflayer";
-import prismarineBlock from "prismarine-block";
 import { Vec3 } from "vec3";
-import { observeMineflayerBlock } from "../../navigation/index.js";
+import { blockClass, observeMineflayerBlock } from "../../navigation/index.js";
 import { tagsOf } from "../../world/block-tags.js";
 import { findLoadedBlockPositions, isLiquid } from "../../world/index.js";
 import { situationReader } from "../../world/target-situation.js";
@@ -108,7 +107,7 @@ export function kindOf(bot: Pick<Bot, "registry">, name: string): BlockKind | nu
   const block = bot.registry.blocksByName[name];
   if (block === undefined) return null;
   const harvest = harvestToolsOf(bot, name);
-  const defaultState = prismarineBlock(bot.registry).fromStateId(block.defaultState, 0);
+  const defaultState = blockClass(bot).fromStateId(block.defaultState, 0);
   const observed = observeMineflayerBlock(defaultState);
   const fullCube = observed.geometry.fullCube;
   // Per name, on the default state: a waterlogged stair or slab placed in the world is a per-cell fact (`cellsAt`), not this one.

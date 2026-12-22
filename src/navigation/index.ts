@@ -94,7 +94,7 @@ export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/mov
 export { selectHarvestTool } from "./mineflayer/movement-policy.js";
 export { longestBreakDurationMs } from "./mineflayer/break-duration.js";
 export { SWIM_UP_TICKS } from "./world/swimming.js";
-export { liveBlockReader, observeMineflayerBlock, stateObservation } from "./mineflayer/world.js";
+export { blockClass, liveBlockReader, observeMineflayerBlock, stateObservation } from "./mineflayer/world.js";
 export { cellHoldsWater, waterAtOf } from "./world/deep-water.js";
 export type { MineflayerBlock } from "./mineflayer/world.js";
 export { BREAK_OPENS_INTO_LIQUID } from "./movements/policy.js";
