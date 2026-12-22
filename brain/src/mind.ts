@@ -110,7 +110,7 @@ export interface ChatInput {
   /** Recent chat around the agent, oldest first, including its own lines. */
   readonly history: readonly ChatLine[];
   readonly snapshot: BotSnapshot;
-  /** The speaker is online with no position (beyond view distance) and the line carries no distance: heard from beyond talk range. */
+  /** The line carries no distance and its speaker is not listed (a spectator, or just left) or has been listed with no position for 3 s: heard from beyond talk range. */
   readonly heardFarAway?: boolean;
   /** The speaker is another agent of the project, not a person: its line waits behind a person's for a model slot (spec 2026-11-18 D2). */
   readonly fromAgent?: boolean;

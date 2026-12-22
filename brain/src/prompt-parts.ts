@@ -194,7 +194,7 @@ function quotedSignText(text: string): string {
 function describeClaim(claim: SignClaimFact, snapshot: BotSnapshot): string {
   const owner = quotedSignText(claim.owner);
   const lines = claim.lines.filter((line) => line.trim() !== "").map(quotedSignText).join(" / ");
-  const online = sameNameIn(snapshot.players.map((player) => player.username), claim.owner) ? "is online" : "is not online now";
+  const online = sameNameIn(snapshot.players.map((player) => player.username), claim.owner) ? "is online" : "is not around now";
   const pending = claim.pending ? " (its building not seen yet)" : "";
   return `${claim.kind === "structure" ? "house" : "spot"} claimed by ${owner} ${describeWay(snapshot.position, claimCentre(claim))} (sign: ${lines}; ${owner} ${online})${pending}`;
 }

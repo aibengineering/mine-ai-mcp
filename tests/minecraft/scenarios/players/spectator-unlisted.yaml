@@ -4,7 +4,8 @@ tags: [regression, exclusive]
 description: >-
   A player in spectator mode is still listed in view_status nearby players, so
   the bot is told about a player that is not there. A second client, Camera,
-  goes spectator, then survival, then leaves and rejoins while spectating.
+  is in survival, goes spectator, leaves and rejoins still spectating, then
+  goes back to survival.
   Camera must be listed only while it is not a spectator. The second client's
   name and @a reach every lane, so this scenario runs on a server of its own.
 client:

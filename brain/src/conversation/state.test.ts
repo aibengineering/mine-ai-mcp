@@ -153,13 +153,19 @@ test("heardFarAway: the name is matched without regard to case", () => {
   const since: NoPositionSince = new Map();
   const look = listed({ username: "Lena", position: null });
   noteNoPosition(since, look.players, t0);
+  assert.equal(heardFarAway({ ...shout, username: "LENA" }, look, since, t0), false, "found whatever the case: the 3 s grace has not run yet");
   assert.equal(heardFarAway({ ...shout, username: "LENA" }, look, since, t0 + 3_000), true);
 });
 
-test("heardFarAway: not listed, a position known, a server distance or no look is not far", () => {
+test("heardFarAway: a name not listed is far at once (a spectator is not listed, or has just left)", () => {
+  const since: NoPositionSince = new Map();
+  assert.equal(heardFarAway(shout, listed(), since, t0), true, "not listed, no timer needed");
+  assert.equal(heardFarAway({ ...shout, distance: 4 }, listed(), since, t0), false, "not listed, but the server gave a distance");
+});
+
+test("heardFarAway: a position known, a server distance or no look is not far", () => {
   const since: NoPositionSince = new Map([["lena", t0]]);
   const later = t0 + 10_000;
-  assert.equal(heardFarAway(shout, listed(), since, later), false, "not listed");
   assert.equal(heardFarAway(shout, listed({ username: "Lena", position: { x: 100, y: 0, z: 0 } }), since, later), false, "position known");
   assert.equal(heardFarAway({ ...shout, distance: 150 }, listed({ username: "Lena", position: null }), since, later), false, "the server's number wins");
   assert.equal(heardFarAway(shout, null, since, later), false, "no look");

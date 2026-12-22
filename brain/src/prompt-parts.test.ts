@@ -716,7 +716,7 @@ test("a claim's clauses: a pending area's building not seen yet, its owner onlin
   assert.equal(claimsText([signClaim("Tom", 30, { kind: "area", pending: true })]),
     "- Places claimed by signs (a sign says who claims it; it may be false): spot claimed by \"Tom\" 30 blocks east (sign: \"Tom\" / \"keep out\"; \"Tom\" is online) (its building not seen yet).");
   assert.doesNotMatch(claimsText([signClaim("Tom", 30, { kind: "area" })]), /not seen yet/u);
-  assert.match(claimsText([signClaim("Tom", 30)], 0, ["Mira"]), /"Tom" is not online now\)/u);
+  assert.match(claimsText([signClaim("Tom", 30)], 0, ["Mira"]), /"Tom" is not around now\)/u);
   assert.match(claimsText([signClaim("Tom", 30)], 0, ["tom"]), /"Tom" is online\)/u);
 });
 

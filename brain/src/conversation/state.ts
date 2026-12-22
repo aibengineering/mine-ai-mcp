@@ -122,13 +122,16 @@ export function noteNoPosition(since: NoPositionSince, players: BotSnapshot["pla
 }
 
 /**
- * Whether a line with no server distance came from beyond talk range because its speaker is online but has no position
- * (measured: a survival player is out of the look from ~135 blocks, a spectator always; owner 2026-11-01).
+ * Whether a line with no server distance came from beyond talk range (owner 2026-11-01: "no position = beyond"). A speaker
+ * the look does not list has just spoken all the same (a spectator, never listed, or someone who has just left), so far at
+ * once. A listed speaker is far only once they have had no position for 3 s (measured: a survival player has no position
+ * from ~135 blocks).
  */
 export function heardFarAway(message: Pick<PlayerMessage, "username" | "distance">, look: Pick<BotSnapshot, "players"> | null, since: NoPositionSince, now: number): boolean {
-  if (message.distance !== undefined) return false;
-  const listed = look?.players.find((player) => same(player.username, message.username));
-  if (listed === undefined || listed.position !== null) return false;
+  if (message.distance !== undefined || look === null) return false;
+  const listed = look.players.find((player) => same(player.username, message.username));
+  if (listed === undefined) return true;
+  if (listed.position !== null) return false;
   const first = since.get(message.username.toLowerCase());
   return first !== undefined && now - first >= FAR_NO_POSITION_MS;
 }

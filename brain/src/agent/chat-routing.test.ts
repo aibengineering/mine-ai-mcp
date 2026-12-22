@@ -266,12 +266,13 @@ test("on its own goal, the chat tier is not offered \"later\"; working for someo
 
 test("three quick lines from one player are read together and answered once", async (t) => {
   const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3)] };
   const { chat, events } = journaledAgent(t, runtime, { settings: { ...testPersona().settings, chatBurstMs: 60 } });
   chat.reply({ spoken_to: ["Ayla"], say: "I'm here!", route: "talk", request: "" });
   runtime.inbox.push(say("Steve", "Ayla"), say("Steve", "are you there?"), say("Steve", "I need help"));
   await until(() => runtime.said.length === 1);
   assert.equal(chat.requests.length, 1);
-  assert.match(chat.requests[0]?.[1]?.content ?? "", /Steve says in chat, naming you: "Ayla are you there\? I need help"/u);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Steve says in chat, naming you from 3 blocks away: "Ayla are you there\? I need help"/u);
   assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.lines, event.superseded]), [[3, false]]);
 });
 
