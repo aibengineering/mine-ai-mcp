@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action-no-regen.yaml
+tags: [regression, vine-input]
+description: >-
+  Measure a manual release with Forward and Jump starting at y -43.8.
+  The shelf starts one empty cell beyond the vine. Require a settled undamaged landing.
+  This input experiment does not exercise the route planner.
+reset:
+  - "fill -8 -60 -6 8 -35 6 air"
+geometry:
+  - fill: { block: stone, from: [-5, -41, -1], to: [0, -41, 1] }
+  - setblock: { block: nether_wart_block, at: [1, -37, 0] }
+  - fill: { block: weeping_vines_plant, from: [1, -43, 0], to: [1, -38, 0] }
+  - setblock: { block: "weeping_vines[age=25]", at: [1, -44, 0] }
+  - fill: { block: stone, from: [3, -47, -1], to: [6, -47, 1] }
+  - fill: { block: water, from: [-7, -59, -5], to: [7, -57, 5] }
+players:
+  - { name: Actor, pos: [0.5, -40, 0.5] }
+client:
+  command: bun
+  cwd: ../..
+  args: [vine-release-client.ts]
+params: { jump: true, startY: -43.8 }
+goal:
+  kind: all
+  timeout: 20
+  goals:
+    - { kind: blockAt, pos: [1, -44, 0], block: weeping_vines }
+    - { kind: reach, who: Actor, pos: [5, -46, 0.5], radius: 2 }
+    - { kind: health, who: Actor, health: 20 }
+    - { kind: completion, who: Actor }

@@ -30,6 +30,19 @@ function surface(overrides: Partial<MineflayerBotSurface>): MineflayerBotSurface
   };
 }
 
+test("only grounded ice support extends the movement snapshot's coast", () => {
+  for (const name of ["ice", "packed_ice", "frosted_ice", "blue_ice", "stone"]) {
+    const entity = { ...surface({}).entity };
+    const bot = surface({ entity, blockAt: ({ y }) => ({ name: y === 62 ? name : "air" }) });
+    const actuator = new MineflayerBot(bot, { revision: 1 });
+    const ticks = actuator.movementSnapshot().iceCoastTicks;
+    if (name === "stone") assert.equal(ticks, undefined);
+    else assert.equal(ticks?.toFixed(2), name === "blue_ice" ? "9.00" : "8.24");
+    entity.onGround = false;
+    assert.equal(actuator.movementSnapshot().iceCoastTicks, undefined);
+  }
+});
+
 test("the pinned physics compatibility restores Nether vine ascent and descent velocity", () => {
   const entity = {
     position: { x: 0.5, y: 63, z: 0.5 },

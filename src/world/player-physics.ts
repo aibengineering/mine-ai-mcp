@@ -11,6 +11,22 @@ import type { Position3 } from "../utils/index.js";
 /** Ticks of coasting a released input takes to bleed off. */
 export const COAST_TICKS = 2;
 
+/** Remaining travel per block of observed displacement on uniform ice.
+ * Prismarine applies friction after moving, so the series starts at f, not 1. */
+export function iceCoastTicks(support: string | null): number | undefined {
+  switch (support) {
+    case "ice":
+    case "packed_ice":
+    case "frosted_ice":
+    case "blue_ice": {
+      const friction = 0.91 * (support === "blue_ice" ? 0.989 : 0.98);
+      return friction / (1 - friction);
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** Half the player's 0.6-block collision width: a cell centre closer than this is under the body, not ahead of it. */
 export const PLAYER_HALF_WIDTH = 0.3;
 

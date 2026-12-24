@@ -18,7 +18,7 @@ import { recordCombatResourceReceipt } from "../../execution/combat-resource-rec
 import { Vec3 } from "vec3";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../world/block-visibility.js";
 import { occupiedCell, placeWithoutLooking } from "../../world/procedures/placement.js";
-import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
+import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH, iceCoastTicks } from "../../world/player-physics.js";
 import type { EffectHandle, MovementPreparation, NavigationBot } from "../execution/bot.js";
 import {
   createMovementController,
@@ -352,9 +352,12 @@ export class MineflayerBot implements NavigationBot {
     // it is the unit every braking figure here was tuned in.
     const previous = this.#sampledPosition;
     this.#sampledPosition = position;
-    const feetBlock = blockName(this.bot.blockAt(blockPosition(position)));
+    const feet = blockPosition(position);
+    const feetBlock = blockName(this.bot.blockAt(feet));
+    const support = this.bot.entity.onGround ? blockName(this.bot.blockAt({ ...feet, y: feet.y - 1 })) : null;
     return {
       position,
+      iceCoastTicks: iceCoastTicks(support),
       velocity: previous
         ? { x: position.x - previous.x, y: position.y - previous.y, z: position.z - previous.z }
         : { x: 0, y: 0, z: 0 },

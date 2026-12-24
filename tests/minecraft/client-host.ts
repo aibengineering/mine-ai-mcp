@@ -66,6 +66,24 @@ async function runWithRuntime(driver: ScenarioRun, bot: Bot, session: NodeClient
   await session.start;
   session.signal.throwIfAborted();
 
+  // Optional comparison of planned costs with actual motion on the server.
+  const trace = process.env.MINE_AI_TRACE_MOVEMENT === "1";
+  let tick = 0;
+  const observeTick = () => {
+    const { position: p, velocity: v, onGround } = bot.entity;
+    const isInWater = Reflect.get(bot.entity, "isInWater") === true;
+    session.log(`motion ${++tick} ${[p.x, p.y, p.z, v.x, v.y, v.z].map(n => n.toFixed(3)).join(" ")} ${onGround ? "ground" : isInWater ? "water" : bot.blockAt(p)?.name} ${bot.health}`);
+  };
+  if (trace) bot.on("physicsTick", observeTick);
+  const stopTrace = trace ? runtime.navigation.onEvent(event => {
+    if (event.kind === "route_committed")
+      session.log(`plan ${tick} ${event.plan.steps.map(step =>
+        `${step.kind}@${step.to.x},${step.to.y},${step.to.z}:${step.cost.expectedTicks}/${step.cost.total}`
+      ).join(" ")}`);
+    if (event.kind === "step_started" || event.kind === "step_completed" || event.kind === "step_failed")
+      session.log(`${event.kind} ${tick} ${event.movement}`);
+  }) : undefined;
+
   // Preparation is outside the trial budget; only the driver's run is timed.
   const startedAt = Date.now();
   try {
@@ -77,6 +95,9 @@ async function runWithRuntime(driver: ScenarioRun, bot: Bot, session: NodeClient
     const error = cause instanceof Error ? cause.message : String(cause);
     const detail = [error, `duration ${Date.now() - startedAt} ms`].filter(Boolean).join("; ");
     return { status: "failed", detail };
+  } finally {
+    if (trace) bot.off("physicsTick", observeTick);
+    stopTrace?.();
   }
 }
 

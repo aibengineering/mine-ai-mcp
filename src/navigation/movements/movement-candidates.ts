@@ -16,6 +16,7 @@
  */
 import {
   hasUnstableFallingSupport,
+  isClimbable,
   isHeadPassable,
   isPassable,
   isSafeSupport,
@@ -565,8 +566,17 @@ export class MovementCandidates implements GeneratedMovements {
     // cells. Without it, a removed floor is classified as irrelevant and the
     // bot walks into a drop whose planned landing no longer exists.
     const floor = { x: to.x, y: to.y - 1, z: to.z };
+    const verticalRelease = kind === "drop" && from.x === to.x && from.z === to.z;
+    if (verticalRelease) {
+      // A new obstacle, drained pool or missing vine invalidates the descent.
+      for (let y = from.y; y > to.y; y--) {
+        const cell = context.view.blockAt(from.x, y, from.z);
+        if (cell.kind === "loaded")
+          preconditions.push({ position: { x: from.x, y, z: from.z }, expected: stateMatcher(cell.stateId) });
+      }
+    }
     const support = context.view.blockAt(floor.x, floor.y, floor.z);
-    if (isSafeSupport(support) && support.kind === "loaded")
+    if ((verticalRelease || isSafeSupport(support)) && support.kind === "loaded")
       preconditions.push({ position: floor, expected: stateMatcher(support.stateId) });
     const dx = this.#overshootDx[row]!;
     const dz = this.#overshootDz[row]!;
@@ -660,6 +670,7 @@ function arrivals(
     isPassable(cells.look(x, y, z)) &&
     isHeadPassable(cells.look(x, y + 1, z)) &&
     isSafeSupport(cells.look(x, y - 1, z)) &&
+    !isClimbable(cells.look(x, y - 1, z)) &&
     !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z);
   return clear ? [destination, { x, y, z }] : [destination];
 }
