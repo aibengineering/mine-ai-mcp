@@ -1,8 +1,8 @@
 template: ../../templates/flat-single-action-no-regen.yaml
-tags: [known-failing, regression, vine-course]
+tags: [regression, vine-course]
 description: >-
-  On ice the first approach overshoots the stop by a cell.
-  Exit onto a short ice shelf above lava. Coast to a stop on the ice, then walk back to the near end.
+  Leave the hanging vine for a three-block ice shelf above lava. Brake on the
+  middle block, then return to the near end. Check both stops after a full second of sliding.
 reset:
   - "fill -8 -60 -6 8 -35 6 air"
 geometry:

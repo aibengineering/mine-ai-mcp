@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { STILL, facing, gapStep, movementStep, stepUpStep } from "../../test-support/navigation.js";
-import { stoppingDistance } from "../../world/player-physics.js";
+import { iceCoastTicks, stoppingDistance } from "../../world/player-physics.js";
 import type { PlannedStep } from "../movements/movement.js";
 import type { Position3 } from "../world/world.js";
 import {
@@ -37,6 +37,29 @@ function snap(fields: Partial<MovementSnapshot> & { position: Position3 }): Move
 function gapSnapshot(projected: number, speed: number): MovementSnapshot {
   return snap({ position: { x: 0.5 + projected, y: 63, z: 0.5 }, velocity: { x: speed, y: 0, z: 0 } });
 }
+
+test("a settled sprint brakes inherited ice momentum before crossing the target", () => {
+  const step = movementStep("sprint", { x: 2, y: 63, z: 0 }, { x: 3, y: 63, z: 0 });
+  const ice = (x: number, speed: number) => ({ ...gapSnapshot(x - 0.5, speed), iceCoastTicks: iceCoastTicks("ice") });
+  const start = ice(2.75, 0.14);
+  const controller = control(step, start, SETTLED);
+  assert.equal(controller.initialControls.back, true);
+  assert.equal(controller.initialControls.sprint, false);
+  assert.equal(running(controller.advance(ice(2.85, 0.08))).controls.back, false);
+  // Slow enough for ordinary arrival, but the remaining slide exits the cell.
+  assert.equal(running(controller.advance(ice(3.91, 0.025))).controls.back, true);
+  assert.equal(controller.advance(ice(3.35, 0.02)).kind, "arrived");
+  assert.equal(control(step, start, CONTINUOUS).initialControls.sprint, true);
+  assert.equal(control(step, start, CONTINUOUS).advance(ice(3.1, 0.14)).kind, "arrived");
+  assert.equal(control(step, gapSnapshot(2.25, 0.14), SETTLED).initialControls.sprint, true);
+});
+
+test("cancellation waits when an ice slide would carry the player past the last safe cell", () => {
+  const step = movementStep("walk", { x: 0, y: 63, z: 0 }, { x: 1, y: 63, z: 0 });
+  const start = { ...gapSnapshot(1.1, 0.1), iceCoastTicks: iceCoastTicks("blue_ice") };
+  assert.equal(control(step, start, SETTLED).cancel(start), "settling");
+  assert.equal(control(step, start, SETTLED).cancel(gapSnapshot(1.1, 0.1)), "stopped");
+});
 
 /** Airborne over the run at (`x`, `y`), carrying (`vx`, `vy`). */
 function flight(x: number, y: number, vx: number, vy = 0): MovementSnapshot {

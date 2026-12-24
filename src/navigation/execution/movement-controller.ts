@@ -46,6 +46,8 @@ export interface MovementSnapshot {
    * the real figure is what lets a movement inherit the speed it was handed.
    */
   readonly velocity: Position3;
+  /** Projected coast from the current ice support, absent on ordinary ground. */
+  readonly iceCoastTicks?: number;
   readonly onGround: boolean;
   readonly isInWater: boolean;
   /** The feet are in a ladder or vine, so physics is the climbable's, not free fall's. */
@@ -149,15 +151,21 @@ function observedArrival(
   );
 }
 
+function coastPosition({ position, velocity }: MovementSnapshot, ticks: number): Position3 {
+  return { x: position.x + velocity.x * ticks, y: position.y, z: position.z + velocity.z * ticks };
+}
+
+function iceControls(stop: Position3, yaw: number, target: Position3): MovementControlIntent {
+  // One walking input shifts the projected stop by about 0.2 blocks on ice.
+  // Leave room for that discrete correction without reversing every tick.
+  return { ...releasedControls, ...horizontalControlsToward({ position: stop, yaw }, target, 0.16) };
+}
+
 class PlannedMovementController implements MovementController {
   #cancelling = false;
   cancel(snapshot: MovementSnapshot): "stopped" | "settling" {
     if (snapshot.isInWater || snapshot.climbing) return "stopped";
-    const coast = blockPosition({
-      ...snapshot.position,
-      x: snapshot.position.x + snapshot.velocity.x * COAST_TICKS,
-      z: snapshot.position.z + snapshot.velocity.z * COAST_TICKS,
-    });
+    const coast = blockPosition(coastPosition(snapshot, snapshot.iceCoastTicks ?? COAST_TICKS));
     if (snapshot.onGround && [this.step.from, ...this.step.validArrivals].some((at) => samePosition(at, coast)))
       return "stopped";
     // Drops and step-ups also own an airborne body. Combat cannot take its
@@ -224,13 +232,29 @@ class PlannedMovementController implements MovementController {
       sprint: step.kind === "sprint" || step.kind === "sprint_jump",
       sneak: false,
     };
-    this.initialControls =
-      step.kind === "step_up"
+    const iceStop = this.#iceStop(start);
+    this.initialControls = iceStop
+      ? iceControls(iceStop, start.yaw, this.#target)
+      : step.kind === "step_up"
         ? this.#stepUpControls(start)
         : step.kind === "climb" && step.to.y > step.from.y
           ? this.#upwardClimbControls(start)
           : initialControls;
     this.#controls = this.initialControls;
+  }
+
+  #mustSettle(): boolean {
+    // A drop with no safe cell beyond its landing cannot hand off momentum.
+    return this.#cancelling || this.execution.end === "settled" ||
+      (this.step.kind === "drop" && this.step.validArrivals.length === 1);
+  }
+
+  #iceStop(snapshot: MovementSnapshot): Position3 | undefined {
+    if (snapshot.iceCoastTicks === undefined || !snapshot.onGround || !this.#mustSettle()) return;
+    const kind = this.step.kind;
+    // A drop must still be allowed to leave its takeoff block.
+    if (kind !== "walk" && kind !== "sprint" && !(kind === "drop" && snapshot.position.y === this.#target.y)) return;
+    return coastPosition(snapshot, snapshot.iceCoastTicks);
   }
 
   /** Keep inherited approach or knockback velocity inside an ascending climbable's cell. */
@@ -303,13 +327,7 @@ class PlannedMovementController implements MovementController {
       this.#water ??= new WaterMovementController(this.step, snapshot, this.execution, this.waterRise);
       return this.#water.advance(snapshot);
     }
-    // A drop with no safe cell beyond its landing cannot hand off momentum.
-    // The generated obsidian approach turned beside lava while still falling
-    // and its hitbox crossed that otherwise correctly excluded next cell.
-    const mustSettle =
-      this.#cancelling ||
-      this.execution.end === "settled" ||
-      (this.step.kind === "drop" && this.step.validArrivals.length === 1);
+    const mustSettle = this.#mustSettle();
     const supported = snapshot.onGround || snapshot.isInWater;
     const settled =
       this.step.kind === "step_up"
@@ -352,8 +370,16 @@ class PlannedMovementController implements MovementController {
     // The gap jumps are `GapController`'s, and it holds the same line there.
     const hanging =
       !snapshot.onGround && snapshot.climbing && (this.step.kind === "walk" || this.step.kind === "sprint");
-    if (arrival && settled && (!mustSettle || horizontalMotion <= 0.03)) {
+    // On ice the remaining slide can cross an entire cell after a normal
+    // release. Correct the predicted stop each tick, including on the way back.
+    const iceStop = this.#iceStop(snapshot);
+    const staysInCell = !iceStop || (arrival && samePosition(blockPosition(iceStop), arrival));
+    if (arrival && settled && staysInCell && (!mustSettle || horizontalMotion <= 0.03)) {
       return { kind: "arrived", arrival };
+    }
+    if (iceStop) {
+      if (++this.#tick >= this.#movementDeadline) return { kind: "failed" };
+      return running(iceControls(iceStop, snapshot.yaw, this.#target), undefined);
     }
     // A descent into a ladder or vine from the block over it. The body can
     // stand on a ladder's own plate against the wall: the plate is three
